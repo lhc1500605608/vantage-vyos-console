@@ -523,7 +523,10 @@ export type ChangeInput =
   | { type: 'security.block_source'; payload: { ip: string; reason: string; eventId?: string } }
   | { type: 'security.unblock_source'; payload: { groupId: string } }
   | { type: 'dhcp.reservation.add'; payload: ReservationDraft }
-  | { type: 'dhcp.reservation.delete'; payload: { id: string } };
+  | { type: 'dhcp.reservation.delete'; payload: { id: string } }
+  | { type: 'wireguard.peer.add'; payload: WireGuardPeerDraft }
+  | { type: 'wireguard.peer.edit'; payload: WireGuardPeerDraft }
+  | { type: 'wireguard.peer.delete'; payload: { interface: string; name: string } };
 
 // ── System / audit trail ────────────────────────────────────────────────────
 
@@ -588,6 +591,292 @@ export interface DiagnosticResult {
   fields: { label: string; value: string }[];
   lines: string[];
   error: string | null;
+}
+
+export interface WolResult {
+  mac: string;
+  broadcast: string;
+  port: number;
+  ok: boolean;
+  simulated: boolean;
+  bytesSent: number;
+  startedAt: number;
+  durationMs: number;
+  summary: string;
+  warning: string | null;
+}
+
+// ── Container engine (Podman-first, Docker-compatible) / App Center / declarative plugins ──
+
+export type ContainerState = 'running' | 'stopped' | 'restarting' | 'created' | 'exited' | 'paused' | 'dead' | 'removing' | 'unknown';
+export type AppCategory = 'dns' | 'proxy' | 'monitoring' | 'storage' | 'home' | 'network' | 'security' | 'utility';
+
+export interface AppEnvField {
+  key: string;
+  label: string;
+  description?: string;
+  type: 'text' | 'password' | 'select' | 'number' | 'boolean';
+  required?: boolean;
+  default?: string;
+  options?: { label: string; value: string }[];
+}
+
+export interface AppPortSpec {
+  name: string;
+  label: string;
+  containerPort: number;
+  protocol: 'tcp' | 'udp';
+  hostPort: number;
+}
+
+export interface AppVolumeSpec {
+  name: string;
+  label: string;
+  containerPath: string;
+  description?: string;
+}
+
+/** Vantage App Manifest v1. Declarative container apps only: never packages, scripts or host hooks. */
+export interface AppManifest {
+  schemaVersion: 1;
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  category: AppCategory;
+  icon: string;
+  image: string;
+  website?: string;
+  tags: string[];
+  ports: AppPortSpec[];
+  volumes: AppVolumeSpec[];
+  env: AppEnvField[];
+  web?: { port: string; path?: string };
+  minMemoryMB?: number;
+  notes?: string[];
+}
+
+export interface AppTemplateStatus extends AppManifest {
+  source: 'builtin' | 'local';
+  installedCount: number;
+  installedIds: string[];
+}
+
+export interface InstalledAppPort {
+  name: string;
+  hostPort: number;
+  containerPort: number;
+  protocol: 'tcp' | 'udp';
+  hostIp: string | null;
+}
+
+export interface InstalledAppSetting {
+  key: string;
+  label: string;
+  value: string;
+  secret: boolean;
+}
+
+export interface InstalledApp {
+  id: string;
+  templateId: string;
+  name: string;
+  version: string;
+  icon: string;
+  category: AppCategory;
+  description: string;
+  containerId: string;
+  containerName: string;
+  status: ContainerState;
+  statusText: string;
+  image: string;
+  createdAt: number;
+  ports: InstalledAppPort[];
+  volumes: { name: string; mountPath: string }[];
+  settings: InstalledAppSetting[];
+  webUrl: string | null;
+  cpuPercent: number | null;
+  memoryBytes: number | null;
+  simulated: boolean;
+}
+
+export interface AppCenterData {
+  mode: OperatingMode;
+  engine: DockerEngineInfo;
+  catalog: AppTemplateStatus[];
+  installed: InstalledApp[];
+  pluginErrors: { file: string; message: string }[];
+}
+
+export interface DockerEngineInfo {
+  available: boolean;
+  simulated: boolean;
+  engine: 'podman' | 'docker' | 'simulated' | 'unknown';
+  endpoint: string;
+  version: string | null;
+  apiVersion: string | null;
+  os: string | null;
+  architecture: string | null;
+  cpus: number | null;
+  memoryBytes: number | null;
+  storageDriver: string | null;
+  containersRunning: number | null;
+  containersStopped: number | null;
+  images: number | null;
+  error: string | null;
+}
+
+export interface DockerContainer {
+  id: string;
+  name: string;
+  image: string;
+  command: string;
+  state: ContainerState;
+  statusText: string;
+  createdAt: number;
+  startedAt: number | null;
+  ports: InstalledAppPort[];
+  labels: Record<string, string>;
+  appId: string | null;
+  cpuPercent: number | null;
+  memoryBytes: number | null;
+  memoryLimitBytes: number | null;
+  restartCount: number | null;
+}
+
+export interface DockerImage {
+  id: string;
+  repoTags: string[];
+  sizeBytes: number;
+  createdAt: number;
+  containers: number;
+  dangling: boolean;
+}
+
+export interface DockerNetwork {
+  id: string;
+  name: string;
+  driver: string;
+  scope: string;
+  subnet: string | null;
+  gateway: string | null;
+  internal: boolean;
+  containers: string[];
+  createdAt: number;
+  builtin: boolean;
+}
+
+export interface DockerVolume {
+  name: string;
+  driver: string;
+  mountpoint: string | null;
+  createdAt: number;
+  labels: Record<string, string>;
+  inUse: boolean;
+  sizeBytes: number | null;
+}
+
+export interface DockerData {
+  mode: OperatingMode;
+  engine: DockerEngineInfo;
+  containers: DockerContainer[];
+  images: DockerImage[];
+  networks: DockerNetwork[];
+  volumes: DockerVolume[];
+}
+
+export interface ContainerLogs {
+  containerId: string;
+  name: string;
+  lines: string[];
+  tail: number;
+  truncated: boolean;
+  simulated: boolean;
+}
+
+// ── WireGuard VPN peers ────────────────────────────────────────────────────
+
+export interface WireGuardPeer {
+  name: string;
+  description: string;
+  publicKey: string;
+  presharedKeyConfigured: boolean;
+  endpoint: string | null;
+  allowedIps: string[];
+  persistentKeepalive: number | null;
+  enabled: boolean;
+  latestHandshakeAt: number | null;
+  rxBytes: number | null;
+  txBytes: number | null;
+}
+
+export interface WireGuardInterface {
+  name: string;
+  description: string;
+  addresses: string[];
+  listenPort: number | null;
+  mtu: number | null;
+  privateKeyConfigured: boolean;
+  publicKey: string | null;
+  enabled: boolean;
+  peers: WireGuardPeer[];
+}
+
+export interface WireGuardData {
+  mode: OperatingMode;
+  interfaces: WireGuardInterface[];
+  notices: string[];
+}
+
+export interface WireGuardPeerDraft {
+  interface: string;
+  name: string;
+  description?: string;
+  publicKey: string;
+  allowedIps: string[];
+  endpoint?: string | null;
+  persistentKeepalive?: number | null;
+}
+
+// ── Tailscale read-only integration ─────────────────────────────────────────
+
+export type TailscaleBackendState = 'Running' | 'Starting' | 'Stopped' | 'NeedsLogin' | 'NeedsMachineAuth' | 'NoState' | 'Unavailable' | 'Unknown';
+
+export interface TailscaleNode {
+  id: string;
+  hostName: string;
+  dnsName: string;
+  ips: string[];
+  os: string;
+  online: boolean;
+  exitNode: boolean;
+  exitNodeOption: boolean;
+  lastSeenAt: number | null;
+  lastHandshakeAt: number | null;
+  rxBytes: number | null;
+  txBytes: number | null;
+  relay: string | null;
+  currentAddress: string | null;
+  tags: string[];
+  keyExpiryAt: number | null;
+}
+
+export interface TailscaleStatus {
+  mode: OperatingMode;
+  source: 'demo-simulator' | 'console-host';
+  simulated: boolean;
+  available: boolean;
+  version: string | null;
+  backendState: TailscaleBackendState;
+  tailnetName: string | null;
+  magicDnsSuffix: string | null;
+  account: string | null;
+  self: TailscaleNode | null;
+  peers: TailscaleNode[];
+  health: string[];
+  error: string | null;
+  fetchedAt: number;
+  notes: string[];
 }
 
 export interface ApiErrorShape {

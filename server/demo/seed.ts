@@ -11,7 +11,9 @@ import type {
   NatRule,
   SecurityEvent,
   StaticRoute,
+  WireGuardInterface,
 } from '../../shared/types';
+import { generateWireGuardKeyPair } from '../wireguard/keys';
 import { seedClients } from './clients';
 
 const DAY = 86_400_000;
@@ -27,6 +29,7 @@ export interface DemoState {
     bootAt: number;
   };
   interfaces: InterfaceInfo[];
+  wireguardInterfaces: WireGuardInterface[];
   firewall: Record<FirewallChain, FirewallChainState>;
   firewallAliases: FirewallAlias[];
   nat: { rules: NatRule[]; masquerade: { enabled: boolean; interfaceName: string | null } };
@@ -39,6 +42,63 @@ export interface DemoState {
     dnsUpstreams: DnsUpstream[];
   };
   securityEvents: SecurityEvent[];
+}
+
+export function createWireGuardSeed(now: number): WireGuardInterface[] {
+  const publicKey = (): string => generateWireGuardKeyPair().publicKey;
+  return [
+    {
+      name: 'wg0',
+      description: 'WireGuard · 远程接入',
+      addresses: ['10.88.0.1/24'],
+      listenPort: 51820,
+      mtu: 1420,
+      privateKeyConfigured: true,
+      publicKey: publicKey(),
+      enabled: true,
+      peers: [
+        {
+          name: 'laptop-chen',
+          description: '陈工的移动办公笔记本',
+          publicKey: publicKey(),
+          presharedKeyConfigured: false,
+          endpoint: null,
+          allowedIps: ['10.88.0.2/32'],
+          persistentKeepalive: 25,
+          enabled: true,
+          latestHandshakeAt: now - 38_000,
+          rxBytes: 2_684_612_480,
+          txBytes: 438_960_128,
+        },
+        {
+          name: 'nas-backup',
+          description: '财务 NAS 异地加密备份',
+          publicKey: publicKey(),
+          presharedKeyConfigured: true,
+          endpoint: '198.51.100.24:51820',
+          allowedIps: ['10.88.0.3/32'],
+          persistentKeepalive: 30,
+          enabled: true,
+          latestHandshakeAt: now - 5 * 60_000,
+          rxBytes: 184_227_136_768,
+          txBytes: 21_458_763_776,
+        },
+        {
+          name: 'travel-router',
+          description: '差旅随身路由器（当前离线）',
+          publicKey: publicKey(),
+          presharedKeyConfigured: false,
+          endpoint: '198.51.100.77:51820',
+          allowedIps: ['10.88.0.16/28'],
+          persistentKeepalive: 25,
+          enabled: true,
+          latestHandshakeAt: null,
+          rxBytes: null,
+          txBytes: null,
+        },
+      ],
+    },
+  ];
 }
 
 function rule(now: number, input: Partial<FirewallRule> & Pick<FirewallRule, 'id' | 'description' | 'action'>): FirewallRule {
@@ -67,6 +127,7 @@ function rule(now: number, input: Partial<FirewallRule> & Pick<FirewallRule, 'id
 
 export function createSeedState(now: number): DemoState {
   const clients = seedClients(now);
+  const wireguardInterfaces = createWireGuardSeed(now);
 
   const interfaces: InterfaceInfo[] = [
     {
@@ -729,6 +790,7 @@ export function createSeedState(now: number): DemoState {
       bootAt: now - (17 * DAY + 6 * 3600_000 + 42 * 60_000),
     },
     interfaces,
+    wireguardInterfaces,
     firewall,
     firewallAliases,
     nat: { rules: natRules, masquerade: { enabled: true, interfaceName: 'eth0' } },

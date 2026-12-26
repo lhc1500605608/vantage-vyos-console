@@ -6,6 +6,7 @@ import type {
   FirewallRule,
   NatRule,
   StaticRoute,
+  WireGuardPeer,
 } from '../../shared/types';
 
 export interface VyosOp {
@@ -40,7 +41,10 @@ export type ChangeAction =
     }
   | { type: 'security.unblock_source'; payload: { groupId: string; ip: string; rules: { chain: FirewallChain; id: number }[] } }
   | { type: 'dhcp.reservation.add'; payload: { reservation: DhcpReservation } }
-  | { type: 'dhcp.reservation.delete'; payload: { reservation: DhcpReservation } };
+  | { type: 'dhcp.reservation.delete'; payload: { reservation: DhcpReservation } }
+  | { type: 'wireguard.peer.add'; payload: { interface: string; peer: WireGuardPeer } }
+  | { type: 'wireguard.peer.edit'; payload: { interface: string; peer: WireGuardPeer; previous: WireGuardPeer } }
+  | { type: 'wireguard.peer.delete'; payload: { interface: string; peer: WireGuardPeer } };
 
 export interface StoredChange extends ChangeRecord {
   action: ChangeAction;

@@ -33,6 +33,19 @@ export interface AppConfig {
   };
   netflow: { host: string; port: number | null; allowedSources: string[] };
   ingestToken: string | null;
+  tailscale: {
+    /** CLI executable used only for read-only `status --json` in live mode. Must run on the same host as tailscaled. */
+    bin: string;
+    timeoutMs: number;
+  };
+  containers: {
+    /** Podman socket (or explicit Docker-compatible endpoint) for live mode. Demo always uses a simulated engine. */
+    host: string | null;
+    allowInsecureTcp: boolean;
+    timeoutMs: number;
+    /** Directory containing declarative *.vapp.json manifests. */
+    pluginDir: string;
+  };
 }
 
 function bool(value: string | undefined, fallback = false): boolean {
@@ -132,6 +145,30 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     throw new Error('NetFlow 监听非回环地址时必须设置 NETFLOW_ALLOWED_SOURCES，仅接受可信导出器地址。');
   }
 
+  // Production default is Podman's Docker-compatible service socket. Docker Desktop named pipe is only a developer fallback.
+  const defaultContainerHost = process.platform === 'win32'
+    ? 'npipe:////./pipe/docker_engine'
+    : `unix://${env.XDG_RUNTIME_DIR ? path.join(env.XDG_RUNTIME_DIR, 'podman', 'podman.sock') : '/run/podman/podman.sock'}`;
+  const configuredContainerHost = (env.PODMAN_HOST ?? env.CONTAINER_HOST ?? env.DOCKER_HOST ?? '').trim();
+  const containerHost = configuredContainerHost || (mode === 'live' ? defaultContainerHost : null);
+  const containerAllowInsecure = bool(env.CONTAINER_ALLOW_INSECURE_TCP ?? env.DOCKER_ALLOW_INSECURE_TCP);
+  if (containerHost && mode === 'live') {
+    if (/^(tcp|http):\/\//i.test(containerHost)) {
+      let endpoint: URL;
+      try {
+        endpoint = new URL(containerHost.replace(/^tcp:\/\//i, 'http://'));
+      } catch {
+        throw new Error('PODMAN_HOST / CONTAINER_HOST 不是有效的 TCP 地址。');
+      }
+      const loopback = ['127.0.0.1', 'localhost', '[::1]', '::1'].includes(endpoint.hostname.toLowerCase());
+      if (!loopback && !containerAllowInsecure) throw new Error('拒绝通过明文 TCP 连接远程容器引擎；仅允许回环地址，或在隔离实验网络显式设置 CONTAINER_ALLOW_INSECURE_TCP=true。');
+      if (!containerAllowInsecure) throw new Error('明文 TCP 容器端点需要显式设置 CONTAINER_ALLOW_INSECURE_TCP=true；生产环境请优先使用本机 Podman Unix Socket。');
+    } else if (!/^(unix:\/\/|npipe:\/\/)/i.test(containerHost)) {
+      throw new Error('PODMAN_HOST / CONTAINER_HOST 仅支持 unix://、npipe://，或显式允许的实验性 tcp:// 端点。');
+    }
+  }
+  const pluginDir = path.resolve(env.PLUGIN_DIR || path.join(process.cwd(), 'plugins'));
+
   return {
     mode,
     product: 'Vantage',
@@ -165,6 +202,16 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       allowedSources,
     },
     ingestToken: env.INGEST_TOKEN || null,
+    tailscale: {
+      bin: (env.TAILSCALE_BIN || 'tailscale').trim(),
+      timeoutMs: Math.min(30_000, Math.max(1000, int(env.TAILSCALE_TIMEOUT_MS, 6000))),
+    },
+    containers: {
+      host: mode === 'live' ? containerHost : null,
+      allowInsecureTcp: containerAllowInsecure,
+      timeoutMs: Math.min(600_000, Math.max(1000, int(env.CONTAINER_ENGINE_TIMEOUT_MS ?? env.DOCKER_TIMEOUT_MS, 30_000))),
+      pluginDir,
+    },
   };
 }
 

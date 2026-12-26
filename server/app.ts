@@ -14,6 +14,12 @@ import { parseIngestBody } from './audit/ingest';
 import { startNetflowCollector, type NetflowCollector } from './audit/netflow';
 import { ChangeService } from './changes/service';
 import { DiagnosticsService } from './diagnostics';
+import { AppCenterService } from './apps/service';
+import { WolService } from './tools/wol';
+import { TailscaleService } from './tailscale';
+import { DemoDockerBackend } from './docker/demo';
+import { LiveDockerBackend } from './docker/engine';
+import type { DockerBackend } from './docker/backend';
 import { DemoRouterService } from './routers/demo';
 import { VyosRouterService } from './routers/live';
 import type { RouterService } from './routers/types';
@@ -128,7 +134,14 @@ export async function createApplication(config: AppConfig): Promise<Application>
   }
   const changes = new ChangeService(db, router, trail, config);
   const diagnostics = new DiagnosticsService(config.mode);
+  const wol = new WolService(config.mode);
+  const tailscale = new TailscaleService({ mode: config.mode, ...config.tailscale });
+  const wolGate = new LoginRateGate(10, 60_000, 5000, 'WOL_RATE_LIMITED', '唤醒请求过于频繁，请稍后重试。');
   const diagnosticGate = new LoginRateGate(20, 60_000, 5000, 'DIAGNOSTIC_RATE_LIMITED', '诊断请求过于频繁，请稍后重试。');
+  const containerBackend: DockerBackend = config.mode === 'demo'
+    ? new DemoDockerBackend(db)
+    : new LiveDockerBackend({ host: config.containers.host!, timeoutMs: config.containers.timeoutMs });
+  const appCenter = new AppCenterService(containerBackend, config);
   await changes.initialize();
   audit.cleanup();
 
@@ -404,6 +417,104 @@ export async function createApplication(config: AppConfig): Promise<Application>
   app.post('/api/diagnostics/traceroute', requireRole('admin', 'operator'), (req, res) => runDiagnostic(req, res, 'traceroute', (body) => diagnostics.traceroute(body)));
   app.post('/api/diagnostics/dns', requireRole('admin', 'operator'), (req, res) => runDiagnostic(req, res, 'dns', (body) => diagnostics.dns(body)));
   app.post('/api/diagnostics/tcp', requireRole('admin', 'operator'), (req, res) => runDiagnostic(req, res, 'tcp', (body) => diagnostics.tcp(body)));
+  app.post('/api/tools/wol', requireRole('admin', 'operator'), async (req, res) => {
+    wolGate.consume(req.ip ?? 'unknown');
+    const result = await wol.wake(req.body);
+    trail.log({
+      actorId: req.user!.id, actorName: req.user!.displayName, action: 'tools.wol', target: `${result.mac} @ ${result.broadcast}:9`,
+      result: 'success', detail: result.summary.slice(0, 300), ip: ipOf(req),
+    });
+    res.json(result);
+  });
+
+  app.get('/api/tailscale', async (_req, res) => {
+    res.json(await tailscale.status());
+  });
+  app.get('/api/vpn/wireguard', async (_req, res) => {
+    res.json(await router.getWireGuard());
+  });
+
+  // ── Container engine (Podman-first, Docker-compatible) & declarative App Center ──────────
+  const auditContainer = (req: Request, action: string, target: string, detail?: string): void => {
+    trail.log({ actorId: req.user!.id, actorName: req.user!.displayName, action, target, detail: detail?.slice(0, 300) ?? null, ip: ipOf(req) });
+  };
+  app.get('/api/containers', async (_req, res) => {
+    res.json(await appCenter.getContainers());
+  });
+  app.get('/api/containers/:id/logs', requireRole('admin', 'operator'), async (req, res) => {
+    const rawTail = queryString(req.query.tail);
+    if (rawTail !== undefined && (!/^\d+$/.test(rawTail) || Number(rawTail) < 1 || Number(rawTail) > 500)) throw new AppError(400, 'VALIDATION_ERROR', '日志行数 tail 必须在 1–500 之间。');
+    res.json(await appCenter.logs(paramString(req.params.id), rawTail ? Number(rawTail) : 200));
+  });
+  for (const action of ['start', 'stop', 'restart'] as const) {
+    app.post(`/api/containers/:id/${action}`, requireRole('admin', 'operator'), async (req, res) => {
+      const container = await appCenter.containerAction(paramString(req.params.id), action);
+      auditContainer(req, `container.${action}`, container.name, `${container.image} · ${container.statusText}`);
+      res.json(container);
+    });
+  }
+  app.delete('/api/containers/:id', requireRole('admin'), async (req, res) => {
+    const removeVolumes = req.body?.removeVolumes === true;
+    const removed = await appCenter.removeContainer(paramString(req.params.id), removeVolumes);
+    auditContainer(req, 'container.removed', removed.name, removeVolumes ? '同时删除匿名/命名卷（由引擎决定）' : '保留存储卷');
+    res.json({ ok: true, ...removed });
+  });
+  app.delete('/api/images/:id', requireRole('admin'), async (req, res) => {
+    const removed = await appCenter.removeImage(paramString(req.params.id));
+    auditContainer(req, 'image.removed', removed.tags[0] ?? removed.id.replace(/^sha256:/, '').slice(0, 12), '删除未使用镜像');
+    res.json({ ok: true, ...removed });
+  });
+  app.post('/api/images/prune', requireRole('admin'), async (req, res) => {
+    const result = await appCenter.pruneImages();
+    auditContainer(req, 'image.pruned', '悬空镜像清理', `移除 ${result.removed} 个，回收 ${result.reclaimedBytes} 字节`);
+    res.json(result);
+  });
+  app.post('/api/networks', requireRole('admin'), async (req, res) => {
+    const network = await appCenter.createNetwork(req.body);
+    auditContainer(req, 'network.created', network.name, `${network.driver} · ${network.subnet ?? '自动子网'}`);
+    res.json(network);
+  });
+  app.delete('/api/networks/:id', requireRole('admin'), async (req, res) => {
+    const removed = await appCenter.removeNetwork(paramString(req.params.id));
+    auditContainer(req, 'network.removed', removed.name);
+    res.json({ ok: true, ...removed });
+  });
+  app.post('/api/volumes', requireRole('admin'), async (req, res) => {
+    const volume = await appCenter.createVolume(req.body);
+    auditContainer(req, 'volume.created', volume.name);
+    res.json(volume);
+  });
+  app.delete('/api/volumes/:name', requireRole('admin'), async (req, res) => {
+    const removed = await appCenter.removeVolume(paramString(req.params.name));
+    auditContainer(req, 'volume.removed', removed.name);
+    res.json({ ok: true, ...removed });
+  });
+  app.get('/api/apps', async (_req, res) => {
+    res.json(await appCenter.getCenter());
+  });
+  app.post('/api/apps/reload', requireRole('admin'), (req, res) => {
+    const result = appCenter.reloadCatalog();
+    auditContainer(req, 'apps.catalog.reloaded', '声明式插件目录', `已加载 ${result.loaded} 个模板，${result.errors.length} 个无效清单`);
+    res.json(result);
+  });
+  app.post('/api/apps/install', requireRole('admin'), async (req, res) => {
+    const installed = await appCenter.install(req.body);
+    auditContainer(req, 'app.installed', `${installed.name}@${installed.id}`, `${installed.image} · 端口 ${installed.ports.map((port) => `${port.hostPort}/${port.protocol}`).join(', ')}`);
+    res.json(installed);
+  });
+  for (const action of ['start', 'stop', 'restart'] as const) {
+    app.post(`/api/apps/:id/${action}`, requireRole('admin', 'operator'), async (req, res) => {
+      const appItem = await appCenter.appAction(paramString(req.params.id), action);
+      auditContainer(req, `app.${action}`, `${appItem.name}@${appItem.id}`, appItem.statusText);
+      res.json(appItem);
+    });
+  }
+  app.post('/api/apps/:id/uninstall', requireRole('admin'), async (req, res) => {
+    const removeVolumes = req.body?.removeVolumes === true;
+    const { removed, volumesRemoved } = await appCenter.uninstall(paramString(req.params.id), removeVolumes);
+    auditContainer(req, 'app.uninstalled', `${removed.name}@${removed.id}`, volumesRemoved ? '卸载并删除应用命名卷' : '卸载并保留数据卷');
+    res.json({ ok: true, removed, volumesRemoved });
+  });
 
   // ── Audit / flow APIs ─────────────────────────────────────────────────────
   app.get('/api/audit/settings', (_req, res) => {

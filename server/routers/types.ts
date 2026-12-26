@@ -9,6 +9,7 @@ import type {
   SearchResults,
   SecurityData,
   SystemData,
+  WireGuardData,
 } from '../../shared/types';
 import type { PreparedChange, StoredChange } from '../changes/types';
 
@@ -22,6 +23,7 @@ export interface RouterService {
   getNat(): Promise<NatData>;
   getClients(): Promise<ClientData>;
   getDhcp(): Promise<DhcpData>;
+  getWireGuard(): Promise<WireGuardData>;
   getSecurity(): Promise<SecurityData>;
   getSystem(): Promise<SystemData>;
   getConfigText(): Promise<string>;

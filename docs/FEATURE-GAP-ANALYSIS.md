@@ -33,6 +33,17 @@
 
 所有配置类功能仍然走 **暂存 → 管理员应用 → 限时确认**，没有新增绕过受控变更直接写路由器的接口。实时模式只展示真实解析或明确空态，不把模拟对象/诊断结果混入真实设备。
 
+### 2.1 第二轮扩展（Podman、声明式插件、远程接入与 WoL）
+
+| 能力 | Vantage 实现 | 验证与边界 |
+| --- | --- | --- |
+| Podman 容器引擎 | 新「容器引擎」页：容器日志/启停/重启/删除，镜像/悬空清理、自定义网络、命名卷；API `/api/containers` `/images` `/networks` `/volumes` | Podman-first/Docker-compatible 适配器 30 项 mock HTTP 测试；**真实 Podman daemon 未在开发机验证**，live 验证缺失时明确不可用；demo 为标注模拟引擎 |
+| 路由应用中心 | 新「应用中心」：搜索/分类/模板卡片、安装向导（端口/环境变量/密码）、实例状态/打开界面/启停/卸载、插件错误、重扫 | 7 个 `.vapp.json` 声明式模板；5 项容器/应用集成测试 + E2E 安装 File Browser→停止/启动→卸载→日志→资源；真实镜像拉取待 Podman 主机验收 |
+| iStoreOS 风格兼容 | 不执行 ipk/apk/LuCI/.run；人工转写简单 Docker 应用为声明式模板。详见 [ISTORE-COMPATIBILITY.md](ISTORE-COMPATIBILITY.md) | 官方源码调研确认无独立 Compose 商店；Uptime Kuma 等参数可提炼，Jellyfin/HA 的特权设备/exec 脚本不照搬；Home Assistant 内置为非特权安全版本 |
+| WireGuard Peer 管理 | 新「远程接入」WireGuard 页：接口状态/公钥复制、Peer 列表/握手流量、增改删走变更中心；`GET /api/vpn/wireguard` + `wireguard.peer.add/edit/delete` | **真实 VyOS 2026.11 `wg88` 实测全生命周期**；发现并适配新拆分端点 `address|host-name`+`port`；X25519 密钥派生、PSK 保留、私钥永不返回；仅管理已有接口，遥测未采集为 null |
+| Tailscale 兼容 | 新「远程接入」Tailscale 只读页 + userspace 容器模板；`GET /api/tailscale` | live 固定 `tailscale status --json` 无 shell、仅白名单字段；缺失 CLI 明确降级；真实 tailnet 待安装主机验收；刻意不支持危险远程断连/改路由 |
+| Wake-on-LAN | 网络诊断页新增魔术包面板；`POST /api/tools/wol` | 标准 102 字节包单元测试、demo/RBAC/限速/审计/E2E；真实局域网广播未发送验收，UI 明示同二层与无回执限制 |
+
 ## 3. 尚未实现 / 不应伪装的能力
 
 | 方向 | 当前状态 | 若继续实现需要的工程 |
@@ -41,20 +52,21 @@
 | 规则拖拽排序 | 未做；编号顺序仍决定匹配先后 | 需多规则原子重编号/冲突预检；比单条编辑风险高，适合单独版本 |
 | 时间计划、分类、GeoIP、URL/威胁情报表、IPS/IDS | 未做 | schedule/category 可映射配置；GeoIP/情报/IPS 需要外部规则源、更新器、内存预算和检测引擎，不能用静态假数据冒充 |
 | QoS / SQM / 流量整形 | 未做 | 需 VyOS traffic-policy 或 CAKE/SQM 适配、接口能力探测、带宽/队列配置和真实压测 |
-| WireGuard/OpenVPN/IPsec 管理 | 只读接口已有基础；未提供 VPN 配置页 | 需密钥生命周期、peer 编辑、实时握手/流量采集；创建接口前要做依赖和防失联校验 |
+| OpenVPN/IPsec、WireGuard 接口创建/客户端配置 | WireGuard 已有接口的 peer CRUD 本轮已实现；不创建接口、不生成客户端配置/二维码、不管理 PSK | 需服务端生成并安全托管接口私钥、客户端配置导出、实时握手/流量采集和防失联预检 |
 | DHCP 地址池编辑、DNS 转发与本地记录 | 目前租约/地址池/静态保留读写，池仅可读 | 需处理 Kea/VyOS 2026 语法差异、重叠网段、网关/DNS/范围与 `listen-interface` 约束 |
 | 多 WAN、策略路由、HA/CARP | 未做 | 依赖多接口拓扑、健康探测、路由标记与双机状态，必须真实多机/多网段实验 |
 | 实时 CPU/内存/温度/服务/连接跟踪/防火墙命中日志 | demo 有模拟展示；live 明确未采集 | 需要 VyOS 遥测接口或代理（SNMP/gNMI/日志流），并区分路由器本机与宿主视角 |
 | 固件升级、软件包、配置恢复 | 未做；只提供运行配置**脱敏只读快照** | 固件/包管理写入面大且易变砖，应独立设计签名校验、双分区、回滚与维护窗口 |
-| DDNS、UPnP、WOL、NTP 配置 | 未做 | 各自独立服务模块，可复用当前 change/diff/confirm 框架逐步增加 |
+| DDNS、UPnP、NTP 配置 | 未做；WoL 本轮已作为主机工具完成 | DDNS/NTP 需核对 VyOS 版本语法与凭据保管，UPnP 默认高风险需显式隔离 |
 
 ## 4. 建议后续优先级
 
-1. **防火墙二期**：接口组/区域只读拓扑 + 规则顺序显式调整 + 时间计划/日志视图。
-2. **服务管理**：DHCP 地址池与 DNS 本地记录编辑、服务状态采集。
-3. **VPN**：WireGuard peer 管理（先生成/导入密钥、预检连接影响，再开放 live 写入）。
+1. **真实 Podman 主机验收与 Compose**：在 rootless/rootful Podman 上验收拉镜像/端口/卷/日志；后续模板可从单容器扩展到受限多服务 Compose、签名远程仓库、镜像 digest 更新提示。iStore `.ipk/.apk` 仍不应直接执行。
+2. **服务管理**：DHCP 地址池与 DNS 本地记录编辑、服务状态采集、DDNS/NTP 配置。
+3. **VPN 深化**：WireGuard 客户端配置/二维码、实时握手与流量遥测、接口生命周期；OpenVPN/IPsec；Tailscale 主机服务状态但不提供会切断管理的危险操作。
 4. **性能与高可用**：真实遥测、QoS/SQM、多 WAN/策略路由、HA。
-5. **威胁检测**：外部情报/GeoIP 更新器、Suricata/IPS 事件接入；在此之前保持“流量审计/行为策略”定位，不标注为全流量 IDS。
+5. **防火墙与服务二期**：接口组/区域只读拓扑、规则排序、时间计划、日志视图。
+6. **威胁检测**：外部情报/GeoIP 更新器、Suricata/IPS 事件接入；在此之前保持“流量审计/行为策略”定位，不标注为全流量 IDS。
 
 ## 5. 参考资料
 

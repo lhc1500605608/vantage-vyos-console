@@ -12,6 +12,8 @@ import './styles/audit.css';
 import './styles/security.css';
 import './styles/system.css';
 import './styles/features.css';
+import './styles/container.css';
+import './styles/vpn.css';
 import App from './App';
 
 try {

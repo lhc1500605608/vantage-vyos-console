@@ -229,6 +229,49 @@ WantedBy=multi-user.target
 - 仅对单一控制台事务提供应用前校验；未实现路由器级配置锁或与外部变更管理系统的分布式锁。
 - 未做多实例高可用：SQLite 与本地会话存储面向单实例部署。若需多副本，需要外置数据库与会话存储改造。
 
+## 8.1 Podman 应用中心、WireGuard 与 Tailscale 运行说明
+
+### Podman（生产优先）与可选 Docker 兼容端点
+
+Vantage 实时模式默认连接 Linux Podman socket，而非 Docker daemon。Podman 提供 Docker-compatible HTTP API，适配器会先 `/_ping` 协商 API 版本（Podman 常见 `1.41`）并从 `/version` `/info` 识别引擎类型，界面显示 Podman 或 Docker 兼容。
+
+```bash
+# 在运行 Podman 的 Linux 主机上（rootful 示例）
+sudo systemctl enable --now podman.socket
+sudo systemctl status podman.socket
+# Vantage 默认会使用：
+# PODMAN_HOST=unix:///run/podman/podman.sock
+
+# rootless 示例：Vantage 进程用户与 rootless Podman 为同一用户，XDG_RUNTIME_DIR 已设置时默认使用
+systemctl --user enable --now podman.socket
+export PODMAN_HOST="unix://${XDG_RUNTIME_DIR}/podman/podman.sock"
+```
+
+- `PODMAN_HOST` 优先，其次 `CONTAINER_HOST`，最后兼容 `DOCKER_HOST`。Windows 开发机默认 named pipe 是 Docker Desktop 开发回退，不是 Linux 生产推荐。
+- Vantage 进程用户需要对 socket 的访问权限（rootless 时通常必须以同一用户运行，或正确配置 socket 权限/组）；不要把 socket 暴露到不可信网络。
+- `PLUGIN_DIR` 指定 `.vapp.json` 模板目录，默认项目 `plugins/`。应用中心“重新扫描插件”或管理员 `POST /api/apps/reload` 后刷新。模板仅数据，不执行脚本。
+- live 安装会真实拉取镜像、创建命名卷/网络、启动容器；公有镜像无需 registry 凭据，私有 registry 认证不在本版范围。首次在生产启用前请用非关键容器验证 rootless 端口映射（<1024 端口可能受限）、日志驱动及 SELinux/AppArmor 策略。
+- **验证状态：** 开发机没有 Podman socket，因此 Podman/Docker 适配器由 30 项 mock HTTP 测试覆盖；live 实例实际验证了引擎缺失时 `available:false` 明确降级，安装/生命周期按钮禁用，并未声称已对真实 Podman 执行安装。详见 [ISTORE-COMPATIBILITY.md](ISTORE-COMPATIBILITY.md)。
+
+### WireGuard（已对隔离 VyOS 2026.11 实测）
+
+- 本版只管理已有接口的 peer，不创建/删除接口，不接收客户端私钥，不管理 PSK，不改路由/防火墙。每项修改先暂存、由管理员应用并限时确认。
+- **重要版本差异：** VyOS 2026 rolling 将 peer 远端端点从旧的单叶 `endpoint host:port` 改为 `address <IP>` 或 `host-name <FQDN>` 加 `port <port>`。Vantage 写入新语法，读取同时兼容旧字段用于只读迁移。文档参考 [VyOS Rolling WireGuard](https://docs.vyos.io/en/rolling/configuration/interfaces/wireguard.html)。
+- 隔离测试机 `wg88` 的实测流程：读取由私钥派生的接口公钥且不回显私钥 → 新增带 IPv4 Endpoint/Keepalive 的 peer → 清空 Endpoint/改 Allowed IPs/Keepalive → 改为域名 Endpoint → 删除 peer，全部经 Vantage 暂存/应用/确认并写入配置；最后删除整个实验接口并保存，运行/启动配置恢复基线（接口0）。测试机不是生产路由器。
+- live 的握手时间/Rx/Tx 属于运行时遥测，本版尚未通过 op-mode 采集，界面显示 `—`，不会填假数据。
+
+### Tailscale（只读，同机集成）
+
+- 实时模式仅调用固定的 `tailscale status --json`（`execFile`，无 shell），Vantage 必须与 `tailscaled` 运行在同一主机并具有 CLI/socket 访问权限。可通过 `TAILSCALE_BIN` 指定可执行文件绝对路径。
+- 页面展示 `BackendState`、tailnet/MagicDNS、本机/对等端在线、握手、流量、relay/路径与密钥到期；不返回节点私钥/auth key。错误输出仅显示可读排查提示。未安装/未登录/超时返回 `available:false`，UI 给排查建议。
+- 本版故意只读：不提供登录、退出、改 exit node、subnet router、MagicDNS 等写操作，避免远程断开管理链路。需要这些配置请使用主机 `tailscale` CLI 或官方管理台。
+- App Center 的 Tailscale 模板是另一条路径：在容器宿主上以 **userspace** 模式加入 tailnet，不需要 `/dev/net/tun` 或特权；不能作为内核级 subnet router/exit node。`TS_AUTHKEY` 为密码字段不会回显或落库到 Vantage 数据库。
+- **验证状态：** 开发机没有 `tailscale` CLI，因此没有实测真实 tailnet；已用构造的官方状态形状验证白名单解析/不泄露字段，并实测 live 缺失 CLI 时明确降级。
+
+### Wake-on-LAN
+
+诊断中心可向单播 MAC 发送标准 102 字节魔术包，UDP 目标端口固定 9，可指定 IPv4 定向广播地址，默认 `255.255.255.255`。live 由 Vantage 主机发包，只有目标与它在同一二层广播域且网卡/BIOS 启用 WoL 才可能唤醒；无送达回执。跨 VLAN 需宿主/网络允许定向广播，控制台不会自动开放转发。操作限管理员/操作员、每来源每分钟 10 次并审计。未向开发机所在真实局域网做广播验收。
+
 ## 9. 常见问题
 
 | 现象 | 排查方向 |

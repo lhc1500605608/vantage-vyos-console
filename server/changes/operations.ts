@@ -1,4 +1,5 @@
-import type { FirewallAliasType, FirewallChain, FirewallRule } from '../../shared/types';
+import { isIP } from 'node:net';
+import type { FirewallAliasType, FirewallChain, FirewallRule, WireGuardPeer } from '../../shared/types';
 import type { ChangeAction, VyosOp } from './types';
 
 export const FIREWALL_ALIAS_VYOS: Record<FirewallAliasType, { group: string; member: string; label: string }> = {
@@ -67,6 +68,87 @@ function firewallRuleDiff(chain: FirewallChain, rule: FirewallRule): string[] {
   if (rule.destinationPortGroup) lines.push(`+ set ${base} destination group port-group ${q(rule.destinationPortGroup.name)}`);
   if (rule.log) lines.push(`+ set ${base} log`);
   if (!rule.enabled) lines.push(`+ set ${base} disable`);
+  return lines;
+}
+
+function wireGuardPeerBase(iface: string, name: string): string[] {
+  return ['interfaces', 'wireguard', iface, 'peer', name];
+}
+
+function keepaliveValue(value: number | null): number | null {
+  return value !== null && value > 0 ? value : null;
+}
+
+/**
+ * VyOS 2026.x rolling stores a peer endpoint as split `address`/`host-name` + `port` leaves.
+ * Older releases used a single `endpoint host:port` leaf; parsing accepts both, writes target the verified split schema.
+ */
+function wireGuardEndpointParts(endpoint: string): { leaf: 'address' | 'host-name'; host: string; port: string } {
+  const bracketed = /^\[([^\]]+)\]:(\d+)$/.exec(endpoint);
+  const host = bracketed ? bracketed[1] : endpoint.slice(0, endpoint.lastIndexOf(':'));
+  const port = bracketed ? bracketed[2] : endpoint.slice(endpoint.lastIndexOf(':') + 1);
+  return { leaf: isIP(host) !== 0 ? 'address' : 'host-name', host, port };
+}
+
+function wireGuardEndpointOps(base: string[], endpoint: string): VyosOp[] {
+  const parts = wireGuardEndpointParts(endpoint);
+  return [set([...base, parts.leaf], parts.host), set([...base, 'port'], parts.port)];
+}
+
+function wireGuardEndpointDeletes(base: string[], oldEndpoint: string, newEndpoint: string | null): VyosOp[] {
+  if (!oldEndpoint || oldEndpoint === newEndpoint) return [];
+  const parts = wireGuardEndpointParts(oldEndpoint);
+  return [del([...base, parts.leaf]), del([...base, 'port'])];
+}
+
+function wireGuardPeerAddOps(iface: string, peer: WireGuardPeer): VyosOp[] {
+  const base = wireGuardPeerBase(iface, peer.name);
+  const ops: VyosOp[] = [set([...base, 'public-key'], peer.publicKey)];
+  for (const cidr of peer.allowedIps) ops.push(set([...base, 'allowed-ips'], cidr));
+  if (peer.description) ops.push(set([...base, 'description'], peer.description));
+  if (peer.endpoint) ops.push(...wireGuardEndpointOps(base, peer.endpoint));
+  const keepalive = keepaliveValue(peer.persistentKeepalive);
+  if (keepalive !== null) ops.push(set([...base, 'persistent-keepalive'], String(keepalive)));
+  return ops;
+}
+
+function wireGuardPeerEditOps(iface: string, peer: WireGuardPeer, previous: WireGuardPeer): VyosOp[] {
+  const base = wireGuardPeerBase(iface, peer.name);
+  const ops: VyosOp[] = [];
+  const previousEndpoint = previous.endpoint || null;
+  const nextEndpoint = peer.endpoint || null;
+  const previousKeepalive = keepaliveValue(previous.persistentKeepalive);
+  const nextKeepalive = keepaliveValue(peer.persistentKeepalive);
+  if (previousEndpoint !== null) ops.push(...wireGuardEndpointDeletes(base, previousEndpoint, nextEndpoint));
+  if (previousKeepalive !== null && previousKeepalive !== nextKeepalive) ops.push(del([...base, 'persistent-keepalive']));
+  for (const cidr of previous.allowedIps) {
+    if (!peer.allowedIps.includes(cidr)) ops.push(del([...base, 'allowed-ips', cidr]));
+  }
+  if (previous.publicKey !== peer.publicKey) ops.push(set([...base, 'public-key'], peer.publicKey));
+  if (previous.description !== peer.description) {
+    ops.push(peer.description ? set([...base, 'description'], peer.description) : del([...base, 'description']));
+  }
+  for (const cidr of peer.allowedIps) {
+    if (!previous.allowedIps.includes(cidr)) ops.push(set([...base, 'allowed-ips'], cidr));
+  }
+  if (previousEndpoint !== nextEndpoint && nextEndpoint !== null) ops.push(...wireGuardEndpointOps(base, nextEndpoint));
+  if (previousKeepalive !== nextKeepalive && nextKeepalive !== null) {
+    ops.push(set([...base, 'persistent-keepalive'], String(nextKeepalive)));
+  }
+  return ops;
+}
+
+function wireGuardPeerAddDiff(iface: string, peer: WireGuardPeer): string[] {
+  const base = `interfaces wireguard ${iface} peer ${peer.name}`;
+  const lines = [`+ set ${base} public-key ${q(peer.publicKey)}`];
+  for (const cidr of peer.allowedIps) lines.push(`+ set ${base} allowed-ips ${q(cidr)}`);
+  if (peer.description) lines.push(`+ set ${base} description ${q(peer.description)}`);
+  if (peer.endpoint) {
+    const parts = wireGuardEndpointParts(peer.endpoint);
+    lines.push(`+ set ${base} ${parts.leaf} ${q(parts.host)}`, `+ set ${base} port ${q(parts.port)}`);
+  }
+  const keepalive = keepaliveValue(peer.persistentKeepalive);
+  if (keepalive !== null) lines.push(`+ set ${base} persistent-keepalive ${q(String(keepalive))}`);
   return lines;
 }
 
@@ -196,6 +278,12 @@ export function operationsForAction(action: ChangeAction, dialect: OperationDial
         ]),
       ];
     }
+    case 'wireguard.peer.add':
+      return wireGuardPeerAddOps(action.payload.interface, action.payload.peer);
+    case 'wireguard.peer.edit':
+      return wireGuardPeerEditOps(action.payload.interface, action.payload.peer, action.payload.previous);
+    case 'wireguard.peer.delete':
+      return [del(wireGuardPeerBase(action.payload.interface, action.payload.peer.name))];
   }
 }
 
@@ -325,6 +413,44 @@ export function diffForAction(action: ChangeAction, dialect: OperationDialect = 
       );
       break;
     }
+    case 'wireguard.peer.add':
+      lines.push(...wireGuardPeerAddDiff(action.payload.interface, action.payload.peer));
+      break;
+    case 'wireguard.peer.edit': {
+      const { interface: iface, peer, previous } = action.payload;
+      const base = `interfaces wireguard ${iface} peer ${peer.name}`;
+      const previousEndpoint = previous.endpoint || null;
+      const nextEndpoint = peer.endpoint || null;
+      const previousKeepalive = keepaliveValue(previous.persistentKeepalive);
+      const nextKeepalive = keepaliveValue(peer.persistentKeepalive);
+      lines.push(`~ 修改 WireGuard 对等端 ${peer.name}（接口 ${iface}）`);
+      if (previousEndpoint !== null && previousEndpoint !== nextEndpoint) {
+        const parts = wireGuardEndpointParts(previousEndpoint);
+        lines.push(`- delete ${base} ${parts.leaf}`, `- delete ${base} port`);
+      }
+      if (previousKeepalive !== null && previousKeepalive !== nextKeepalive) lines.push(`- delete ${base} persistent-keepalive`);
+      for (const cidr of previous.allowedIps) {
+        if (!peer.allowedIps.includes(cidr)) lines.push(`- delete ${base} allowed-ips ${q(cidr)}`);
+      }
+      if (previous.publicKey !== peer.publicKey) lines.push(`~ set ${base} public-key ${q(peer.publicKey)}`);
+      if (previous.description !== peer.description) {
+        lines.push(peer.description ? `~ set ${base} description ${q(peer.description)}` : `- delete ${base} description`);
+      }
+      for (const cidr of peer.allowedIps) {
+        if (!previous.allowedIps.includes(cidr)) lines.push(`+ set ${base} allowed-ips ${q(cidr)}`);
+      }
+      if (previousEndpoint !== nextEndpoint && nextEndpoint !== null) {
+        const parts = wireGuardEndpointParts(nextEndpoint);
+        lines.push(`~ set ${base} ${parts.leaf} ${q(parts.host)}`, `~ set ${base} port ${q(parts.port)}`);
+      }
+      if (previousKeepalive !== nextKeepalive && nextKeepalive !== null) {
+        lines.push(`~ set ${base} persistent-keepalive ${q(String(nextKeepalive))}`);
+      }
+      break;
+    }
+    case 'wireguard.peer.delete':
+      lines.push(`- delete interfaces wireguard ${action.payload.interface} peer ${action.payload.peer.name}`);
+      break;
   }
   return lines.join('\n');
 }

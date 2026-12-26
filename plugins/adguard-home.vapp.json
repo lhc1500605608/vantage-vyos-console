@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "id": "adguard-home",
+  "name": "AdGuard Home",
+  "version": "1.0.0",
+  "description": "全网 DNS 广告拦截与家长控制。作为上游 DNS 接在 VyOS 转发器之后，集中过滤所有终端查询。",
+  "category": "dns",
+  "icon": "shield-check",
+  "image": "adguard/adguardhome:latest",
+  "website": "https://github.com/AdguardTeam/AdGuardHome",
+  "tags": ["DNS", "广告拦截", "隐私"],
+  "ports": [
+    { "name": "web", "label": "初始化与网页管理", "containerPort": 3000, "protocol": "tcp", "hostPort": 8081 },
+    { "name": "dns-udp", "label": "DNS 查询（UDP）", "containerPort": 53, "protocol": "udp", "hostPort": 5353 },
+    { "name": "dns-tcp", "label": "DNS 查询（TCP）", "containerPort": 53, "protocol": "tcp", "hostPort": 5354 }
+  ],
+  "volumes": [
+    { "name": "work", "label": "运行数据与查询日志", "containerPath": "/opt/adguardhome/work" },
+    { "name": "conf", "label": "过滤规则与配置", "containerPath": "/opt/adguardhome/conf" }
+  ],
+  "env": [
+    { "key": "TZ", "label": "时区", "type": "text", "default": "Asia/Shanghai", "description": "影响日志与计划任务时间" }
+  ],
+  "web": { "port": "web" },
+  "minMemoryMB": 128,
+  "notes": ["首次打开后按向导创建管理员账号，再把 VyOS DNS 转发指向本机映射端口。", "默认使用高位主机端口，避免与路由器本机 DNS 冲突。"]
+}

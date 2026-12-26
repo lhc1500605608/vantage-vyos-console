@@ -176,6 +176,63 @@ Invoke-RestMethod -Uri "$base/api/changes/$($staged.change.id)/confirm" -Method 
 - **demo**：结果确定、可重复，`simulated:true`、`source:"demo-simulator"`，绝不发包；含 `offline`、`unreachable`、`.invalid`、`.down` 的目标模拟失败。
 - **live**：`simulated:false`、`source:"console-host"`；DNS 用系统解析器、TCP 用 `node:net`、Ping/Traceroute 用无 shell 的 `execFile` 调用主机系统命令。探测源是 Vantage 主机而非路由器本机，缺少命令或超时会返回 `ok:false` 与明确错误码。原生 Windows 输出按系统代码页解码，并用 `TTL` 与数值行做本地化无关解析。
 
+### Wake-on-LAN（4.1.1）
+
+`POST /api/tools/wol`，仅 `admin` / `operator`，每来源每分钟最多 10 次并审计为 `tools.wol`。Body：`{"mac":"A8:60:B6:1C:4E:21","broadcast":"10.10.10.255"}`；`broadcast` 可省略默认 `255.255.255.255`，需为 IPv4 广播地址（末字节 `.255`，拒绝回环/组播）。MAC 仅接受非零、非广播的单播地址，大小写/分隔符会规范化。标准包固定 102 字节（6×`FF` + MAC×16），UDP 端口固定 9。
+
+返回 `WolResult`：`{mac,broadcast,port,ok,simulated,bytesSent,startedAt,durationMs,summary,warning}`。demo `simulated:true, bytesSent:0` 绝不发包；live 通过 Node `dgram` 从 Vantage 主机发 UDP 广播，成功仅代表交给套接字，无送达回执。仅同一二层广播域内且 BIOS/网卡启用 WoL 才可能唤醒；跨 VLAN 需网络侧允许定向广播，Vantage 不自动开放此类转发。
+
+## 4.2 Podman 容器引擎 API（兼容 Docker API）
+
+实时模式优先连接 Podman 的 Docker-compatible HTTP API，不依赖 Docker CLI/daemon。配置：`PODMAN_HOST` / `CONTAINER_HOST`（兼容回退 `DOCKER_HOST`），默认 Linux rootful `unix:///run/podman/podman.sock`（若设置了 `XDG_RUNTIME_DIR` 则使用该目录下 `podman/podman.sock`）。Windows 开发默认 fallback 为 Docker Desktop named pipe。`tcp://` 明文需显式 `CONTAINER_ALLOW_INSECURE_TCP=true`，不建议生产使用。demo 使用状态持久化在 SQLite 的确定性模拟引擎，`engine:'simulated'`。
+
+| 方法与路径 | 权限 | 说明 |
+| --- | --- | --- |
+| `GET /api/containers` | 已登录 | `DockerData`：`engine`、`containers`、`images`、`networks`、`volumes`。live 引擎不可用返回 `engine.available:false,error` 与空列表，不伪造数据 |
+| `GET /api/containers/:id/logs?tail=200` | admin / operator | 最近 1–500 行标准输出/错误；纯文本、去 ANSI、限制单行长度；`truncated` 表示是否裁切；live 解析 Docker/Podman 多路复用流 |
+| `POST /api/containers/:id/start` / `stop` / `restart` | admin / operator | 即时容器生命周期操作（非 VyOS 配置），写 `container.*` 审计 |
+| `DELETE /api/containers/:id` | admin | Body 可选 `{"removeVolumes":true}`；对 Vantage 托管应用会显式清理其命名卷（引擎 `v=1` 只处理匿名卷） |
+| `DELETE /api/images/:id` | admin | 仅允许删除未使用镜像；使用中返回 `409 DOCKER_IMAGE_IN_USE` |
+| `POST /api/images/prune` | admin | 清理悬空未使用镜像，返回 `{removed,reclaimedBytes}` |
+| `POST /api/networks` | admin | Body `{name,subnet?,gateway?,internal?}`；子网须对齐 IPv4 CIDR `/8–/30`，网关须在子网内 |
+| `DELETE /api/networks/:id` | admin | 内置或仍有容器连接的网络拒绝删除 |
+| `POST /api/volumes` | admin | `{name}`，名称符合引擎命名规则；重复 409 |
+| `DELETE /api/volumes/:name` | admin | 使用中的卷拒绝删除；数据丢失不可恢复 |
+
+`DockerEngineInfo.engine` 为 `podman | docker | simulated | unknown`；`simulated:true` 时 CPU/内存/日志均为合成数据并在 UI 标注。live 的列表 CPU/内存为 `null`（未采集，不伪造），`start/stop/restart` 后 inspect 可见真实 `startedAt/restartCount`。通用错误码：`DOCKER_NOT_FOUND(404)`、`DOCKER_UNAVAILABLE(503)`、`DOCKER_CONFLICT / DOCKER_IMAGE_IN_USE / DOCKER_NETWORK_IN_USE / DOCKER_NETWORK_BUILTIN / DOCKER_VOLUME_IN_USE(409)`。原始引擎错误只保留脱敏后的简短消息。
+
+## 4.3 应用中心 / 声明式插件 API
+
+清单格式、iStoreOS 兼容边界和 Podman 配置详见 [ISTORE-COMPATIBILITY.md](ISTORE-COMPATIBILITY.md)。模板目录由 `PLUGIN_DIR` 指定（默认 `plugins/`），只读取 `*.vapp.json`，Zod 严格拒绝未知字段、特权、host 网络、任意命令、脚本或非法镜像，错误展示在 `pluginErrors`。
+
+| 方法与路径 | 权限 | 说明 |
+| --- | --- | --- |
+| `GET /api/apps` | 已登录 | `AppCenterData`：`mode,engine,catalog,installed,pluginErrors`；不暴露任何密码设置值 |
+| `POST /api/apps/reload` | admin | 重新扫描模板目录，返回 `{loaded,errors}`，写审计 |
+| `POST /api/apps/install` | admin | Body `{templateId,instanceName,settings?:Record<string,string>,ports?:Record<string,number>}`；安装并启动，返回 `InstalledApp` |
+| `POST /api/apps/:id/start` / `stop` / `restart` | admin / operator | `:id` 是实例标识 `instanceName`，写应用操作审计 |
+| `POST /api/apps/:id/uninstall` | admin | `{removeVolumes?:boolean}`，默认保留命名卷；`true` 时删除该实例专属命名卷，返回 `{ok,removed,volumesRemoved}` |
+
+安装校验：`instanceName` 小写字母开头、字母数字短横线、2–24 字符、不能以 `-` 结尾且唯一；未知模板 404 `APP_TEMPLATE_NOT_FOUND`；重复实例 409 `APP_INSTANCE_EXISTS`；主机端口 `tcp|udp` 与其他容器（包括停止容器保留的映射）冲突 409 `APP_PORT_CONFLICT`；未声明 env/port、必填缺失、select/number/boolean 非法 400。容器名 `vantage-<instanceName>`，网络默认 `vantage-apps`，命名卷 `vantage-<instanceName>-<volumeName>`，重启策略 `unless-stopped`。环境变量 `password` 类型仅传给引擎创建容器，值在 API/数据库/diff/审计中只显示掩码 `••••••••`；demo 模拟引擎不把 env 写入 SQLite。live 拉取公开镜像不附带 registry 凭据。
+
+## 4.4 WireGuard VPN 对等端 API 与变更动作
+
+`GET /api/vpn/wireguard`（已登录）返回 `WireGuardData`：`interfaces[]{name,description,addresses,listenPort,mtu,privateKeyConfigured,publicKey,enabled,peers[]}`。live 解析 `interfaces wireguard`；接口私钥只在服务器内存用于派生公钥，**从不返回或写审计**；PSK 只返回 `presharedKeyConfigured` 布尔。live 握手/Rx/Tx 尚无可信遥测返回 `null`；demo 为标注的模拟数据。
+
+对等端修改只针对已存在接口，统一 `POST /api/changes`，仍走暂存/应用/限时确认：
+
+- `wireguard.peer.add`：`{interface,name,description?,publicKey,allowedIps:[...],endpoint?,persistentKeepalive?}`。
+- `wireguard.peer.edit`：同样字段，`interface+name` 定位且不可改名；完整替换受管条件，PSK/统计/未知字段保留，无变化 `409 NO_CHANGE`。
+- `wireguard.peer.delete`：`{interface,name}`，高风险变更。
+
+校验：peer 名称 `^[A-Za-z][A-Za-z0-9_-]{0,31}$`；公钥必须为标准 Base64 的 32 字节 X25519（44 字符、末尾 `=`、非全零）；Allowed IPs 为 1–32 个唯一规范化 IPv4/IPv6 CIDR；Endpoint 为 `IPv4:port`、`hostname:port` 或 `[IPv6]:port`，端口 1–65535；Keepalive 0–65535（0 视作不设置）。重复名称 `409 WIREGUARD_PEER_EXISTS`，同接口公钥重复 `409 WIREGUARD_KEY_CONFLICT`，接口/对等端不存在 404。
+
+**VyOS 2026.x rolling 实测语法：** 添加/更新 Endpoint 分别写 `peer <name> address <IPv4|IPv6>`（域名写 `host-name <fqdn>`）与 `peer <name> port <port>`；不再写旧的单叶 `endpoint host:port`。编辑按旧值删除过时的 `address|host-name` 与 `port`，仅修改变化叶子；删除 `interfaces wireguard <iface> peer <name>`。解析同时兼容旧 `endpoint` 只读形态。本版不创建/删除接口、不管理接口私钥或 PSK、不自动生成客户端配置/二维码、不改静态路由/防火墙。
+
+## 4.5 Tailscale 只读状态 API
+
+`GET /api/tailscale`（已登录，只读）返回 `TailscaleStatus`。demo：`simulated:true, source:"demo-simulator", available:true` 的合成 tailnet。live：`TailscaleService` 在 Vantage 主机上以固定参数 `execFile(TAILSCALE_BIN, ['status','--json'], {timeout})` 读取；不接收用户命令、不经 shell、不返回 auth key/节点私钥。仅选取白名单字段：`version,backendState,tailnetName,magicDnsSuffix,account,self,peers,health,error,fetchedAt,notes`；节点含 `id,hostName,dnsName,ips,os,online,exitNode,exitNodeOption,lastSeenAt,lastHandshakeAt,rxBytes,txBytes,relay,currentAddress,tags,keyExpiryAt`。缺失 CLI/socket 无权限/超时/坏 JSON 时 `available:false, backendState:"Unavailable", error` 并返回空节点。Tailscale 的登录、退出、路由、exit node、subnet router 等写入仍在主机 CLI/管理台完成，本接口不提供。
+
 ## 5. 管理员专属接口
 
 | 方法与路径 | 权限 | 说明 |

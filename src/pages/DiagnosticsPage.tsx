@@ -1,11 +1,11 @@
 import { useState, type FormEvent } from 'react';
-import { Activity, CheckCircle2, Clock, Globe2, Hash, Play, Route, Server, ShieldCheck, XCircle } from 'lucide-react';
+import { Activity, CheckCircle2, Clock, Globe2, Hash, Play, Power, Route, Server, ShieldCheck, XCircle } from 'lucide-react';
 import { Badge, Notice, PageHeader, Spinner } from '../components/ui';
 import { api, errorMessage } from '../api';
 import { useAuth, canWrite } from '../context/AuthContext';
 import { useDocumentTitle } from '../components/AppShell';
 import { formatTime } from '../lib/format';
-import type { DiagnosticKind, DiagnosticResult, DnsRecordType, OperatingMode } from '../../shared/types';
+import type { DiagnosticKind, DiagnosticResult, DnsRecordType, OperatingMode, WolResult } from '../../shared/types';
 
 const TOOLS: Record<DiagnosticKind, { label: string; title: string; description: string; icon: typeof Activity; placeholder: string; button: string }> = {
   ping: { label: 'Ping', title: 'ICMP 连通性探测', description: '发送少量 ICMP Echo 请求，检查目标是否可达以及延迟与丢包。', icon: Activity, placeholder: '192.0.2.10 或 edge-gw-01.example', button: '开始 Ping' },
@@ -32,7 +32,27 @@ export function DiagnosticsPage() {
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<DiagnosticResult | null>(null);
   const [history, setHistory] = useState<DiagnosticResult[]>([]);
+  const [wolMac, setWolMac] = useState('');
+  const [wolBroadcast, setWolBroadcast] = useState('');
+  const [wolRunning, setWolRunning] = useState(false);
+  const [wolResult, setWolResult] = useState<WolResult | null>(null);
+  const [wolError, setWolError] = useState<string | null>(null);
   const tool = TOOLS[kind];
+
+  const sendWake = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!allowed || wolRunning) return;
+    setWolRunning(true);
+    setWolError(null);
+    try {
+      const response = await api<WolResult>('/tools/wol', { method: 'POST', body: { mac: wolMac.trim(), broadcast: wolBroadcast.trim() || undefined } });
+      setWolResult(response);
+    } catch (err) {
+      setWolError(errorMessage(err));
+    } finally {
+      setWolRunning(false);
+    }
+  };
 
   const switchKind = (next: DiagnosticKind) => {
     setKind(next);
@@ -150,6 +170,34 @@ export function DiagnosticsPage() {
           <div className="diag-history-note"><ShieldCheck size={14} /><span>诊断只读执行，不修改路由器或 Vantage 配置；目标与结果摘要写入管理员可查看的操作审计，操作员不能在审计页查看。</span></div>
         </aside>
       </div>
+
+      <section className="card diag-wol" aria-label="Wake-on-LAN 网络唤醒">
+        <div className="diag-wol-head">
+          <span className="diag-terminal-mark"><Power size={18} /></span>
+          <div><h2>Wake-on-LAN 网络唤醒</h2><p>向同一二层网络内的网卡发送标准 102 字节魔术包。适合远程唤醒 NAS、台式机或瘦客户端；UDP 没有回执，发送成功不代表设备一定开机。</p></div>
+          <Badge tone={mode === 'demo' ? 'info' : 'success'}>{mode === 'demo' ? '演示模拟' : '控制台主机发包'}</Badge>
+        </div>
+        <form className="diag-wol-form" onSubmit={(event) => void sendWake(event)}>
+          <label className="field">
+            <span className="field-label">目标网卡 MAC <em>*</em></span>
+            <input className="input mono" value={wolMac} onChange={(event) => setWolMac(event.target.value)} placeholder="A8:60:B6:1C:4E:21" maxLength={32} spellCheck={false} disabled={!allowed || wolRunning} aria-label="唤醒目标 MAC" />
+          </label>
+          <label className="field">
+            <span className="field-label">定向广播地址（可选）</span>
+            <input className="input mono" value={wolBroadcast} onChange={(event) => setWolBroadcast(event.target.value)} placeholder="默认 255.255.255.255；跨网段填如 10.10.10.255" maxLength={45} spellCheck={false} disabled={!allowed || wolRunning} aria-label="唤醒广播地址" />
+          </label>
+          <button type="submit" className="btn btn-primary diag-run" disabled={!allowed || wolRunning || !wolMac.trim()}><Power size={15} />{wolRunning ? '正在发送…' : '发送魔术包'}</button>
+        </form>
+        {wolError && <Notice tone="danger">{wolError}</Notice>}
+        {wolResult && (
+          <div className={`diag-wol-result ${wolResult.simulated ? 'is-simulated' : 'is-live'}`} role="status">
+            <strong>{wolResult.summary}</strong>
+            <span className="mono">{wolResult.mac} → {wolResult.broadcast}:{wolResult.port} · {wolResult.simulated ? '模拟数据，未发包' : `${wolResult.bytesSent} 字节已交给 UDP 套接字`} · {wolResult.durationMs} ms</span>
+            {wolResult.warning && <p>{wolResult.warning}</p>}
+          </div>
+        )}
+        <p className="diag-wol-note"><ShieldCheck size={13} /> 仅管理员与操作员可用，每来源每分钟最多 10 次并写入审计。先确认目标与 Vantage 主机在同一广播域，且 BIOS、操作系统和网卡均启用 Wake-on-LAN；跨 VLAN 需要路由器配置定向广播转发。</p>
+      </section>
     </div>
   );
 }

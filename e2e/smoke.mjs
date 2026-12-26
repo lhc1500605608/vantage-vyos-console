@@ -475,7 +475,133 @@ const step = async (name, fn) => {
     await page.getByRole('button', { name: '测试连接' }).click();
     await page.locator('[data-diag-result="ok"]').waitFor();
     assert.match(await page.locator('[data-diag-result="ok"]').innerText(), /可以建立 TCP 连接/);
+    await page.getByLabel('唤醒目标 MAC').fill('A8:60:B6:1C:4E:21');
+    await page.getByRole('button', { name: '发送魔术包' }).click();
+    await page.locator('.diag-wol-result').waitFor();
+    assert.match(await page.locator('.diag-wol-result').innerText(), /演示模拟/);
+    assert.match(await page.locator('.diag-wol-result').innerText(), /A8:60:B6:1C:4E:21/);
+    await page.locator('.diag-wol-result').scrollIntoViewIfNeeded();
     await shot('smoke-diagnostics.png');
+  });
+
+  await step('App Center: install declarative File Browser, stop/start, inspect Podman containers and resources', async () => {
+    await clearToasts();
+    await page.goto(`${base}/apps`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('.apps-installed-card');
+    assert.equal(await page.locator('.apps-installed-card').count(), 3);
+    const fileTemplate = page.locator('[data-template="filebrowser"]');
+    await fileTemplate.waitFor();
+    assert.equal(await page.locator('[data-template="tailscale"]').count(), 1);
+    assert.match(await page.locator('.apps-page').innerText(), /兼容模拟引擎/);
+    await fileTemplate.getByRole('button', { name: /安装|再装一个/ }).click();
+    await page.locator('#app-install-form').waitFor();
+    await page.getByPlaceholder('例如 adguard-2').fill('files-e2e');
+    await page.locator('.modal').getByRole('button', { name: '安装并启动' }).click();
+    await page.locator('#app-install-form').waitFor({ state: 'detached' });
+    const filesCard = page.locator('[data-app="files-e2e"]');
+    await filesCard.waitFor();
+    assert.match(await filesCard.innerText(), /File Browser/);
+    assert.match(await filesCard.innerText(), /8082/);
+    await filesCard.getByRole('button', { name: /停止/ }).click();
+    await page.waitForFunction(() => /已停止/.test(document.querySelector('[data-app="files-e2e"] .apps-installed-status')?.textContent ?? ''));
+    await filesCard.locator('.apps-control-start').click();
+    await page.waitForFunction(() => !/已停止/.test(document.querySelector('[data-app="files-e2e"] .apps-installed-status')?.textContent ?? ''));
+    assert.equal(await filesCard.locator('.apps-control-start').isDisabled(), true, 'running app cannot be started twice');
+    await filesCard.getByRole('button', { name: /卸载/ }).click();
+    await page.locator('.modal').getByRole('button', { name: /卸载并保留卷/ }).click();
+    await filesCard.waitFor({ state: 'detached' });
+
+    await page.goto(`${base}/containers`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('.ctr-item');
+    const containerText = await page.locator('.ctr-page').innerText();
+    assert.match(containerText, /Podman 兼容模拟引擎/);
+    assert.match(containerText, /vantage-adguard/);
+    await page.getByRole('button', { name: '查看容器 vantage-adguard 的日志' }).click();
+    const logPre = page.locator('[aria-label="容器日志内容"]');
+    await logPre.waitFor();
+    assert.match(await logPre.innerText(), /vantage-demo/);
+    assert.match(await page.locator('.ctr-logs').innerText(), /模拟日志/);
+    await page.locator('.modal').getByRole('button', { name: '关闭', exact: true }).click();
+    await page.locator('.modal').waitFor({ state: 'detached' });
+
+    const tabs = page.locator('.ctr-tabs-row');
+    await tabs.getByText('网络', { exact: true }).click();
+    await page.getByRole('button', { name: '新建网络', exact: true }).click();
+    await page.locator('#ctr-network-form').waitFor();
+    await page.getByPlaceholder('例如 app-backend').fill('e2e-app-net');
+    await page.getByPlaceholder('172.30.0.0/24').fill('172.31.0.0/24');
+    await page.getByPlaceholder('172.30.0.1').fill('172.31.0.1');
+    await page.locator('.modal').getByRole('button', { name: '创建网络', exact: true }).click();
+    await page.locator('#ctr-network-form').waitFor({ state: 'detached' });
+    const networkCard = page.locator('[data-network="e2e-app-net"]');
+    await networkCard.waitFor();
+    assert.match(await networkCard.innerText(), /172\.31\.0\.0\/24/);
+    await networkCard.getByRole('button', { name: '删除', exact: true }).click();
+    await page.locator('.modal').getByRole('button', { name: '删除网络', exact: true }).click();
+    await networkCard.waitFor({ state: 'detached' });
+
+    await tabs.getByText('存储卷', { exact: true }).click();
+    await page.getByRole('button', { name: '新建卷', exact: true }).click();
+    await page.locator('#ctr-volume-form').waitFor();
+    await page.getByPlaceholder('例如 app-data').fill('e2e-volume-test');
+    await page.locator('.modal').getByRole('button', { name: '创建存储卷', exact: true }).click();
+    await page.locator('#ctr-volume-form').waitFor({ state: 'detached' });
+    const newVolume = page.getByRole('button', { name: '删除存储卷 e2e-volume-test' });
+    await newVolume.waitFor();
+    assert.match(await page.locator('.ctr-page').innerText(), /e2e-volume-test/);
+    await newVolume.click();
+    await page.locator('.modal').getByRole('button', { name: '删除存储卷', exact: true }).click();
+    await newVolume.waitFor({ state: 'detached' });
+    await tabs.getByText('镜像', { exact: true }).click();
+    const imageList = page.locator('.ctr-table-card[aria-label="镜像列表"]');
+    await imageList.waitFor();
+    assert.match(await imageList.innerText(), /ghcr\.io\/tailscale\/tailscale/);
+    await shot('smoke-containers.png');
+  });
+
+  await step('Remote access: stage WireGuard peer through change center, verify Tailscale read-only visibility', async () => {
+    await clearToasts();
+    await page.goto(`${base}/vpn`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('.vpn-panel');
+    assert.match(await page.locator('.vpn-page').innerText(), /laptop-chen/);
+    await page.getByRole('button', { name: /添加对等端/ }).first().click();
+    await page.locator('#vpn-peer-form').waitFor();
+    await page.getByPlaceholder('例如 laptop-chen').fill('e2e-phone');
+    await page.getByPlaceholder('例如：陈工的移动办公笔记本').fill('E2E 移动设备');
+    await page.getByPlaceholder('粘贴客户端生成的 Base64 公钥').fill('BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=');
+    await page.getByPlaceholder(/10\.88\.0\.2\/32/).fill('10.88.0.20/32');
+    await page.getByPlaceholder('25', { exact: true }).fill('25');
+    await page.locator('.modal').getByRole('button', { name: '暂存新建' }).click();
+    await page.locator('#vpn-peer-form').waitFor({ state: 'detached' });
+    await page.locator('.change-dock').waitFor();
+    const stagedState = await page.evaluate(async () => (await fetch('/api/changes', { credentials: 'same-origin' })).json());
+    const peerChange = stagedState.staged.find((item) => item.diff.includes('e2e-phone'));
+    assert.ok(peerChange, 'WireGuard peer should be staged, not written directly');
+    assert.match(peerChange.diff, /interfaces wireguard wg0 peer e2e-phone public-key/);
+    assert.match(peerChange.diff, /allowed-ips '10\.88\.0\.20\/32'/);
+    assert.match(peerChange.diff, /persistent-keepalive '25'/);
+    assert.equal(await page.locator('.vpn-page').innerText().then((text) => text.includes('@e2e-phone')), false, 'staging must not expose the peer as applied');
+    const peerApply = await page.evaluate(async (id) => {
+      const first = await fetch(`/api/changes/${id}/apply`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      const second = await fetch(`/api/changes/${id}/confirm`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      return { apply: first.status, confirm: second.status };
+    }, peerChange.id);
+    assert.deepEqual(peerApply, { apply: 200, confirm: 200 });
+    await page.goto(`${base}/vpn`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('.vpn-panel');
+    assert.match(await page.locator('.vpn-page').innerText(), /e2e-phone/);
+    assert.match(await page.locator('.vpn-page').innerText(), /10\.88\.0\.20\/32/);
+    await shot('smoke-vpn-wireguard.png');
+
+    await page.locator('.vpn-tabs').getByText('Tailscale', { exact: true }).click();
+    await page.waitForSelector('.vpn-panel[aria-label="Tailscale 只读状态"]');
+    const tsText = await page.locator('.vpn-panel[aria-label="Tailscale 只读状态"]').innerText();
+    assert.match(tsText, /已连接 · 运行中/);
+    assert.match(tsText, /lab-vantage\.ts\.net/);
+    assert.match(tsText, /laptop-chen/);
+    assert.match(await page.locator('.vpn-page').innerText(), /演示模式/);
+    assert.equal(await page.locator('.vpn-page').getByRole('button', { name: /退出|断开|登录 Tailscale/ }).count(), 0, 'Tailscale integration is intentionally read-only');
+    await shot('smoke-vpn-tailscale.png');
   });
 
   await step('viewer role is read-only in the UI', async () => {
@@ -517,6 +643,9 @@ const step = async (name, fn) => {
       ['/firewall', '.fw-table tbody tr'],
       ['/firewall/objects', '.object-card'],
       ['/security', '.events-table tbody tr'],
+      ['/apps', '.apps-installed-card'],
+      ['/containers', '.ctr-item'],
+      ['/vpn', '.vpn-panel'],
       ['/diagnostics', '.diag-tool-card'],
       ['/system', '.system-log-card'],
     ];

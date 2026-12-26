@@ -6,7 +6,7 @@ import { prepareChange as buildPreparedChange } from '../changes/prepare';
 import { operationsForAction } from '../changes/operations';
 import type { ChangeAction, PreparedChange, StoredChange, VyosOp } from '../changes/types';
 import { buildTrafficSeries, trafficAt } from '../demo/traffic';
-import { createSeedState, type DemoState } from '../demo/seed';
+import { createSeedState, createWireGuardSeed, type DemoState } from '../demo/seed';
 import type { RouterService } from './types';
 import type {
   ActiveBlock,
@@ -23,6 +23,7 @@ import type {
   SecurityControl,
   SecurityData,
   SystemData,
+  WireGuardData,
 } from '../../shared/types';
 
 const STATE_KEY = 'demo.state.v1';
@@ -52,8 +53,9 @@ export class DemoRouterService implements RouterService {
       this.state = createSeedState(Date.now());
       this.persist();
     }
-    // Migrate state persisted by earlier versions that predates reusable firewall objects.
+    // Migrate state persisted by earlier versions that predates reusable firewall objects or WireGuard peers.
     this.state.firewallAliases ??= [];
+    if (!Array.isArray(this.state.wireguardInterfaces)) this.state.wireguardInterfaces = createWireGuardSeed(Date.now());
     for (const chain of CHAINS) {
       for (const rule of this.state.firewall[chain].rules) {
         rule.sourceGroup ??= null;
@@ -259,6 +261,13 @@ export class DemoRouterService implements RouterService {
     };
   }
 
+  async getWireGuard(): Promise<WireGuardData> {
+    const interfaces = structuredClone(this.state.wireguardInterfaces)
+      .map((iface) => ({ ...iface, peers: [...iface.peers].sort((a, b) => a.name.localeCompare(b.name)) }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    return { mode: 'demo', interfaces, notices: [] };
+  }
+
   private buildControls(): SecurityControl[] {
     const forward = this.state.firewall.forward;
     const input = this.state.firewall.input;
@@ -462,6 +471,7 @@ export class DemoRouterService implements RouterService {
       routes: this.state.routes,
       clients: this.state.clients,
       dhcp: this.state.dhcp,
+      wireguard: { mode: 'demo', interfaces: this.state.wireguardInterfaces, notices: [] },
     });
   }
 
@@ -572,6 +582,47 @@ export class DemoRouterService implements RouterService {
         const reservation = action.payload.reservation;
         state.dhcp.reservations = state.dhcp.reservations.filter((item) => item.id !== reservation.id);
         for (const lease of state.dhcp.leases) if (lease.ip === reservation.ip) lease.isStatic = false;
+        break;
+      }
+      case 'wireguard.peer.add': {
+        const iface = state.wireguardInterfaces.find((item) => item.name === action.payload.interface);
+        if (!iface) throw new AppError(409, 'WIREGUARD_INTERFACE_MISSING', '目标 WireGuard 接口已不存在，配置可能已被其他管理员修改。');
+        const peer = action.payload.peer;
+        if (iface.peers.some((item) => item.name === peer.name)) {
+          throw new AppError(409, 'WIREGUARD_PEER_EXISTS', `WireGuard 对等端 ${peer.name} 已存在。`);
+        }
+        if (iface.peers.some((item) => item.publicKey === peer.publicKey)) {
+          throw new AppError(409, 'WIREGUARD_KEY_CONFLICT', '该公钥已被同一接口中的其他对等端使用。');
+        }
+        iface.peers.push(structuredClone(peer));
+        iface.peers.sort((a, b) => a.name.localeCompare(b.name));
+        break;
+      }
+      case 'wireguard.peer.edit': {
+        const iface = state.wireguardInterfaces.find((item) => item.name === action.payload.interface);
+        if (!iface) throw new AppError(409, 'WIREGUARD_INTERFACE_MISSING', '目标 WireGuard 接口已不存在，配置可能已被其他管理员修改。');
+        const index = iface.peers.findIndex((item) => item.name === action.payload.peer.name);
+        if (index < 0) throw new AppError(409, 'WIREGUARD_PEER_MISSING', '目标 WireGuard 对等端已不存在，配置可能已被其他管理员修改。');
+        const existing = iface.peers[index];
+        if (iface.peers.some((item, peerIndex) => peerIndex !== index && item.publicKey === action.payload.peer.publicKey)) {
+          throw new AppError(409, 'WIREGUARD_KEY_CONFLICT', '该公钥已被同一接口中的其他对等端使用。');
+        }
+        iface.peers.splice(index, 1, {
+          ...structuredClone(action.payload.peer),
+          presharedKeyConfigured: existing.presharedKeyConfigured,
+          enabled: existing.enabled,
+          latestHandshakeAt: existing.latestHandshakeAt,
+          rxBytes: existing.rxBytes,
+          txBytes: existing.txBytes,
+        });
+        break;
+      }
+      case 'wireguard.peer.delete': {
+        const iface = state.wireguardInterfaces.find((item) => item.name === action.payload.interface);
+        if (!iface) throw new AppError(409, 'WIREGUARD_INTERFACE_MISSING', '目标 WireGuard 接口已不存在，配置可能已被其他管理员修改。');
+        const index = iface.peers.findIndex((item) => item.name === action.payload.peer.name);
+        if (index < 0) throw new AppError(409, 'WIREGUARD_PEER_MISSING', '目标 WireGuard 对等端已不存在，配置可能已被其他管理员修改。');
+        iface.peers.splice(index, 1);
         break;
       }
     }

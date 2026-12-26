@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "id": "nginx-proxy-manager",
+  "name": "Nginx Proxy Manager",
+  "version": "1.0.0",
+  "description": "可视化反向代理与 HTTPS 证书管理，为内网服务提供域名、Let's Encrypt 证书和访问控制。",
+  "category": "proxy",
+  "icon": "route",
+  "image": "jc21/nginx-proxy-manager:latest",
+  "website": "https://github.com/NginxProxyManager/nginx-proxy-manager",
+  "tags": ["反向代理", "HTTPS", "证书"],
+  "ports": [
+    { "name": "web", "label": "管理后台", "containerPort": 81, "protocol": "tcp", "hostPort": 8181 },
+    { "name": "http", "label": "代理 HTTP", "containerPort": 80, "protocol": "tcp", "hostPort": 8088 },
+    { "name": "https", "label": "代理 HTTPS", "containerPort": 443, "protocol": "tcp", "hostPort": 8443 }
+  ],
+  "volumes": [
+    { "name": "data", "label": "代理配置与数据库", "containerPath": "/data" },
+    { "name": "letsencrypt", "label": "证书", "containerPath": "/etc/letsencrypt" }
+  ],
+  "env": [
+    { "key": "TZ", "label": "时区", "type": "text", "default": "Asia/Shanghai" }
+  ],
+  "web": { "port": "web" },
+  "minMemoryMB": 256,
+  "notes": ["首次登录默认凭据由镜像决定，请在首次登录后立即修改。", "如路由器已占用 80/443，可保留默认高位映射，或在安装时修改主机端口。"]
+}

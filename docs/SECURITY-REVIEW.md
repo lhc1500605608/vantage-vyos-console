@@ -44,13 +44,22 @@
 - 红队 Web 修复版：原型键类别在干净实例不再造成白屏；外部返回路径落根、内部路径保留；XSS 尝试仍全部失败。
 - 蓝队防护复测：D2 审计、D3 精确 MIME、D4 no-store、D5 分页全部通过；正常登录、RBAC、导出、并发正常。
 - 蓝队源码复审：主修复成立；其追加发现的跨模式遥测残留、通用 key 脱敏尾随词、IPv6 绑定已再修复。
-- 最终自动化：**后端 31/31 通过；浏览器 E2E 12/12 步通过，0 条控制台/页面/HTTP 错误**。真实 VyOS 2026.11 的可信测试机验收见 [LIVE-DEPLOYMENT.md](LIVE-DEPLOYMENT.md)，本次攻防流量没有发往该设备。
+- 最终自动化：**后端 71/71 通过；浏览器 E2E 14/14 步通过，0 条控制台/页面/HTTP 错误**。真实 VyOS 2026.11 的可信测试机验收见 [LIVE-DEPLOYMENT.md](LIVE-DEPLOYMENT.md)，本次攻防流量没有发往该设备。
 
 ## 2.1 新增防火墙对象与诊断功能的安全复核
 
 - **对象与规则编辑**：对象名限定字母开头 `[A-Za-z0-9_.-]`，成员按类型严格解析 IPv4/范围、CIDR、端口/范围、单播 MAC，最多 128 成员并去重；对象类型/名称创建后不可变。所有引用必须存在且类型匹配，被引用对象禁止删除；托管的安全封禁/隔离规则禁止直接编辑；默认动作只能 `accept|drop`，降低为 `drop` 标记高影响；所有写入仍走类型化暂存/应用/确认和实时配置指纹回滚。
 - **诊断命令执行**：仅 `admin/operator`，viewer 403；每来源每分钟 20 次并写审计。目标严格限制为 IP 或 RFC 主机名，拒绝 URL、空格、以 `-` 开头的参数注入载荷与 shell 元字符；Ping/Traceroute 使用 `execFile(file, fixedArgs, {timeout,maxBuffer})`，不经 shell/字符串拼接，固定参数、限制 1–4 次或最多 16 跳；TCP/DNS 使用 Node 原生 API，TCP 不发送应用数据。Windows 本地化输出只作解码与数值解析，不执行任何输出内容。
 - **诊断能力边界**：live 模式下管理员/操作员可让 Vantage 主机向内网地址发起 DNS/TCP/ICMP 探测，这是排障工具的预期能力而非匿名 SSRF；只应向可信运维人员授予 operator/admin。探测来源是控制台主机，不能当作路由器本机视角或安全扫描器。demo 始终 `simulated:true` 且不发包。
+
+## 2.2 Podman、应用/插件、WireGuard、Tailscale 与 WoL 安全复核
+
+- **运行时权限**：容器引擎 socket（Podman rootful/rootless）本身是高权限管理面。Vantage 只允许管理员安装/卸载/删除及资源写操作，操作员仅启停/重启/查看日志，只读访客不可读日志。连接到不可信或被攻陷的 Podman socket 等价于容器宿主权限失陷；应使用专用低权限 Vantage 服务账号、rootless Podman socket、文件系统 ACL 和受信管理网。实时 TCP 默认拒绝，非回环明文需显式实验开关。
+- **声明式插件边界**：`appManifestSchema.strict()` 拒绝未知字段，明确没有 privileged、host 网络、设备、任意 command/entrypoint、宿主路径 bind、compose、hooks、脚本或远程 UI 注入。仅命名卷、桥接端口、固定镜像引用；镜像名/路径/端口/env/卷路径均校验并去重。**镜像仍是会运行的第三方代码且并非强沙箱**；内置模板用滚动 tag 便于体验，生产建议固定 digest 并审查镜像来源。重新扫描仅管理员并写审计，坏清单跳过并报告。iStoreOS ipk/apk/LuCI/.run 不执行，结构不兼容证据见 [ISTORE-COMPATIBILITY.md](ISTORE-COMPATIBILITY.md)。
+- **密钥与命令边界**：App 安装的密码型 env 只随创建请求传给引擎，demo 不写入 SQLite，API/标签/审计只显示掩码；测试验证安装响应、应用列表、审计与持久化状态均不含测试密钥。`TailscaleService` 只执行固定无 shell 的 `status --json`，解析白名单字段，丢弃 PublicKey/PrivateKey/AuthKey 等。WoL 只发送固定 102 字节魔术包至 UDP 9，仅 admin/operator、每来源每分钟 10 次并审计；禁止组播/回环广播，无任意端口/载荷。
+- **WireGuard 私钥 hygiene**：本版不接收/创建/返回接口私钥或 PSK，只读配置里的私钥仅在内存派生公钥且不回显；Peer 公钥做 X25519 32 字节 Base64 校验，Allowed IPs/Endpoint/Keepalive 严格规范化，重复名称/公钥拒绝。编辑仅写受管叶子并保留 PSK/未知配置，仍走管理员应用/限时确认/回滚。公钥、Allowed IPs 与 Endpoint 对已登录只读用户可见，部署者应按运维人员范围控制账号。
+- **真实设备复核发现**：对隔离 VyOS 2026.11 实测时发现 rolling 的 WireGuard Endpoint 已拆分为 `address|host-name` + `port`，旧单叶写法被设备拒绝。已按真实设备响应修正写入与解析、更新回归测试并完成新增/修改/清空/域名/删除全流程；实验接口 `wg88` 与探测用 peer 已从运行和启动配置清理。未进行真实 Podman 安装/Tailscale tailnet/WoL 局域网发包，仅有 mock/解析/降级验证，部署到生产前应先在隔离主机做这三项验收。
+- **容器删除与数据**：默认卸载保留命名卷，只有管理员显式勾选才删除应用专属命名卷。live `v=1` 不足时由 Vantage 额外按托管标签删除命名卷，避免“提示已删除但数据残留”或误删非托管卷。日志仅以 React 文本节点/`<pre>` 呈现，不执行 HTML/ANSI 控制指令。
 
 ## 4. 残余风险与部署建议
 

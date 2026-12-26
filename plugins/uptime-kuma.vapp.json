@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "id": "uptime-kuma",
+  "name": "Uptime Kuma",
+  "version": "1.0.0",
+  "description": "轻量自托管可用性监控：HTTP、TCP、Ping、DNS 与证书到期提醒，适合监测路由、NAS 和关键服务。",
+  "category": "monitoring",
+  "icon": "activity",
+  "image": "louislam/uptime-kuma:1",
+  "website": "https://github.com/louislam/uptime-kuma",
+  "tags": ["监控", "告警", "状态页"],
+  "ports": [
+    { "name": "web", "label": "监控面板", "containerPort": 3001, "protocol": "tcp", "hostPort": 3001 }
+  ],
+  "volumes": [
+    { "name": "data", "label": "监控项与历史", "containerPath": "/app/data" }
+  ],
+  "env": [
+    { "key": "TZ", "label": "时区", "type": "text", "default": "Asia/Shanghai" }
+  ],
+  "web": { "port": "web" },
+  "minMemoryMB": 128,
+  "notes": ["首次打开创建管理员账号；可从监控主机 Ping 网关或探测内网服务。"]
+}

@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "id": "home-assistant",
+  "name": "Home Assistant",
+  "version": "1.0.0",
+  "description": "本地智能家居中枢，通过局域网集成控制灯光、传感器与自动化，不依赖公有云。",
+  "category": "home",
+  "icon": "house",
+  "image": "ghcr.io/home-assistant/home-assistant:stable",
+  "website": "https://www.home-assistant.io/",
+  "tags": ["智能家居", "自动化", "物联网"],
+  "ports": [
+    { "name": "web", "label": "家居控制台", "containerPort": 8123, "protocol": "tcp", "hostPort": 8123 }
+  ],
+  "volumes": [
+    { "name": "config", "label": "配置、集成与数据库", "containerPath": "/config" }
+  ],
+  "env": [
+    { "key": "TZ", "label": "时区", "type": "text", "default": "Asia/Shanghai" }
+  ],
+  "web": { "port": "web" },
+  "minMemoryMB": 512,
+  "notes": ["建议为运行 Docker 的主机预留至少 1 GB 内存。", "发现米家、Zigbee 等设备可能需要额外 USB 直通；声明式安全清单不开放特权设备挂载。"]
+}

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isIP } from 'node:net';
 import { z } from 'zod';
 import type {
   ClientDevice,
@@ -16,6 +17,9 @@ import type {
   NatRule,
   OperatingMode,
   StaticRoute,
+  WireGuardData,
+  WireGuardInterface,
+  WireGuardPeer,
 } from '../../shared/types';
 import { AppError } from '../errors';
 import {
@@ -29,6 +33,7 @@ import {
   normalizeMac,
   parseIpv4Cidr,
 } from '../net';
+import { validateWireGuardKey } from '../wireguard/keys';
 import { CHAIN_LABELS, FIREWALL_ALIAS_VYOS, diffForAction, operationsForAction } from './operations';
 import type { ActionFirewallRule, ChangeAction, PreparedChange } from './types';
 
@@ -41,6 +46,7 @@ export interface PrepareContext {
   routes: StaticRoute[];
   clients: ClientDevice[];
   dhcp: { pools: DhcpPool[]; leases: DhcpLease[]; reservations: DhcpReservation[] };
+  wireguard?: WireGuardData;
   /** IDs or destinations present in the running config that the UI cannot represent but must never overwrite. */
   reserved?: {
     firewallRules?: Partial<Record<FirewallChain, number[]>>;
@@ -119,6 +125,152 @@ const routeDraftSchema = z
     description: z.string().trim().max(60, '描述不能超过 60 个字符').regex(noControlAllowEmpty, '描述不能包含控制字符').optional(),
   })
   .strict();
+
+const wireGuardInterfaceInput = z
+  .string()
+  .trim()
+  .min(1, '请选择 WireGuard 接口')
+  .max(64, '接口名称不能超过 64 个字符')
+  .regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/, '接口名称格式无效');
+const wireGuardPeerNameInput = z
+  .string()
+  .trim()
+  .min(1, '请输入对等端名称')
+  .max(32, '对等端名称不能超过 32 个字符')
+  .regex(/^[A-Za-z][A-Za-z0-9_-]{0,31}$/, '对等端名称须以字母开头，仅可包含字母、数字、下划线和连字符');
+const wireGuardPeerDraftSchema = z
+  .object({
+    interface: wireGuardInterfaceInput,
+    name: wireGuardPeerNameInput,
+    description: z.string().trim().max(80, '对等端描述不能超过 80 个字符').regex(noControlAllowEmpty, '描述不能包含控制字符').optional(),
+    publicKey: z
+      .string()
+      .trim()
+      .max(64, '公钥长度无效')
+      .refine((value) => validateWireGuardKey(value), '公钥必须是标准 WireGuard base64 编码的 32 字节密钥。'),
+    allowedIps: z
+      .array(z.string().trim().min(1, '允许网段不能为空').max(64, '单个允许网段不能超过 64 个字符'))
+      .min(1, '至少需要一个允许网段')
+      .max(32, '最多允许 32 个允许网段'),
+    endpoint: z.string().trim().max(300, '端点长度不能超过 300 个字符').nullable().optional(),
+    persistentKeepalive: z
+      .number()
+      .int('持久保活间隔必须是整数')
+      .min(0, '持久保活间隔范围为 0–65535 秒')
+      .max(65535, '持久保活间隔范围为 0–65535 秒')
+      .nullable()
+      .optional(),
+  })
+  .strict();
+
+function canonicalWireGuardIpv6(address: string): string | null {
+  if (isIP(address) !== 6 || address.includes('%')) return null;
+  try {
+    const hostname = new URL(`http://[${address}]/`).hostname;
+    if (!hostname.startsWith('[') || !hostname.endsWith(']')) return null;
+    return hostname.slice(1, -1).toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+function normalizeWireGuardCidr(raw: string): string | null {
+  const value = raw.trim();
+  if (!value || value.includes('%')) return null;
+  const slash = value.indexOf('/');
+  if (slash <= 0 || value.indexOf('/', slash + 1) !== -1) return null;
+  const address = value.slice(0, slash);
+  const prefixText = value.slice(slash + 1);
+  if (!/^\d{1,3}$/.test(prefixText)) return null;
+  const family = isIP(address);
+  if (family === 0) return null;
+  const prefix = Number(prefixText);
+  if (family === 4) return prefix <= 32 ? `${address}/${prefix}` : null;
+  if (prefix > 128) return null;
+  const canonical = canonicalWireGuardIpv6(address);
+  return canonical ? `${canonical}/${prefix}` : null;
+}
+
+function normalizeWireGuardEndpoint(raw: string): string | null {
+  const value = raw.trim();
+  if (!value) return null;
+  let host: string;
+  let portText: string;
+  if (value.startsWith('[')) {
+    const closing = value.indexOf(']');
+    if (closing <= 1 || value[closing + 1] !== ':') return null;
+    const literal = value.slice(1, closing);
+    if (isIP(literal) !== 6) return null;
+    const canonical = canonicalWireGuardIpv6(literal);
+    if (!canonical) return null;
+    host = `[${canonical}]`;
+    portText = value.slice(closing + 2);
+  } else {
+    const separator = value.lastIndexOf(':');
+    if (separator <= 0) return null;
+    const rawHost = value.slice(0, separator);
+    portText = value.slice(separator + 1);
+    if (rawHost.includes(':') || rawHost.includes('[') || rawHost.includes(']')) return null;
+    const candidate = rawHost.replace(/\.$/, '');
+    const family = isIP(candidate);
+    if (family === 4) {
+      host = candidate;
+    } else if (family === 6) {
+      return null;
+    } else {
+      if (!candidate || candidate.length > 253) return null;
+      if (candidate.split('.').some((label) => !/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(label))) return null;
+      host = candidate.toLowerCase();
+    }
+  }
+  if (!/^\d{1,5}$/.test(portText)) return null;
+  const port = Number(portText);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  return `${host}:${port}`;
+}
+
+interface NormalizedWireGuardPeer {
+  description: string;
+  publicKey: string;
+  allowedIps: string[];
+  endpoint: string | null;
+  persistentKeepalive: number | null;
+}
+
+function normalizeWireGuardPeerDraft(draft: z.infer<typeof wireGuardPeerDraftSchema>): NormalizedWireGuardPeer {
+  const allowedIps: string[] = [];
+  for (const raw of draft.allowedIps) {
+    const cidr = normalizeWireGuardCidr(raw);
+    if (!cidr) {
+      throw new AppError(400, 'VALIDATION_ERROR', `允许网段“${raw}”无效，请输入 IPv4 或 IPv6 CIDR（如 10.88.0.2/32 或 fd00::2/128）。`);
+    }
+    if (allowedIps.includes(cidr)) throw new AppError(400, 'VALIDATION_ERROR', `允许网段 ${cidr} 重复，请去除重复项。`);
+    allowedIps.push(cidr);
+  }
+  let endpoint: string | null = null;
+  if (draft.endpoint) {
+    endpoint = normalizeWireGuardEndpoint(draft.endpoint);
+    if (!endpoint) throw new AppError(400, 'VALIDATION_ERROR', '端点格式无效，应为 IPv4:端口、主机名:端口或 [IPv6]:端口（端口范围 1–65535）。');
+  }
+  const keepalive = draft.persistentKeepalive ?? null;
+  return {
+    description: draft.description ?? '',
+    publicKey: draft.publicKey,
+    allowedIps,
+    endpoint,
+    persistentKeepalive: keepalive !== null && keepalive > 0 ? keepalive : null,
+  };
+}
+
+function requireWireGuardInterface(ctx: PrepareContext, name: string): WireGuardInterface {
+  const iface = (ctx.wireguard?.interfaces ?? []).find((item) => item.name === name);
+  if (!iface) throw new AppError(404, 'NOT_FOUND', `未找到 WireGuard 接口 ${name}。`);
+  return iface;
+}
+
+function sameAllowedIps(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((cidr) => b.includes(cidr));
+}
 
 function parse<T>(schema: z.ZodType<T>, value: unknown): T {
   const result = schema.safeParse(value);
@@ -754,6 +906,91 @@ export function prepareChange(input: unknown, ctx: PrepareContext, now = Date.no
         title: `删除静态地址分配 ${reservation.hostname}`,
         summary: `${reservation.ip} · ${reservation.mac}`,
         risk: 'low',
+      });
+    }
+
+    case 'wireguard.peer.add': {
+      const draft = parse(wireGuardPeerDraftSchema, body);
+      const iface = requireWireGuardInterface(ctx, draft.interface);
+      const fields = normalizeWireGuardPeerDraft(draft);
+      if (iface.peers.some((peer) => peer.name === draft.name)) {
+        throw new AppError(409, 'WIREGUARD_PEER_EXISTS', `WireGuard 接口 ${iface.name} 中已存在对等端 ${draft.name}。`);
+      }
+      const keyConflict = iface.peers.find((peer) => peer.publicKey === fields.publicKey);
+      if (keyConflict) {
+        throw new AppError(409, 'WIREGUARD_KEY_CONFLICT', `该公钥已被接口 ${iface.name} 中的对等端 ${keyConflict.name} 使用。`);
+      }
+      const peer: WireGuardPeer = {
+        name: draft.name,
+        description: fields.description,
+        publicKey: fields.publicKey,
+        presharedKeyConfigured: false,
+        endpoint: fields.endpoint,
+        allowedIps: fields.allowedIps,
+        persistentKeepalive: fields.persistentKeepalive,
+        enabled: true,
+        latestHandshakeAt: null,
+        rxBytes: null,
+        txBytes: null,
+      };
+      const action: ChangeAction = { type: 'wireguard.peer.add', payload: { interface: iface.name, peer } };
+      return finish(action, {
+        title: `添加 WireGuard 对等端 ${peer.name}`,
+        summary: `接口 ${iface.name} · ${peer.allowedIps.length} 个允许网段${peer.endpoint ? ` · ${peer.endpoint}` : ''}`,
+        risk: 'medium',
+      });
+    }
+
+    case 'wireguard.peer.edit': {
+      const draft = parse(wireGuardPeerDraftSchema, body);
+      const iface = requireWireGuardInterface(ctx, draft.interface);
+      const existing = iface.peers.find((peer) => peer.name === draft.name);
+      if (!existing) throw new AppError(404, 'NOT_FOUND', `未找到 WireGuard 对等端 ${draft.name}。`);
+      const fields = normalizeWireGuardPeerDraft(draft);
+      const keyConflict = iface.peers.find((peer) => peer.name !== existing.name && peer.publicKey === fields.publicKey);
+      if (keyConflict) {
+        throw new AppError(409, 'WIREGUARD_KEY_CONFLICT', `该公钥已被接口 ${iface.name} 中的对等端 ${keyConflict.name} 使用。`);
+      }
+      const peer: WireGuardPeer = {
+        name: existing.name,
+        description: fields.description,
+        publicKey: fields.publicKey,
+        presharedKeyConfigured: existing.presharedKeyConfigured,
+        endpoint: fields.endpoint,
+        allowedIps: fields.allowedIps,
+        persistentKeepalive: fields.persistentKeepalive,
+        enabled: existing.enabled,
+        latestHandshakeAt: existing.latestHandshakeAt,
+        rxBytes: existing.rxBytes,
+        txBytes: existing.txBytes,
+      };
+      if (
+        peer.description === existing.description &&
+        peer.publicKey === existing.publicKey &&
+        peer.endpoint === existing.endpoint &&
+        peer.persistentKeepalive === existing.persistentKeepalive &&
+        sameAllowedIps(peer.allowedIps, existing.allowedIps)
+      ) {
+        throw new AppError(409, 'NO_CHANGE', `WireGuard 对等端 ${existing.name} 的配置没有变化。`);
+      }
+      const action: ChangeAction = { type: 'wireguard.peer.edit', payload: { interface: iface.name, peer, previous: existing } };
+      return finish(action, {
+        title: `修改 WireGuard 对等端 ${peer.name}`,
+        summary: `接口 ${iface.name} · ${peer.allowedIps.length} 个允许网段${existing.presharedKeyConfigured ? ' · 保留预共享密钥' : ''}`,
+        risk: 'medium',
+      });
+    }
+
+    case 'wireguard.peer.delete': {
+      const draft = parse(z.object({ interface: wireGuardInterfaceInput, name: wireGuardPeerNameInput }).strict(), body);
+      const iface = requireWireGuardInterface(ctx, draft.interface);
+      const existing = iface.peers.find((peer) => peer.name === draft.name);
+      if (!existing) throw new AppError(404, 'NOT_FOUND', `未找到 WireGuard 对等端 ${draft.name}。`);
+      const action: ChangeAction = { type: 'wireguard.peer.delete', payload: { interface: iface.name, peer: existing } };
+      return finish(action, {
+        title: `删除 WireGuard 对等端 ${existing.name}`,
+        summary: `接口 ${iface.name} · 将断开该对等端并移除其配置${existing.presharedKeyConfigured ? '（含预共享密钥）' : ''}`,
+        risk: 'high',
       });
     }
 

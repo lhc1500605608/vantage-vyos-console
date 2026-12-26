@@ -27,13 +27,18 @@ import type {
   InterfaceInfo,
   NatData,
   NatRule,
+  OperatingMode,
   OverviewData,
   RouteData,
   SearchResults,
   SecurityData,
   StaticRoute,
   SystemData,
+  WireGuardData,
+  WireGuardInterface,
+  WireGuardPeer,
 } from '../../shared/types';
+import { deriveWireGuardPublicKey, validateWireGuardKey } from '../wireguard/keys';
 
 type Cfg = Record<string, unknown>;
 const CHAINS: FirewallChain[] = ['forward', 'input', 'output'];
@@ -100,6 +105,15 @@ function asString(value: unknown): string | null {
   return null;
 }
 
+function asStringList(value: unknown): string[] {
+  if (value === undefined || value === null) return [];
+  if (Array.isArray(value)) return value.flatMap(asStringList);
+  if (typeof value === 'string') return value ? [value] : [];
+  if (typeof value === 'number' || typeof value === 'boolean') return [String(value)];
+  if (typeof value === 'object') return Object.keys(value as Cfg).filter(Boolean);
+  return [];
+}
+
 function asAddress(value: unknown): string | null {
   if (typeof value === 'string') return value;
   const obj = asObj(value);
@@ -163,6 +177,77 @@ export function parseInterfaces(config: Cfg): InterfaceInfo[] {
     const typeOrder = order.indexOf(a.type) - order.indexOf(b.type);
     return typeOrder !== 0 ? typeOrder : a.name.localeCompare(b.name);
   });
+}
+
+export function parseWireGuard(config: Cfg, mode: OperatingMode = 'live'): WireGuardData {
+  const interfaces: WireGuardInterface[] = [];
+  const nodes = asObj(asObj(config.interfaces).wireguard);
+  for (const [name, rawNode] of Object.entries(nodes)) {
+    const node = asObj(rawNode);
+    const rawPort = asString(node.port) ?? asString(node['listen-port']);
+    const listenPortValue = rawPort === null ? Number.NaN : Number(rawPort);
+    const listenPort = Number.isInteger(listenPortValue) && listenPortValue >= 1 && listenPortValue <= 65535 ? listenPortValue : null;
+    const mtuValue = Number(asString(node.mtu) ?? '');
+    const mtu = Number.isInteger(mtuValue) && mtuValue > 0 ? mtuValue : null;
+    const privateKeyConfigured = has(node, 'private-key');
+    let publicKey: string | null = null;
+    if (privateKeyConfigured) {
+      const configuredPrivateKey = asString(node['private-key']);
+      if (configuredPrivateKey && validateWireGuardKey(configuredPrivateKey)) {
+        try {
+          publicKey = deriveWireGuardPublicKey(configuredPrivateKey);
+        } catch {
+          publicKey = null;
+        }
+      }
+    }
+    const peers: WireGuardPeer[] = [];
+    for (const [peerName, rawPeer] of Object.entries(asObj(node.peer))) {
+      const peer = asObj(rawPeer);
+      const keepaliveRaw = asString(peer['persistent-keepalive']);
+      const keepaliveValue = keepaliveRaw !== null && /^\d+$/.test(keepaliveRaw) ? Number(keepaliveRaw) : Number.NaN;
+      const persistentKeepalive =
+        Number.isInteger(keepaliveValue) && keepaliveValue > 0 && keepaliveValue <= 65535 ? keepaliveValue : null;
+      // VyOS 2026.x stores address/host-name and port separately; older releases used one endpoint leaf.
+      const endpointHost = asString(peer.address) ?? asString(peer['host-name']) ?? asString(peer.hostname);
+      const endpointPortRaw = asString(peer.port);
+      const endpointPort = endpointPortRaw !== null && /^\d+$/.test(endpointPortRaw) ? Number(endpointPortRaw) : Number.NaN;
+      const endpoint = endpointHost && Number.isInteger(endpointPort) && endpointPort >= 1 && endpointPort <= 65535
+        ? `${endpointHost.includes(':') ? `[${endpointHost}]` : endpointHost}:${endpointPort}`
+        : asString(peer.endpoint) || null;
+      peers.push({
+        name: peerName,
+        description: asString(peer.description) ?? '',
+        publicKey: asString(peer['public-key']) ?? '',
+        presharedKeyConfigured: has(peer, 'preshared-key') || has(peer, 'pre-shared-key'),
+        endpoint,
+        allowedIps: asStringList(peer['allowed-ips']),
+        persistentKeepalive,
+        enabled: !has(peer, 'disable'),
+        latestHandshakeAt: null,
+        rxBytes: null,
+        txBytes: null,
+      });
+    }
+    peers.sort((a, b) => a.name.localeCompare(b.name));
+    interfaces.push({
+      name,
+      description: asString(node.description) ?? '',
+      addresses: asStringList(node.address),
+      listenPort,
+      mtu,
+      privateKeyConfigured,
+      publicKey,
+      enabled: !has(node, 'disable'),
+      peers,
+    });
+  }
+  interfaces.sort((a, b) => a.name.localeCompare(b.name));
+  return {
+    mode,
+    interfaces,
+    notices: ['实时模式仅从运行配置读取 WireGuard 接口与对等端；握手时间、收发流量等运行时遥测尚未采集，相关字段显示为空。'],
+  };
 }
 
 function asAliasRefs(value: unknown): FirewallAliasRef[] {
@@ -554,6 +639,10 @@ export class VyosRouterService implements RouterService {
     };
   }
 
+  async getWireGuard(): Promise<WireGuardData> {
+    return parseWireGuard(await this.readConfig());
+  }
+
   async getSecurity(): Promise<SecurityData> {
     const parsed = parseFirewall(await this.readConfig());
     const blocks = activeBlocksFrom(parsed.chains);
@@ -712,6 +801,7 @@ export class VyosRouterService implements RouterService {
       routes,
       clients: [],
       dhcp: { pools: dhcp.pools, leases: [], reservations: dhcp.reservations },
+      wireguard: parseWireGuard(config),
       reserved: { firewallRules: reservedFirewall, natRuleIds: natIds, routeDestinations },
     });
   }

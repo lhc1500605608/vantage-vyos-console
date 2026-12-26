@@ -85,6 +85,21 @@
 .diag-history-row time { font-size: 10px; color: var(--muted); white-space: nowrap; }
 .diag-history-note { display: flex; gap: 7px; align-items: flex-start; padding-top: 12px; border-top: 1px solid var(--line); font-size: 10.5px; line-height: 1.65; color: var(--muted); }
 
+.diag-wol { padding: 22px; display: flex; flex-direction: column; gap: 15px; min-width: 0; }
+.diag-wol-head { display: flex; align-items: flex-start; gap: 12px; }
+.diag-wol-head > div { flex: 1; min-width: 0; }
+.diag-wol-head h2 { margin: 0; font-size: 16px; }
+.diag-wol-head p { margin: 4px 0 0; font-size: 12px; line-height: 1.6; color: var(--muted); }
+.diag-wol-form { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(240px, 1.5fr) auto; gap: 12px; align-items: end; }
+.diag-wol-result { display: flex; flex-direction: column; gap: 5px; padding: 13px 15px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface-soft); }
+.diag-wol-result.is-simulated { border-color: color-mix(in srgb, var(--blue) 35%, var(--line)); background: var(--tone-info-bg); color: var(--tone-info-fg); }
+.diag-wol-result.is-live { border-color: color-mix(in srgb, var(--accent) 40%, var(--line)); background: var(--accent-soft); color: var(--tone-success-fg); }
+.diag-wol-result strong { font-size: 13px; overflow-wrap: anywhere; }
+.diag-wol-result span { font-size: 11px; opacity: .88; overflow-wrap: anywhere; }
+.diag-wol-result p { margin: 3px 0 0; font-size: 11.5px; line-height: 1.6; color: var(--ink-soft); }
+.diag-wol-note { display: flex; align-items: flex-start; gap: 7px; margin: 0; font-size: 11px; line-height: 1.65; color: var(--muted); }
+.diag-wol-note svg { flex: none; margin-top: 2px; }
+
 @media (max-width: 1100px) {
   .diag-tool-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .diag-layout { grid-template-columns: minmax(0, 1fr); }
@@ -98,5 +113,8 @@
   .diag-result-head { flex-wrap: wrap; }
   .diag-options .field { flex: 1 1 140px; }
   .diag-run { width: 100%; }
+  .diag-wol-form { grid-template-columns: minmax(0, 1fr); }
+  .diag-wol { padding: 16px; }
+  .diag-wol-head { flex-wrap: wrap; }
   .fw-default { flex-wrap: wrap; }
 }
