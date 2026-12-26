@@ -8,6 +8,7 @@ import path from 'node:path';
 const artifacts = path.resolve('e2e/artifacts');
 fs.mkdirSync(artifacts, { recursive: true });
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const ingestToken = process.env.E2E_INGEST_TOKEN || 'e2e-ingest-token-0123456789';
 
 let base = process.env.BASE_URL || '';
 let ownedServer = null;
@@ -19,7 +20,7 @@ if (!base) {
   base = `http://127.0.0.1:${port}`;
   tempDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vantage-e2e-'));
   ownedServer = spawn(process.execPath, [entry], {
-    env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', DATA_DIR: tempDataDir, CONFIRM_SECONDS: '90', DEMO_SIMULATION: 'true' },
+    env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', DATA_DIR: tempDataDir, CONFIRM_SECONDS: '90', DEMO_SIMULATION: 'true', INGEST_TOKEN: ingestToken },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let serverLog = '';
@@ -307,6 +308,82 @@ const step = async (name, fn) => {
     assert.match(configDownload.suggestedFilename(), /^edge-gw-01-running\.conf$/);
     const downloaded = fs.readFileSync(await configDownload.path(), 'utf8');
     assert.match(downloaded, /E2E 阻断测试规则/);
+  });
+
+  await step('hostile telemetry categories render safely across overview, traffic, insights and client drawer', async () => {
+    await clearToasts();
+    const now = Date.now();
+    const categories = ['constructor', '__proto__', 'toString', 'hasOwnProperty'];
+    const flows = categories.map((category, index) => ({
+      ts: now - 1000 + index,
+      clientId: 'dev-lin-mbp',
+      clientName: '林晓的 MacBook Pro',
+      srcIp: '10.10.10.36',
+      srcPort: 51000 + index,
+      dstIp: '198.51.100.80',
+      dstPort: 443,
+      protocol: 'TCP',
+      domain: `proto-${index}.example`,
+      app: `E2E-App-${category}`,
+      category,
+      uploadBytes: 1024,
+      downloadBytes: 250_000 + index,
+      packets: 20,
+      durationMs: 500,
+      action: 'allow',
+      risk: 'low',
+      riskReason: `E2E category ${category}`,
+    }));
+    const ingested = await fetch(`${base}/api/ingest/flows`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${ingestToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ flows }),
+    });
+    assert.equal(ingested.status, 202, 'ingest step requires INGEST_TOKEN to match E2E_INGEST_TOKEN');
+    assert.equal((await ingested.json()).accepted, categories.length);
+
+    const assertHealthy = async (selector) => {
+      await page.waitForSelector(selector);
+      assert.equal(await page.locator('.boot-screen[role="alert"]').count(), 0, 'error boundary must not be needed for handled telemetry');
+      assert.ok((await page.locator('#root').innerText()).length > 50);
+    };
+    await page.goto(`${base}/`, { waitUntil: 'networkidle' });
+    await assertHealthy('.stat-card');
+    await page.goto(`${base}/traffic`, { waitUntil: 'networkidle' });
+    await assertHealthy('.flow-table tbody tr');
+    const trafficText = await page.locator('.traffic-page').innerText();
+    for (const category of categories) assert.ok(trafficText.includes(`E2E-App-${category}`), `ingested category ${category} should render as plain data`);
+    await page.locator('.traffic-tab-row').getByRole('tab', { name: '应用洞察' }).click();
+    await assertHealthy('.donut-chart');
+    await page.goto(`${base}/clients`, { waitUntil: 'networkidle' });
+    await assertHealthy('.client-card');
+    await page.getByRole('button', { name: '查看终端 林晓的 MacBook Pro' }).click();
+    await assertHealthy('.client-drawer');
+    await page.waitForSelector('.client-flow-row');
+    assert.equal(await page.locator('.boot-screen[role="alert"]').count(), 0);
+    await page.locator('.drawer-close').click();
+    await page.waitForFunction(() => !document.querySelector('.drawer-backdrop'));
+  });
+
+  await step('post-login redirects reject external paths and preserve internal deep links', async () => {
+    await clearToasts();
+    await page.locator('.profile-logout').click();
+    await page.waitForURL((url) => url.pathname === '/login');
+    await page.goto(`${base}//evil.example/path`, { waitUntil: 'networkidle' });
+    await page.waitForURL((url) => url.pathname === '/login');
+    await page.getByTestId('demo-login-admin').click();
+    await page.waitForURL((url) => url.origin === new URL(base).origin && url.pathname === '/');
+    await page.waitForSelector('.stat-card');
+    assert.equal(await page.locator('.boot-screen[role="alert"]').count(), 0);
+
+    await page.locator('.profile-logout').click();
+    await page.waitForURL((url) => url.pathname === '/login');
+    await page.goto(`${base}/traffic?q=E2E_KEEP`, { waitUntil: 'networkidle' });
+    await page.waitForURL((url) => url.pathname === '/login');
+    await page.getByTestId('demo-login-admin').click();
+    await page.waitForURL((url) => url.pathname === '/traffic' && url.searchParams.get('q') === 'E2E_KEEP');
+    await page.waitForSelector('.flow-table tbody tr');
+    assert.equal(await page.locator('.boot-screen[role="alert"]').count(), 0);
   });
 
   await step('viewer role is read-only in the UI', async () => {

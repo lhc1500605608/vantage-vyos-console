@@ -57,11 +57,13 @@ npm run dev
 
 | 角色 | 用户名 | 密码 | 权限 |
 | --- | --- | --- | --- |
-| 管理员 | `admin` | `vyos-demo` | 暂存、放弃、应用、确认保留、处理事件、修改审计策略、全部写操作 |
+| 管理员 | `admin` | `admin` | 暂存、放弃、应用、确认保留、处理事件、修改审计策略、全部写操作 |
 | 操作员 | `operator` | `ops-demo` | 暂存变更、放弃自己的暂存、处理事件、修改审计策略；**不能应用或确认** |
 | 只读访客 | `viewer` | `view-demo` | 只读浏览与导出；所有写操作在界面与服务端均被禁止 |
 
 > **演示模式的所有路由器状态、吞吐、终端、租约、事件和风险标签都是确定性合成数据，不会连接或修改任何真实网络设备。** 登录页和侧栏始终显示「演示模式 / 演示环境」标识。
+>
+> **安全提示：** 演示模式默认管理员密码 `admin` 仅用于本机便捷测试，属于有意弱化的凭据。不要把演示模式暴露到公网或不可信网络；可用 `DEMO_ADMIN_PASSWORD` 覆盖。`VYOS_MODE=live` 完全忽略演示账号，要求至少 12 位的 `DASHBOARD_ADMIN_PASSWORD`。
 
 ## 变更安全模型
 
@@ -149,19 +151,23 @@ curl -X POST http://127.0.0.1:8787/api/ingest/flows \
 
 - 保留周期可选 **7 / 30 / 90 天**，默认 30 天；后台定期清理，调短周期时立即执行一次清理，历史记录不可恢复。
 - 关闭「域名与 SNI 记录」后，**新采集**的流记录不再保存域名，风险说明中的域名会被替换为 `[域名已隐藏]`；历史数据不会被追溯修改。
-- 导出为 UTF-8 带 BOM 的 CSV（单次最多 20,000 条），便于 Excel 直接打开；以 `= + - @` 开头的单元格会加前缀单引号中和公式注入。导出行为写入操作审计。
+- 导出为 UTF-8 带 BOM 的 CSV（单次最多 20,000 条），便于 Excel 直接打开；忽略前导空白后以 `= + - @` 开头的单元格会加前缀单引号中和公式注入。导出行为写入操作审计。
 - 流记录存储于本机 SQLite，不上传第三方。演示模式中的域名与威胁指标均为合成示例（使用 `.example` 域名与 RFC 文档地址段）。
 
 ## 安全设计
 
-- **认证**：密码使用 scrypt 加盐哈希；未知用户也走等价计算路径，登录失败信息统一。同一来源 / 账号连续失败触发限流（5 次 / 15 分钟窗口）。
-- **会话**：登录后签发随机 `vantage_session` Cookie，`HttpOnly`、`SameSite=Strict`，经 HTTPS 部署时启用 `Secure`；数据库只保存令牌的 SHA-256 摘要，默认 12 小时过期。退出登录立即使服务端会话失效。
-- **CSRF 与输入**：浏览器写操作要求同源 `Origin` 且 `Content-Type: application/json`；请求体有大小上限；所有写入在服务端用类型化 schema 重新校验，不信任前端 diff。
-- **响应头与 CSP**：设置 `Content-Security-Policy`（脚本仅允许同源，禁止被嵌入 frame）、`X-Content-Type-Options`、`Referrer-Policy`、`X-Frame-Options` 等；字体仅从本地资源与 `data:` 加载。
+- **认证与分层限流**：密码使用 scrypt 加盐哈希；未知用户也走等价计算路径，登录失败信息统一。每来源每分钟最多 30 次登录尝试（包含成功登录，限制同步哈希工作量）；来源+账号 15 分钟内失败 5 次锁定该来源对该账号的尝试；单来源失败 20 次封锁来源；单账号跨来源累计失败 20 次触发全局账号保护。管理员已有会话不因新登录被锁而失效。锁定窗口到期自动解除，重启进程也会清空内存计数。
+- **会话**：登录后签发随机 `vantage_session` Cookie，`HttpOnly`、`SameSite=Strict`，经 HTTPS 部署时启用 `Secure`；数据库只保存令牌的 SHA-256 摘要，默认 12 小时过期。退出登录立即使服务端会话失效。同一数据库从 demo 切到 live 时，启动事务会删除全部旧会话与非配置账号。
+- **CSRF 与输入**：带 `Origin` 的写请求必须同源；写操作媒体类型严格解析为 `application/json`（允许标准参数，拒绝 `text/plain; charset=application/json` 等伪装）；请求体上限 1 MB，畸形 JSON / 不支持字符集 / 错误压缩编码分别返回 400/415，而不是 500。非浏览器 API 客户端可省略 `Origin`，但跨站浏览器无法在不触发 CORS 预检的情况下发送 `application/json`，且会话 Cookie 为 `SameSite=Strict`。详见[安全审查报告](docs/SECURITY-REVIEW.md)。
+- **响应头、缓存与 CSP**：设置 `Content-Security-Policy`（脚本仅允许同源，禁止被嵌入 frame）、`X-Content-Type-Options`、`Referrer-Policy`、`X-Frame-Options` 等；字体仅从本地资源与 `data:` 加载。所有 `/api` 响应带 `Cache-Control: no-store`。前端全局 ErrorBoundary 防止单条畸形遥测把整页渲染成白屏；遥测分类使用无原型 Map / 自有属性查表，`constructor`、`__proto__` 等按普通文本显示。
+- **安全跳转**：登录后返回地址只接受规范化后的同源站内路径；外部 URL、`//host`、反斜杠与控制字符退回到概览，内部深链保持原样。
 - **RBAC**：界面隐藏 / 禁用无权限操作，服务端路由强制校验角色，二者不互相替代。
+- **安全事件留痕**：除登录成功/失败与全部变更操作外，限流命中、403 越权拒绝、跨源 CSRF 拒绝、管理员读取脱敏配置快照也写入追加式操作审计；每来源每分钟最多 5 条被拒/限流审计，防止攻击者用垃圾请求放大日志。密码、会话令牌从不入审计。
 - **密钥隔离**：VyOS API Key 与 `INGEST_TOKEN` 仅从服务端环境读取，不回传浏览器、不写入操作审计或流记录。`INGEST_TOKEN` 比较使用恒定时间算法。
-- **审计与配置快照**：登录、登出、暂存、应用、确认、放弃、回滚、封禁 / 解除、事件处理、策略修改、导出等写入追加式操作审计日志。`/api/admin/audit` 与 `/api/config/running` 均在服务端强制仅管理员角色可读，其他角色得到 `403`；界面也对非管理员隐藏这两个视图。运行配置快照在返回或下载前会隐藏密码、加密密码哈希、PPP/路由协议口令、WireGuard 私钥与预共享密钥、API Key、IPsec 等共享密钥、SNMP community、容器环境变量值等，统一替换为 `<redacted>`；公钥与普通拓扑配置保留。
-- **生产部署**：默认只监听 `127.0.0.1`。对外提供服务时请放在 HTTPS 反向代理之后并设置 `COOKIE_SECURE=true`；仅当代理可信时设置 `TRUST_PROXY=true`。详见部署文档。
+- **审计与配置快照**：`/api/admin/audit` 与 `/api/config/running` 均在服务端强制仅管理员角色可读，其他角色得到 `403`；界面也对非管理员隐藏这两个视图。运行配置快照先按 shell 词法完整识别引号内多词值，再隐藏密码 / 哈希、PPP/路由协议口令、通用 RADIUS/OTP `key`（SSH/WireGuard 公钥除外）、WireGuard 私钥与预共享密钥、API Key、IPsec 等共享密钥、SNMP community、容器环境变量值等，统一替换为 `<redacted>`；无法可靠解析的 `set` 行整行脱敏（fail-closed）。
+- **模式与数据隔离**：`VYOS_MODE` 拼写错误直接拒绝启动，不再静默回退 demo。demo 默认仅允许回环地址；非回环必须显式 `DEMO_ALLOW_REMOTE=true` 且覆盖全部内置演示密码。`/api/meta` 只公布仍使用内置公开值的演示账号，不回显自定义密码。demo→live 复用同一数据库时，在启动事务清除全部合成流量、演示变更/审计/设置并切换模式；标记为 live 或已有真实数据的库拒绝原地启动 demo，建议始终为两种模式使用独立 `DATA_DIR`。详见[安全审查报告](docs/SECURITY-REVIEW.md)。
+- **遥测边界**：NetFlow v5 UDP 默认只监听 `127.0.0.1`；监听非回环 IPv4 地址必须显式配置 `NETFLOW_ALLOWED_SOURCES` 导出器白名单。收集器丢弃早于一年或超前五分钟以上的时间戳，并限制每秒入账记录数。HTTP 接入需要 Bearer 令牌、最多 500 条/批、时间窗口校验及严格字段类型。
+- **生产部署**：默认只监听 `127.0.0.1`。对外提供服务时请放在 HTTPS 反向代理之后并设置 `COOKIE_SECURE=true`；仅当代理可信时设置 `TRUST_PROXY=true`。**不要把带默认 `admin/admin` 的 demo 实例暴露到不可信网络。** 详见部署与安全审查文档。
 
 ## 配置项
 
@@ -169,7 +175,7 @@ curl -X POST http://127.0.0.1:8787/api/ingest/flows \
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
-| `VYOS_MODE` | `demo` | `demo` 模拟路由器；`live`（也接受 `vyos` / `production`）连接真实 VyOS API |
+| `VYOS_MODE` | `demo` | `demo` 模拟路由器；`live`（也接受 `vyos` / `production`）连接真实 VyOS API；其他拼写直接报错拒绝启动 |
 | `HOST` / `PORT` | `127.0.0.1` / `8787` | 控制台监听地址与端口 |
 | `DATA_DIR` / `DB_PATH` | `./data` / `<DATA_DIR>/vantage.sqlite` | 演示状态、审计、流记录、会话与用户存储位置 |
 | `CONFIRM_SECONDS` | `90` | 提交确认保护时长，范围 1–600 秒。演示模式精确按秒；实时模式向上取整为 VyOS 整数分钟（默认 90 → 2 分钟 = 120 秒，最低 60 秒） |
@@ -182,23 +188,26 @@ curl -X POST http://127.0.0.1:8787/api/ingest/flows \
 | `VYOS_API_ALLOW_HTTP` | `false` | 允许明文 HTTP，仅限隔离实验 / 模拟端点 |
 | `VYOS_TIMEOUT_MS` | `15000` | 调用 VyOS API 的超时毫秒数 |
 | `VYOS_VERSION` / `ROUTER_SITE` | `VyOS 2026.x` / `Edge Network` | 实时模式界面展示的版本 / 站点标签；版本优先采用 `/info` 返回值，DHCP MAC 节点按版本选择 `mac`（2026+）或 `mac-address`（旧版） |
-| `DEMO_ADMIN_PASSWORD` 等 | 见上表 | 演示模式三个账号的密码覆盖 |
+| `DEMO_ADMIN_PASSWORD` 等 | `admin` / `ops-demo` / `view-demo` | 演示模式三个账号的密码覆盖；自定义值不会在 `/api/meta` 回显 |
+| `DEMO_ALLOW_REMOTE` | `false` | 允许 demo 监听非回环地址；必须同时覆盖全部三个演示密码，仅用于可信隔离实验网 |
 | `DEMO_SIMULATION` / `DEMO_SEED_FLOWS` | `true` / `true` | 演示模式是否持续生成流样本 / 首次是否播种 24 小时会话 |
-| `NETFLOW_PORT` / `NETFLOW_HOST` | 未启用 / `0.0.0.0` | 启用 NetFlow v5 UDP 收集器的端口与绑定地址 |
-| `INGEST_TOKEN` | 未启用 | 启用 HTTP 流记录接入的 Bearer 令牌 |
+| `NETFLOW_PORT` / `NETFLOW_HOST` | 未启用 / `127.0.0.1` | 启用 NetFlow v5 UDP 收集器的端口与 IPv4 绑定地址 |
+| `NETFLOW_ALLOWED_SOURCES` | 空 | 逗号分隔的可信导出器 IPv4 白名单；绑定非回环地址时必填 |
+| `INGEST_TOKEN` | 未启用 | 启用 HTTP 流记录接入的 Bearer 令牌，请使用足够长的随机值并经 HTTPS 传输 |
 
 ## 测试与验收
 
 ```powershell
 npm run typecheck   # 前端 + 服务端严格 TypeScript 检查
-npm test            # 编译并运行 20 项后端测试（Node 内置测试运行器）
+npm test            # 编译并运行 28 项后端测试（Node 内置测试运行器）
 npm run build       # 生成 dist/ 与 dist-server/index.cjs
-npm run test:e2e    # 启动隔离演示服务与临时数据库，用本机 Chrome 执行 9 步端到端验收
+npm run test:e2e    # 启动隔离演示服务与临时数据库，用本机 Chrome 执行 11 步端到端验收
 ```
 
-- **后端自动化：20 / 20 通过。** 覆盖登录、会话 Cookie、退出、限流、RBAC、管理员专属审计 / 配置接口、配置快照脱敏、Origin CSRF、内容类型校验、防火墙规则新增 / 启停 / 删除 / 校验、NAT 冲突与增删改、静态路由、接口描述、终端隔离 / 解除、双链来源封禁 / 解封、事件处理、DHCP 保留、确认超时自动回滚、单一进行中事务、流量分页 / 过滤 / 洞察 / 导出、CSV 公式中和、域名采集关闭、保留期清理、NetFlow v5 解析、HTTP 接入认证，以及 VyOS 客户端编码与提交确认 / 兼容回退、`confirm_time` 秒到整分钟换算、实时运行配置带标签节点解析、回滚配置指纹归一化（区分空容器残留与 presence 节点）、DHCP 新旧 MAC 节点语法、实时模式不伪造遥测、保留编号避让和保存失败告警。
+- **后端自动化：28 / 28 通过。** 覆盖登录、会话 Cookie、退出、分层限流（用户名轮换 / 来源轮换 / 成功登录工作量）、RBAC、安全事件审计与日志放大上限、管理员专属审计 / 配置接口、非缓存响应头、严格分页校验、畸形字符集与压缩编码映射、配置快照多词/非 API 密钥脱敏与失败关闭、Origin CSRF 与精确 MIME、同源返回路径、demo/live 数据库隔离与合成遥测清除、demo 非回环边界、NetFlow 暴露面与时间戳校验、防火墙规则新增 / 启停 / 删除 / 校验、NAT 冲突与增删改、静态路由、接口描述、终端隔离 / 解除、双链来源封禁 / 解封、事件处理、DHCP 保留、确认超时自动回滚、并发 stage/apply/confirm 串行化、单一进行中事务、流量分页 / 过滤 / 洞察 / 导出、CSV 公式中和、域名采集关闭、保留期清理、NetFlow v5 解析、HTTP 接入认证，以及 VyOS 客户端编码与提交确认 / 兼容回退、`confirm_time` 秒到整分钟换算、实时运行配置带标签节点解析、回滚配置指纹归一化、DHCP 新旧 MAC 节点语法、实时模式不伪造遥测、保留编号避让和保存失败告警。
 - **真实测试机验收（隔离 Hyper-V / VyOS 2026.11 scutum）：** 管理地址经隔离 NAT 可达，HTTPS API 使用专用 Key；10 个实时页面均加载无控制台 / 页面 / HTTP 错误。真实通过了防火墙新增 / 确认保存 / 删除 / 确认保存、未确认超时回滚（路由器重启恢复，配置指纹核对后才标记完成）、NAT 映射新增与删除、静态路由新增 / 读取 / 删除、接口描述修改与恢复、DHCP 地址池读取 / 静态保留新增与删除 / 重复主机名拒绝、来源封禁双链规则及解除、配置快照脱敏和管理员界面。测试机现有配置在结束后恢复为实验基线并清理测试对象。
-- **浏览器端到端：9 / 9 步通过，0 条控制台 / 页面 / HTTP 错误。** 真实无头 Chrome 覆盖登录、主题切换、全局搜索深链、新建防火墙规则 → 差异 → 应用 → 倒计时确认 → 历史、事件隔离终端并解除、流量搜索与详情抽屉、CSV 下载校验（BOM）、洞察与策略保存、运行配置查看与下载、只读角色禁用写操作、390 px 移动端全部路由无页面级横向溢出与侧栏抽屉完全展开。
+- **浏览器端到端：11 / 11 步通过，0 条控制台 / 页面 / HTTP 错误。** 真实无头 Chrome 覆盖登录、主题切换、全局搜索深链、新建防火墙规则 → 差异 → 应用 → 倒计时确认 → 历史、事件隔离终端并解除、流量搜索与详情抽屉、CSV 下载校验（BOM）、洞察与策略保存、运行配置查看与下载、通过 HTTP 接入注入 `constructor`/`__proto__` 等原型键类别后概览/流量/洞察/终端抽屉仍安全显示、恶意外部登录返回路径被收敛而内部深链保留、只读角色禁用写操作、390 px 移动端全部路由无页面级横向溢出与侧栏抽屉完全展开。
+- **红蓝攻防演练：** 多路子代理在隔离 demo 实例上执行红队 API/Web 攻击、蓝队防护验证和源码复审，发现的问题已修复并复测。完整范围、修复映射与残余风险见[安全审查报告](docs/SECURITY-REVIEW.md)；程序化接入见 [API 参考](docs/API.md)。
 - `npm run test:e2e` 自动在临时目录启动 `dist-server/index.cjs`（端口 `E2E_PORT`，默认 8799），结束后清理；需先 `npm run build`。默认查找 Windows / macOS / Linux 常见 Chrome 或 Chromium 路径，也可通过 `CHROME_PATH` 指定；已有服务时可用 `BASE_URL=http://127.0.0.1:8787` 指定，但该服务数据会被测试修改，建议使用干净实例。
 
 ## 项目结构

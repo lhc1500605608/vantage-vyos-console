@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseNetFlowV5, normalizeNetFlowV5 } from '../server/audit/netflow';
+import { parseNetFlowV5, normalizeNetFlowV5, isAcceptableNetFlowTimestamp } from '../server/audit/netflow';
 import { ipv4ToInt } from '../server/net';
 import { startTestApp } from './helpers';
 import type { AuditSettings, Flow, FlowInsights, FlowPage } from '../shared/types';
@@ -65,6 +65,11 @@ test('NetFlow v5 parser: decodes records into normalized flow records', () => {
   assert.throws(() => parseNetFlowV5(wrongVersion), /不支持的 NetFlow 版本/);
   assert.throws(() => parseNetFlowV5(Buffer.alloc(10)), /过短/);
   assert.throws(() => parseNetFlowV5(buildNetFlowV5Packet(now).subarray(0, 40)), /截断/);
+  assert.equal(isAcceptableNetFlowTimestamp(now, now), true);
+  assert.equal(isAcceptableNetFlowTimestamp(now - 366 * 86_400_000 + 1, now), true);
+  assert.equal(isAcceptableNetFlowTimestamp(now + 300_001, now), false, 'future-dated exporter timestamps are dropped');
+  assert.equal(isAcceptableNetFlowTimestamp(now - 366 * 86_400_000 - 1, now), false, 'stale exporter timestamps are dropped');
+  assert.equal(isAcceptableNetFlowTimestamp(Number.NaN, now), false);
 });
 
 test('flow audit API: pagination, search, filters, insights and CSV export', async () => {

@@ -1,7 +1,7 @@
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 import type { AppConfig } from './config';
-import type { Db } from './db';
+import { withTransaction, type Db } from './db';
 import { AppError } from './errors';
 import type { Role, SessionUser } from '../shared/types';
 
@@ -39,17 +39,29 @@ const DUMMY_HASH = hashPassword('not-a-real-password');
 
 export function seedUsers(db: Db, config: AppConfig): void {
   const now = Date.now();
-  const accounts =
-    config.mode === 'demo'
-      ? config.demoAccounts
-      : [{ username: config.adminUser, password: config.adminPassword ?? '', role: 'admin' as Role, displayName: '路由器管理员' }];
-  for (const account of accounts) {
-    db.prepare(
-      `INSERT INTO users(username, password_hash, display_name, role, created_at)
-       VALUES(?, ?, ?, ?, ?)
-       ON CONFLICT(username) DO UPDATE SET password_hash = excluded.password_hash,
-         display_name = excluded.display_name, role = excluded.role`,
-    ).run(account.username, hashPassword(account.password), account.displayName, account.role, now);
+  const upsert = db.prepare(
+    `INSERT INTO users(username, password_hash, display_name, role, created_at)
+     VALUES(?, ?, ?, ?, ?)
+     ON CONFLICT(username) DO UPDATE SET password_hash = excluded.password_hash,
+       display_name = excluded.display_name, role = excluded.role`,
+  );
+  if (config.mode === 'live') {
+    // A database previously used for demo must never carry demo accounts or sessions into live mode.
+    withTransaction(db, () => {
+      db.prepare('DELETE FROM sessions').run();
+      db.prepare('DELETE FROM users WHERE username <> ?').run(config.adminUser);
+      upsert.run(
+        config.adminUser,
+        hashPassword(config.adminPassword ?? ''),
+        '路由器管理员',
+        'admin' satisfies Role,
+        now,
+      );
+    });
+    return;
+  }
+  for (const account of config.demoAccounts) {
+    upsert.run(account.username, hashPassword(account.password), account.displayName, account.role, now);
   }
 }
 
@@ -155,8 +167,12 @@ interface Attempt {
 
 export class LoginThrottle {
   private readonly attempts = new Map<string, Attempt>();
-  private readonly windowMs = 15 * 60 * 1000;
-  private readonly maxFailures = 5;
+
+  constructor(
+    private readonly maxFailures = 5,
+    private readonly windowMs = 15 * 60 * 1000,
+    private readonly maxEntries = 5000,
+  ) {}
 
   check(key: string): void {
     const entry = this.attempts.get(key);
@@ -169,23 +185,71 @@ export class LoginThrottle {
     if (now - entry.windowStart > this.windowMs) this.attempts.delete(key);
   }
 
+  private makeRoom(now: number): boolean {
+    for (const [key, entry] of this.attempts) {
+      if (entry.blockedUntil <= now && now - entry.windowStart > this.windowMs) this.attempts.delete(key);
+    }
+    while (this.attempts.size >= this.maxEntries) {
+      // Never evict a still-blocked key: flooding new usernames must not lift an active lockout.
+      const removable = [...this.attempts].find(([, entry]) => entry.blockedUntil <= now);
+      if (!removable) return false;
+      this.attempts.delete(removable[0]);
+    }
+    return true;
+  }
+
   fail(key: string): void {
     const now = Date.now();
     const entry = this.attempts.get(key);
     if (!entry || now - entry.windowStart > this.windowMs) {
+      if (entry) this.attempts.delete(key);
+      if (!this.makeRoom(now)) return;
       this.attempts.set(key, { failures: 1, windowStart: now, blockedUntil: 0 });
     } else {
       entry.failures += 1;
       if (entry.failures >= this.maxFailures) entry.blockedUntil = now + this.windowMs;
     }
-    if (this.attempts.size > 2000) {
-      for (const [k, v] of this.attempts) {
-        if (v.windowStart < now - this.windowMs && v.blockedUntil < now) this.attempts.delete(k);
-      }
-    }
   }
 
   succeed(key: string): void {
     this.attempts.delete(key);
+  }
+}
+
+interface RateWindow {
+  start: number;
+  count: number;
+}
+
+/** Bounds total password-verification work per source, including successful logins. */
+export class LoginRateGate {
+  private readonly windows = new Map<string, RateWindow>();
+
+  constructor(
+    private readonly maxRequests = 30,
+    private readonly windowMs = 60_000,
+    private readonly maxEntries = 10_000,
+  ) {}
+
+  consume(key: string): void {
+    const now = Date.now();
+    let entry = this.windows.get(key);
+    if (!entry || now - entry.start >= this.windowMs) {
+      if (!entry) {
+        for (const [existing, window] of this.windows) {
+          if (now - window.start >= this.windowMs) this.windows.delete(existing);
+        }
+        if (this.windows.size >= this.maxEntries) {
+          throw new AppError(429, 'LOGIN_RATE_LIMITED', '登录请求过于频繁，请稍后重试。', { retryAfter: Math.ceil(this.windowMs / 1000) });
+        }
+      }
+      entry = { start: now, count: 0 };
+      this.windows.set(key, entry);
+    }
+    if (entry.count >= this.maxRequests) {
+      const retryAfter = Math.max(1, Math.ceil((entry.start + this.windowMs - now) / 1000));
+      throw new AppError(429, 'LOGIN_RATE_LIMITED', '登录请求过于频繁，请稍后重试。', { retryAfter });
+    }
+    entry.count += 1;
   }
 }

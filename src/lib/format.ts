@@ -158,7 +158,7 @@ export const CATEGORY_COLORS: Record<string, string> = {
 };
 
 export function categoryColor(name: string, index = 0): string {
-  if (CATEGORY_COLORS[name]) return CATEGORY_COLORS[name];
+  if (Object.prototype.hasOwnProperty.call(CATEGORY_COLORS, name)) return CATEGORY_COLORS[name];
   const fallback = ['#4d8bea', '#24a88e', '#e6a342', '#8b6fe2', '#e1655a', '#50a5bf'];
   return fallback[index % fallback.length];
 }

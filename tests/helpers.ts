@@ -79,7 +79,7 @@ export interface TestApp {
   close(): Promise<void>;
 }
 
-const PASSWORDS: Record<string, string> = { admin: 'vyos-demo', operator: 'ops-demo', viewer: 'view-demo' };
+const PASSWORDS: Record<string, string> = { admin: 'admin', operator: 'ops-demo', viewer: 'view-demo' };
 
 export async function startTestApp(overrides: Record<string, string> = {}): Promise<TestApp> {
   const config = loadConfig({
@@ -101,7 +101,7 @@ export async function startTestApp(overrides: Record<string, string> = {}): Prom
     application,
     config,
     client: () => new TestClient(base),
-    login: async (username = 'admin', password = PASSWORDS[username] ?? 'vyos-demo') => {
+    login: async (username = 'admin', password = PASSWORDS[username] ?? 'admin') => {
       const client = new TestClient(base);
       const response = await client.post<AuthInfo>('/auth/login', { username, password });
       if (response.status !== 200) throw new Error(`login failed for ${username}: ${response.status} ${response.text}`);

@@ -1,5 +1,8 @@
+import { isIP } from 'node:net';
 import path from 'node:path';
 import type { DemoAccount, OperatingMode, Role } from '../shared/types';
+
+export const BUILTIN_DEMO_PASSWORDS: Record<string, string> = { admin: 'admin', operator: 'ops-demo', viewer: 'view-demo' };
 
 export interface AppConfig {
   mode: OperatingMode;
@@ -28,7 +31,7 @@ export interface AppConfig {
     site: string;
     timeoutMs: number;
   };
-  netflow: { host: string; port: number | null };
+  netflow: { host: string; port: number | null; allowedSources: string[] };
   ingestToken: string | null;
 }
 
@@ -43,34 +46,50 @@ function int(value: string | undefined, fallback: number): number {
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
+function isLoopbackHost(host: string): boolean {
+  const value = host.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return value === 'localhost' || value === '::1' || value === '0:0:0:0:0:0:0:1' || /^127(?:\.\d{1,3}){3}$/.test(value);
+}
+
 export function loadConfig(env: Record<string, string | undefined> = process.env): AppConfig {
-  const mode: OperatingMode = ['live', 'vyos', 'production'].includes((env.VYOS_MODE ?? '').toLowerCase())
-    ? 'live'
-    : 'demo';
+  const rawMode = (env.VYOS_MODE ?? '').trim().toLowerCase();
+  if (rawMode && !['demo', 'live', 'vyos', 'production'].includes(rawMode)) {
+    throw new Error('VYOS_MODE 仅支持 demo 或 live，拒绝静默回退到演示模式。');
+  }
+  const mode: OperatingMode = ['live', 'vyos', 'production'].includes(rawMode) ? 'live' : 'demo';
   const dataDir = path.resolve(env.DATA_DIR || path.join(process.cwd(), 'data'));
   const dbPath = env.DB_PATH || path.join(dataDir, 'vantage.sqlite');
   const nodeEnv = env.NODE_ENV || 'development';
+  const host = env.HOST || '127.0.0.1';
 
   const demoAccounts: DemoAccount[] = [
     {
       username: 'admin',
-      password: env.DEMO_ADMIN_PASSWORD || 'vyos-demo',
+      // Demo-only convenience login. Live mode requires DASHBOARD_ADMIN_PASSWORD (12+ chars).
+      password: env.DEMO_ADMIN_PASSWORD || BUILTIN_DEMO_PASSWORDS.admin,
       role: 'admin',
       displayName: '陈默',
     },
     {
       username: 'operator',
-      password: env.DEMO_OPERATOR_PASSWORD || 'ops-demo',
+      password: env.DEMO_OPERATOR_PASSWORD || BUILTIN_DEMO_PASSWORDS.operator,
       role: 'operator',
       displayName: '周奕',
     },
     {
       username: 'viewer',
-      password: env.DEMO_VIEWER_PASSWORD || 'view-demo',
+      password: env.DEMO_VIEWER_PASSWORD || BUILTIN_DEMO_PASSWORDS.viewer,
       role: 'viewer',
       displayName: '林夏',
     },
   ];
+  if (mode === 'demo' && !isLoopbackHost(host) && !bool(env.DEMO_ALLOW_REMOTE)) {
+    throw new Error('演示模式只允许绑定回环地址；如确需在可信实验网络远程演示，请显式设置 DEMO_ALLOW_REMOTE=true，并使用非默认的演示密码。');
+  }
+  if (mode === 'demo' && !isLoopbackHost(host)) {
+    const stillDefault = demoAccounts.some((account) => account.password === BUILTIN_DEMO_PASSWORDS[account.username]);
+    if (stillDefault) throw new Error('远程演示模式禁止使用内置默认密码，请先覆盖全部 DEMO_*_PASSWORD。');
+  }
 
   const adminPassword = env.DASHBOARD_ADMIN_PASSWORD || null;
   if (mode === 'live') {
@@ -101,13 +120,24 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   }
 
   const confirmSeconds = Math.min(600, Math.max(1, int(env.CONFIRM_SECONDS, 90)));
+  const netflowHost = env.NETFLOW_HOST || '127.0.0.1';
+  const allowedSources = (env.NETFLOW_ALLOWED_SOURCES ?? '').split(',').map((value) => value.trim()).filter(Boolean);
+  if (allowedSources.some((value) => isIP(value) !== 4)) {
+    throw new Error('NETFLOW_ALLOWED_SOURCES 必须是逗号分隔的 IPv4 地址列表。');
+  }
+  if (netflowPortRaw !== null && netflowHost.includes(':')) {
+    throw new Error('NetFlow v5 收集器当前仅支持 IPv4 监听地址，请使用 127.0.0.1 或明确的 IPv4 地址。');
+  }
+  if (netflowPortRaw !== null && !isLoopbackHost(netflowHost) && allowedSources.length === 0) {
+    throw new Error('NetFlow 监听非回环地址时必须设置 NETFLOW_ALLOWED_SOURCES，仅接受可信导出器地址。');
+  }
 
   return {
     mode,
     product: 'Vantage',
     version: '0.1.0',
     nodeEnv,
-    host: env.HOST || '127.0.0.1',
+    host,
     port,
     dataDir,
     dbPath,
@@ -130,8 +160,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       timeoutMs: int(env.VYOS_TIMEOUT_MS, 15000),
     },
     netflow: {
-      host: env.NETFLOW_HOST || '0.0.0.0',
+      host: netflowHost,
       port: netflowPortRaw,
+      allowedSources,
     },
     ingestToken: env.INGEST_TOKEN || null,
   };

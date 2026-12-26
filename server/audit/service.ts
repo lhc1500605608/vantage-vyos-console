@@ -39,7 +39,7 @@ function asRange(value: unknown): FlowRange {
 function csvCell(value: unknown): string {
   let text = value === null || value === undefined ? '' : String(value);
   // Prevent spreadsheet formula execution when the export is opened in Excel / WPS.
-  if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
+  if (/^\s*[=+\-@]/.test(text)) text = `'${text}`;
   if (/[",\r\n]/.test(text)) return `"${text.replace(/"/g, '""')}"`;
   return text;
 }

@@ -4,10 +4,10 @@ import path from 'node:path';
 import cookieParser from 'cookie-parser';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
-import type { AppConfig } from './config';
-import { closeDatabase, openDatabase, type Db } from './db';
+import { BUILTIN_DEMO_PASSWORDS, type AppConfig } from './config';
+import { closeDatabase, openDatabase, prepareDatabaseMode, type Db } from './db';
 import { AppError, errorMessage } from './errors';
-import { AuthService, LoginThrottle, requireAuth, requireRole, seedUsers } from './auth';
+import { AuthService, LoginRateGate, LoginThrottle, requireAuth, requireRole, seedUsers } from './auth';
 import { AuditService, type FlowQuery } from './audit/service';
 import { AuditTrail } from './audit/trail';
 import { parseIngestBody } from './audit/ingest';
@@ -46,6 +46,15 @@ function paramString(value: unknown): string {
   return '';
 }
 
+function positiveIntParam(value: unknown, name: string, fallback: number, max: number): number {
+  const raw = queryString(value);
+  if (raw === undefined) return fallback;
+  if (!/^[1-9]\d*$/.test(raw)) throw new AppError(400, 'VALIDATION_ERROR', `分页参数 ${name} 必须是正整数。`);
+  const parsed = Number(raw);
+  if (!Number.isSafeInteger(parsed) || parsed < 1) throw new AppError(400, 'VALIDATION_ERROR', `分页参数 ${name} 超出有效范围。`);
+  return Math.min(parsed, max);
+}
+
 function flowQueryFrom(req: Request): FlowQuery {
   const range = queryString(req.query.range);
   return {
@@ -55,8 +64,8 @@ function flowQueryFrom(req: Request): FlowQuery {
     risk: queryString(req.query.risk),
     action: queryString(req.query.action),
     clientId: queryString(req.query.clientId),
-    page: queryString(req.query.page) ? Number(queryString(req.query.page)) : undefined,
-    pageSize: queryString(req.query.pageSize) ? Number(queryString(req.query.pageSize)) : undefined,
+    page: positiveIntParam(req.query.page, 'page', 1, 1_000_000),
+    pageSize: positiveIntParam(req.query.pageSize, 'pageSize', 20, 100),
   };
 }
 
@@ -69,9 +78,38 @@ function bearerMatches(header: string | undefined, token: string): boolean {
 
 export async function createApplication(config: AppConfig): Promise<Application> {
   const db = openDatabase(config);
+  if (prepareDatabaseMode(db, config.mode)) {
+    process.stderr.write('[vantage] 检测到数据库从演示模式切换为实时模式：已清除合成流量、演示审计与变更历史。\n');
+  }
   seedUsers(db, config);
   const auth = new AuthService(db, config);
-  const throttle = new LoginThrottle();
+  const sourceAccountThrottle = new LoginThrottle(5);
+  const ipFailureThrottle = new LoginThrottle(20);
+  const accountThrottle = new LoginThrottle(20);
+  const loginGate = new LoginRateGate(30);
+  // Caps security-event log amplification: at most five denied/throttled audit entries per source per minute.
+  const securityLogGate = new LoginRateGate(5, 60_000, 5000);
+  const logSecurityEvent = (
+    req: Request,
+    action: 'auth.login.throttled' | 'authz.denied' | 'csrf.rejected',
+    target: string,
+    detail: string,
+  ): void => {
+    try {
+      securityLogGate.consume(req.ip ?? 'unknown');
+    } catch {
+      return;
+    }
+    trail.log({
+      actorId: req.user?.id,
+      actorName: req.user?.displayName ?? '匿名请求',
+      action,
+      target: target.slice(0, 200),
+      result: 'failure',
+      detail: detail.slice(0, 300),
+      ip: ipOf(req),
+    });
+  };
   const audit = new AuditService(db, config);
   const trail = new AuditTrail(db);
   let router: RouterService;
@@ -120,6 +158,7 @@ export async function createApplication(config: AppConfig): Promise<Application>
     collector = await startNetflowCollector({
       host: config.netflow.host,
       port: config.netflow.port,
+      allowedSources: config.netflow.allowedSources,
       onRecords: (flows) => {
         try {
           audit.insertFlows(flows);
@@ -155,6 +194,10 @@ export async function createApplication(config: AppConfig): Promise<Application>
     if (req.secure) res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
     next();
   });
+  app.use('/api', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
   app.use(express.json({ limit: '1mb' }));
   app.use(cookieParser());
   app.use((req, _res, next) => {
@@ -186,8 +229,8 @@ export async function createApplication(config: AppConfig): Promise<Application>
         return;
       }
     }
-    const contentType = req.get('content-type') ?? '';
-    if (req.method !== 'DELETE' && !contentType.toLowerCase().includes('application/json')) {
+    const mediaType = (req.get('content-type') ?? '').split(';', 1)[0].trim().toLowerCase();
+    if (req.method !== 'DELETE' && mediaType !== 'application/json') {
       next(new AppError(415, 'UNSUPPORTED_MEDIA_TYPE', '写操作需要使用 application/json。'));
       return;
     }
@@ -206,9 +249,13 @@ export async function createApplication(config: AppConfig): Promise<Application>
       mode: config.mode,
       product: config.product,
       version: config.version,
+      // Only built-in, intentionally public demo credentials are advertised for quick login.
+      // Custom DEMO_*_PASSWORD overrides are never echoed by this unauthenticated endpoint.
       demoAccounts:
         config.mode === 'demo'
-          ? config.demoAccounts.map((account) => ({ ...account }))
+          ? config.demoAccounts
+              .filter((account) => BUILTIN_DEMO_PASSWORDS[account.username] === account.password)
+              .map((account) => ({ ...account }))
           : undefined,
     };
     res.json(meta);
@@ -222,12 +269,25 @@ export async function createApplication(config: AppConfig): Promise<Application>
   app.post('/api/auth/login', (req, res) => {
     const parsed = loginSchema.safeParse(req.body);
     if (!parsed.success) throw new AppError(400, 'VALIDATION_ERROR', '请输入用户名和密码。');
+    const ipKey = req.ip ?? 'unknown';
     const username = parsed.data.username;
-    const key = `${req.ip ?? 'unknown'}|${username.toLowerCase()}`;
-    throttle.check(key);
+    const accountKey = username.toLowerCase();
+    const sourceAccountKey = `${ipKey}|${accountKey}`;
+    try {
+      loginGate.consume(ipKey);
+      sourceAccountThrottle.check(sourceAccountKey);
+      ipFailureThrottle.check(ipKey);
+      // A high global threshold resists distributed guessing without letting one source lock an account for everyone.
+      accountThrottle.check(accountKey);
+    } catch (error) {
+      logSecurityEvent(req, 'auth.login.throttled', `login:${username}`, errorMessage(error));
+      throw error;
+    }
     const user = auth.verifyCredentials(username, parsed.data.password);
     if (!user) {
-      throttle.fail(key);
+      sourceAccountThrottle.fail(sourceAccountKey);
+      ipFailureThrottle.fail(ipKey);
+      accountThrottle.fail(accountKey);
       trail.log({
         actorName: username.slice(0, 80),
         action: 'auth.login.failure',
@@ -238,7 +298,8 @@ export async function createApplication(config: AppConfig): Promise<Application>
       });
       throw new AppError(401, 'INVALID_CREDENTIALS', '用户名或密码不正确。');
     }
-    throttle.succeed(key);
+    sourceAccountThrottle.succeed(sourceAccountKey);
+    accountThrottle.succeed(accountKey);
     auth.createSession(user, req, res);
     trail.log({
       actorId: user.id,
@@ -290,8 +351,17 @@ export async function createApplication(config: AppConfig): Promise<Application>
   app.get('/api/system', async (_req, res) => {
     res.json(await router.getSystem());
   });
-  app.get('/api/config/running', requireRole('admin'), async (_req, res) => {
-    res.json({ text: await router.getConfigText() });
+  app.get('/api/config/running', requireRole('admin'), async (req, res) => {
+    const text = await router.getConfigText();
+    trail.log({
+      actorId: req.user!.id,
+      actorName: req.user!.displayName,
+      action: 'config.snapshot.read',
+      target: '运行配置脱敏快照',
+      detail: `读取 ${text.split('\n').length} 行脱敏配置`,
+      ip: ipOf(req),
+    });
+    res.json({ text });
   });
   app.get('/api/search', async (req, res) => {
     const query = (queryString(req.query.q) ?? '').trim().slice(0, 80);
@@ -302,8 +372,8 @@ export async function createApplication(config: AppConfig): Promise<Application>
     res.json(await router.getSearch(query));
   });
   app.get('/api/admin/audit', requireRole('admin'), (req, res) => {
-    const page = Math.max(1, Number(queryString(req.query.page) ?? 1) || 1);
-    const pageSize = Math.min(100, Math.max(1, Number(queryString(req.query.pageSize) ?? 30) || 30));
+    const page = positiveIntParam(req.query.page, 'page', 1, 1_000_000);
+    const pageSize = positiveIntParam(req.query.pageSize, 'pageSize', 30, 100);
     res.json(trail.list(page, pageSize));
   });
 
@@ -371,13 +441,13 @@ export async function createApplication(config: AppConfig): Promise<Application>
     const result = await changes.confirm(paramString(req.params.id), req.user!, ipOf(req));
     res.json(result);
   });
-  app.post('/api/changes/:id/discard', requireRole('admin', 'operator'), (req, res) => {
+  app.post('/api/changes/:id/discard', requireRole('admin', 'operator'), async (req, res) => {
     const id = paramString(req.params.id);
     const staged = changes.getState().staged.find((item) => item.id === id);
     if (staged && !changes.canDiscard(staged, req.user!)) {
       throw new AppError(403, 'FORBIDDEN', '只能放弃由自己暂存的更改。');
     }
-    const change = changes.discard(id, req.user!, ipOf(req));
+    const change = await changes.discard(id, req.user!, ipOf(req));
     res.json({ change });
   });
 
@@ -408,7 +478,7 @@ export async function createApplication(config: AppConfig): Promise<Application>
     if (fs.existsSync(indexFile)) {
       app.use(express.static(distDir, { index: false, maxAge: '1h' }));
       app.use((req, res, next) => {
-        if (req.method === 'GET' && !req.path.startsWith('/api') && req.accepts('html')) {
+        if (req.method === 'GET' && !req.path.startsWith('/api') && req.accepts('html') && !path.extname(req.path)) {
           res.setHeader('Cache-Control', 'no-cache');
           res.sendFile(indexFile);
           return;
@@ -422,9 +492,14 @@ export async function createApplication(config: AppConfig): Promise<Application>
     res.status(404).json({ error: { code: 'NOT_FOUND', message: '资源不存在。' } });
   });
 
-  app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  app.use((error: unknown, req: Request, res: Response, _next: NextFunction) => {
     if (res.headersSent) return;
     if (error instanceof AppError) {
+      if (error.code === 'FORBIDDEN') {
+        logSecurityEvent(req, 'authz.denied', `${req.method} ${req.originalUrl.split('?')[0]}`, error.message);
+      } else if (error.code === 'CSRF_FAILED') {
+        logSecurityEvent(req, 'csrf.rejected', `${req.method} ${req.originalUrl.split('?')[0]}`, error.message);
+      }
       res.status(error.status).json({ error: { code: error.code, message: error.message, details: error.details } });
       return;
     }
@@ -439,6 +514,17 @@ export async function createApplication(config: AppConfig): Promise<Application>
     }
     if (candidate?.type === 'entity.too.large') {
       res.status(413).json({ error: { code: 'PAYLOAD_TOO_LARGE', message: '请求体超过大小限制。' } });
+      return;
+    }
+    // body-parser reports unsupported charsets/encodings and malformed compressed bodies with a 4xx status.
+    if (typeof candidate?.status === 'number' && candidate.status >= 400 && candidate.status < 500) {
+      if (candidate.status === 415) {
+        res.status(415).json({ error: { code: 'UNSUPPORTED_MEDIA_TYPE', message: '请求的字符集或内容编码不受支持。' } });
+      } else if (candidate.status === 413) {
+        res.status(413).json({ error: { code: 'PAYLOAD_TOO_LARGE', message: '请求体超过大小限制。' } });
+      } else {
+        res.status(400).json({ error: { code: 'INVALID_REQUEST', message: '请求体或内容编码无效。' } });
+      }
       return;
     }
     process.stderr.write(`[vantage] unexpected error: ${errorMessage(error)}\n`);

@@ -35,12 +35,28 @@ export class ChangeService {
   private readonly trail: AuditTrail;
   private readonly config: AppConfig;
   private readonly timers = new Map<string, NodeJS.Timeout>();
+  private tail: Promise<void> = Promise.resolve();
 
   constructor(db: Db, router: RouterService, trail: AuditTrail, config: AppConfig) {
     this.db = db;
     this.router = router;
     this.trail = trail;
     this.config = config;
+  }
+
+  /** Serializes state transitions. Router calls await, so a plain check-then-insert is not atomic. */
+  private async exclusive<T>(task: () => Promise<T> | T): Promise<T> {
+    const previous = this.tail;
+    let release!: () => void;
+    this.tail = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await previous;
+    try {
+      return await task();
+    } finally {
+      release();
+    }
   }
 
   async initialize(): Promise<void> {
@@ -121,6 +137,7 @@ export class ChangeService {
   }
 
   async stage(input: unknown, user: SessionUser, ip: string | null): Promise<ChangeRecord> {
+    return this.exclusive(async () => {
     // One configuration transaction may be in flight at a time. This prevents two staged
     // operations from allocating the same rule number or validating against stale state.
     const active = this.db
@@ -162,6 +179,7 @@ export class ChangeService {
       ip,
     });
     return this.toPublic(this.getStored(id));
+    });
   }
 
   private scheduleExpiry(id: string, delayMs: number): void {
@@ -176,6 +194,7 @@ export class ChangeService {
   }
 
   async apply(id: string, user: SessionUser, ip: string | null): Promise<ChangeRecord> {
+    return this.exclusive(async () => {
     const stored = this.getStored(id);
     if (stored.status !== 'staged') throw new AppError(409, 'INVALID_STATE', '该变更已不在待应用状态。');
     const other = this.db.prepare("SELECT id, title FROM changes WHERE status = 'pending_confirm' LIMIT 1").get() as
@@ -206,11 +225,14 @@ export class ChangeService {
     const now = Date.now();
     const window = confirmWindow(this.router.mode, this.config.confirmSeconds);
     const deadline = now + window.seconds * 1000;
-    this.db
+    const updated = this.db
       .prepare(
         "UPDATE changes SET status = 'pending_confirm', applied_at = ?, confirm_deadline = ?, snapshot_json = ? WHERE id = ? AND status = 'staged'",
       )
       .run(now, deadline, snapshot ?? null, id);
+    if (updated.changes !== 1) {
+      throw new AppError(500, 'CHANGE_STATE_CONFLICT', '路由器已接受变更，但本地状态写入冲突；请立即核对路由器运行配置。');
+    }
     this.scheduleExpiry(id, window.seconds * 1000);
     this.trail.log({
       actorId: user.id,
@@ -221,13 +243,15 @@ export class ChangeService {
       ip,
     });
     return this.toPublic(this.getStored(id));
+    });
   }
 
   async confirm(id: string, user: SessionUser, ip: string | null): Promise<{ change: ChangeRecord; warnings: string[] }> {
+    return this.exclusive(async () => {
     const stored = this.getStored(id);
     if (stored.status !== 'pending_confirm') throw new AppError(409, 'INVALID_STATE', '该变更当前不需要确认，或已自动回滚。');
     if (stored.confirmDeadline !== null && stored.confirmDeadline <= Date.now()) {
-      await this.expire(id);
+      await this.expireCore(id);
       throw new AppError(409, 'CONFIRM_EXPIRED', '确认已超时，路由器已回滚到应用前配置。');
     }
     let warnings: string[] = [];
@@ -242,11 +266,14 @@ export class ChangeService {
     if (timer) clearTimeout(timer);
     this.timers.delete(id);
     const now = Date.now();
-    this.db
+    const updated = this.db
       .prepare(
         "UPDATE changes SET status = 'applied', confirmed_at = ?, resolved_at = ?, note = ? WHERE id = ? AND status = 'pending_confirm'",
       )
       .run(now, now, warnings.length > 0 ? warnings.join('；').slice(0, 500) : null, id);
+    if (updated.changes !== 1) {
+      throw new AppError(500, 'CHANGE_STATE_CONFLICT', '路由器已确认变更，但本地状态写入冲突；请立即核对路由器启动配置。');
+    }
     this.trail.log({
       actorId: user.id,
       actorName: user.displayName,
@@ -256,24 +283,32 @@ export class ChangeService {
       ip,
     });
     return { change: this.toPublic(this.getStored(id)), warnings };
+    });
   }
 
-  discard(id: string, user: SessionUser, ip: string | null): ChangeRecord {
-    const stored = this.getStored(id);
-    if (stored.status !== 'staged') throw new AppError(409, 'INVALID_STATE', '只有尚未应用的更改可以放弃。');
-    const now = Date.now();
-    this.db.prepare("UPDATE changes SET status = 'discarded', resolved_at = ? WHERE id = ? AND status = 'staged'").run(now, id);
-    this.trail.log({
-      actorId: user.id,
-      actorName: user.displayName,
-      action: 'change.discarded',
-      target: stored.title,
-      ip,
+  async discard(id: string, user: SessionUser, ip: string | null): Promise<ChangeRecord> {
+    return this.exclusive(async () => {
+      const stored = this.getStored(id);
+      if (stored.status !== 'staged') throw new AppError(409, 'INVALID_STATE', '只有尚未应用的更改可以放弃。');
+      const now = Date.now();
+      const updated = this.db.prepare("UPDATE changes SET status = 'discarded', resolved_at = ? WHERE id = ? AND status = 'staged'").run(now, id);
+      if (updated.changes !== 1) throw new AppError(409, 'INVALID_STATE', '该变更已不在待应用状态。');
+      this.trail.log({
+        actorId: user.id,
+        actorName: user.displayName,
+        action: 'change.discarded',
+        target: stored.title,
+        ip,
+      });
+      return this.toPublic(this.getStored(id));
     });
-    return this.toPublic(this.getStored(id));
   }
 
   async expire(id: string): Promise<void> {
+    return this.exclusive(() => this.expireCore(id));
+  }
+
+  private async expireCore(id: string): Promise<void> {
     const stored = this.getStored(id);
     if (stored.status !== 'pending_confirm') return;
     const timer = this.timers.get(id);

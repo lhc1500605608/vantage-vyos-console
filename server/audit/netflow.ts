@@ -105,12 +105,20 @@ export function normalizeNetFlowV5(record: NetFlowV5Record): FlowInsert {
   };
 }
 
+export function isAcceptableNetFlowTimestamp(timestamp: number, now = Date.now()): boolean {
+  return Number.isFinite(timestamp) && timestamp <= now + 300_000 && timestamp >= now - 366 * 86_400_000;
+}
+
 export interface NetflowCollectorOptions {
   host: string;
   port: number;
+  /** When non-empty, datagrams from any other exporter address are dropped. */
+  allowedSources?: string[];
   onRecords: (flows: FlowInsert[]) => void;
   onError?: (error: Error) => void;
 }
+
+const MAX_RECORDS_PER_SECOND = 1000;
 
 export interface NetflowCollector {
   close(): Promise<void>;
@@ -119,11 +127,25 @@ export interface NetflowCollector {
 export function startNetflowCollector(options: NetflowCollectorOptions): Promise<NetflowCollector> {
   return new Promise((resolve, reject) => {
     const socket = dgram.createSocket('udp4');
+    const allowed = new Set(options.allowedSources ?? []);
+    let windowStart = 0;
+    let admitted = 0;
     let closed = false;
-    socket.on('message', (message) => {
+    socket.on('message', (message, rinfo) => {
       try {
+        if (allowed.size > 0 && !allowed.has(rinfo.address)) return;
         const records = parseNetFlowV5(message);
-        options.onRecords(records.map(normalizeNetFlowV5));
+        const now = Date.now();
+        if (now - windowStart >= 1000) {
+          windowStart = now;
+          admitted = 0;
+        }
+        const budget = Math.max(0, MAX_RECORDS_PER_SECOND - admitted);
+        if (budget === 0) return;
+        const batch = records.slice(0, budget);
+        admitted += batch.length;
+        const usable = batch.filter((record) => isAcceptableNetFlowTimestamp(record.timestamp, now));
+        if (usable.length > 0) options.onRecords(usable.map(normalizeNetFlowV5));
       } catch (error) {
         options.onError?.(error instanceof Error ? error : new Error(String(error)));
       }

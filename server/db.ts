@@ -130,6 +130,33 @@ export function withTransaction<T>(db: Db, fn: () => T): T {
   }
 }
 
+const DB_MODE_KEY = 'vantage.dbMode';
+
+/**
+ * Keeps simulated data out of live operations. A legacy demo database is detected by its router state key.
+ * Returns true when a demo→live transition purged simulated rows.
+ */
+export function prepareDatabaseMode(db: Db, mode: 'demo' | 'live'): boolean {
+  const stored = getKv(db, DB_MODE_KEY);
+  const existing = stored ?? (getKv(db, 'demo.state.v1') !== null ? 'demo' : null);
+  if (mode === 'demo' && existing !== 'demo') {
+    const hasExistingData = existing === 'live' || ['users', 'flows', 'changes', 'audit_log'].some((table) => {
+      const row = db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number };
+      return row.n > 0;
+    });
+    if (hasExistingData) throw new Error('该数据库包含实时模式的审计或变更记录，拒绝在原地启动演示模式；请为演示模式使用独立的 DATA_DIR。');
+  }
+  if (existing === 'demo' && mode === 'live') {
+    withTransaction(db, () => {
+      db.exec('DELETE FROM flows; DELETE FROM changes; DELETE FROM audit_log; DELETE FROM settings; DELETE FROM kv;');
+      setKv(db, DB_MODE_KEY, 'live');
+    });
+    return true;
+  }
+  if (stored !== mode) setKv(db, DB_MODE_KEY, mode);
+  return false;
+}
+
 export function getSetting(db: Db, key: string): string | null {
   const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value: string } | undefined;
   return row?.value ?? null;

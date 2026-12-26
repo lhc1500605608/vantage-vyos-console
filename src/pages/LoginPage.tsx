@@ -18,6 +18,7 @@ import { errorMessage } from '../api';
 import { Notice, Spinner } from '../components/ui';
 import { roleLabel } from '../lib/format';
 import type { Role } from '../../shared/types';
+import { safeInternalPath } from '../../shared/navigation';
 
 function LoginShowcase() {
   return (
@@ -184,8 +185,9 @@ export function LoginPage() {
   };
 
   if (user) {
-    const state = location.state as { from?: string } | null;
-    const target = state?.from && state.from !== '/login' ? state.from : '/';
+    const state = location.state as { from?: unknown } | null;
+    const candidate = safeInternalPath(state?.from);
+    const target = candidate === '/login' ? '/' : candidate;
     return <Navigate to={target} replace />;
   }
 
