@@ -1,0 +1,245 @@
+# Vantage — VyOS Network Console
+
+面向 VyOS 的自托管中文 Web 控制台。它把 OpenWrt / iKuai 风格的日常网络管理体验，与流量审计、风险会话研判、防火墙编排和可回滚的安全变更流程放在同一个界面里。
+
+> **当前状态：v0.1.0。** `demo` 模式是完整可交互的持久化模拟路由器；`live` 模式通过 VyOS HTTP API 读写真实配置，已在隔离的 Hyper-V 实验机 **VyOS 2026.11（scutum）** 上完成真实读写、确认保存与超时回滚验收。尚未在物理硬件或其他 VyOS 版本（含 1.5.x）上验证，旧版本兼容路径仅由自动化模拟测试覆盖。两种模式的边界见[实时模式与限制](#实时模式与限制)。
+
+![Vantage 概览](docs/screenshots/overview-light.png)
+
+## 目录
+
+- [核心能力](#核心能力)
+- [快速开始：演示模式](#快速开始演示模式)
+- [变更安全模型](#变更安全模型)
+- [实时模式与限制](#实时模式与限制)
+- [流量审计与遥测接入](#流量审计与遥测接入)
+- [安全设计](#安全设计)
+- [配置项](#配置项)
+- [测试与验收](#测试与验收)
+- [项目结构](#项目结构)
+- [界面预览](#界面预览)
+
+## 核心能力
+
+| 模块 | 能做什么 |
+| --- | --- |
+| **概览** | 实时上下行吞吐与趋势、接口状态、在线终端、今日拦截、系统健康、应用排行、最近安全事件；1 小时 / 24 小时切换；浅色与深色主题。 |
+| **接口管理** | 查看以太网与 WireGuard 接口的地址、链路状态、速率、利用率、MTU、收发计数与错误；暂存接口描述修改。 |
+| **路由管理** | 查看默认网关与静态路由；新增、启停、删除静态路由，带 CIDR 规范化、下一跳校验与重复检测。 |
+| **NAT 与端口转发** | 管理目的 NAT（端口转发）与源 NAT（MASQUERADE）视图；新增时预览匹配流量，校验接口、端口冲突与来源限制。 |
+| **DHCP 与 DNS** | 活动租约与历史租约、地址池利用率、静态地址分配、DNS 上游健康与延迟；新增 / 删除静态保留。 |
+| **终端设备** | 按在线状态、接入类型、名称、IP、MAC、厂商搜索；查看设备画像与最近会话；一键暂存隔离 / 解除隔离。 |
+| **流量审计** | 按终端、域名、IP、应用、类别、风险、处置动作检索会话；查看风险判定说明与流量统计；应用洞察、热门域名、终端排行；CSV 导出；保留周期与域名采集策略。 |
+| **防火墙** | 转发 / 入站 / 出站三条链的规则表；新增、启停、删除；按协议控制端口字段；记录命中日志开关；控制台托管的规则带来源标签。 |
+| **安全中心** | 安全态势评分、纵深防护控制项、威胁事件研判与处置建议、一键封禁来源 IP（同时写入转发与入站链）、活动封禁列表、解除封禁、事件已处理 / 待处理。 |
+| **系统与变更** | 设备信息、服务状态、资源使用、流记录与审计条目统计；操作审计日志与运行配置快照仅管理员可见，快照中的密码、API Key、预共享密钥与容器环境变量自动脱敏，可复制与下载。 |
+| **全局体验** | 侧栏导航、Ctrl / Cmd + K 全局搜索并深链到终端 / 规则 / 路由 / 会话、通知面板、变更中心、倒计时保留条、响应式移动端抽屉、无障碍标签与键盘 Esc 关闭浮层。 |
+
+## 快速开始：演示模式
+
+要求 **Node.js ≥ 22.13**（使用内置 `node:sqlite`，无需单独安装数据库）。
+
+```powershell
+npm install
+npm run build
+npm start
+```
+
+打开 <http://127.0.0.1:8787>。首次启动会在 `data/vantage.sqlite` 中创建演示数据；删除 `data/` 目录后重启即可恢复初始状态。`npm start` 与 `npm run dev` 会自动读取项目根目录的 `.env`（可选）；可先复制 `.env.example` 为 `.env`。
+
+开发模式（前端 Vite 热更新在 5173，API 代理到 8787）：
+
+```powershell
+npm run dev
+```
+
+演示账号：
+
+| 角色 | 用户名 | 密码 | 权限 |
+| --- | --- | --- | --- |
+| 管理员 | `admin` | `vyos-demo` | 暂存、放弃、应用、确认保留、处理事件、修改审计策略、全部写操作 |
+| 操作员 | `operator` | `ops-demo` | 暂存变更、放弃自己的暂存、处理事件、修改审计策略；**不能应用或确认** |
+| 只读访客 | `viewer` | `view-demo` | 只读浏览与导出；所有写操作在界面与服务端均被禁止 |
+
+> **演示模式的所有路由器状态、吞吐、终端、租约、事件和风险标签都是确定性合成数据，不会连接或修改任何真实网络设备。** 登录页和侧栏始终显示「演示模式 / 演示环境」标识。
+
+## 变更安全模型
+
+所有会修改路由器配置的操作都不会直接写入运行配置，而是走同一条服务端编排流程：
+
+1. **暂存（Stage）**：服务端用 Zod 重新校验输入、检查冲突、分配规则编号，并生成 VyOS 风格的操作列表与人类可读 diff。此时运行配置不变。
+2. **查看差异**：变更中心展示 `+ set …` / `~ 禁用 …` / `- delete …` 等逐行差异；风险等级与操作数由服务端生成。
+3. **应用（Apply）**：仅管理员可执行。应用后配置立即生效，进入 `pending_confirm` 状态并开始倒计时。演示模式精确使用 `CONFIRM_SECONDS`（默认 90 秒，可配置 1–600 秒）；实时模式的 VyOS API 只接受**整数分钟**，因此按分钟向上取整且最低 1 分钟，默认 90 秒在实时模式实际为 120 秒，界面与审计显示生效后的窗口。
+4. **确认保留（Confirm & Save）**：管理员在倒计时结束前确认，变更标记为 `applied` 并写入启动配置。演示模式持久化状态；实时模式在 VyOS 2026.x 上调用 `/config-file {"op":"confirm"}` 停止回滚计时，再调用 `/config-file {"op":"save"}` 保存启动配置，保存失败会以警告显示。客户端保留对旧版 `/configure confirm` 的兼容回退。
+5. **放弃 / 自动回滚**：暂存可放弃；已应用但未在期限内确认的变更自动回滚并写入操作审计。演示模式恢复应用前快照；实时模式由 VyOS commit-confirm 计时器负责恢复（实测 VyOS 2026.11 默认会**重启路由器**并回到保存的配置，可能短暂断网）。控制台在本地倒计时到点后最多等待 120 秒，轮询路由器 API 并比对“应用前配置指纹”；只有运行配置确实恢复一致才标记为 `reverted`，否则在历史与审计中记录回滚未确认异常，提示管理员立即检查设备。
+
+同一时刻只允许一项进行中的配置事务（`staged` 或 `pending_confirm`）。在它应用或放弃前暂存第二项会得到 `409 CHANGE_IN_PROGRESS`，避免两个暂存操作按过期状态分配同一规则编号。服务重启时，数据库中未确认的记录会被标记为已回滚；实时模式的路由器计时器仍会按 VyOS 自身调度继续处理。
+
+内置规则编号分配会跳过运行配置中已有但界面无法表示的规则（例如实时模式下不支持的 `continue` action 或端口范围 NAT），避免覆盖终端里手工维护的配置。
+
+![变更中心：逐行差异与风险等级](docs/screenshots/change-review.png)
+
+## 实时模式与限制
+
+实时模式通过服务端调用 VyOS HTTP API，面向 VyOS 1.5+ 的 `/configure`、`/config-file`、`/retrieve`、`/show`、`/info` 接口，其中 **2026.11 为实际上机验收版本**。**API Key 只存在于服务端环境变量中，不会通过控制台 API 返回给浏览器，也不会出现在脱敏后的配置快照里。** 部署步骤、反向代理与逐项映射见 [docs/LIVE-DEPLOYMENT.md](docs/LIVE-DEPLOYMENT.md)。
+
+最小环境变量：
+
+```ini
+VYOS_MODE=live
+VYOS_API_URL=https://192.0.2.10
+VYOS_API_KEY=replace-with-a-long-random-api-key
+DASHBOARD_ADMIN_PASSWORD=at-least-12-characters
+# 控制台经 HTTPS 反向代理对外时：
+COOKIE_SECURE=true
+TRUST_PROXY=true
+```
+
+实时模式只创建管理员账号（用户名由 `DASHBOARD_ADMIN_USER` 指定，默认 `admin`）。
+
+### 能力覆盖
+
+| 能力 | 实时模式实现 | Hyper-V VyOS 2026.11 实测 |
+| --- | --- | --- |
+| 接口、静态路由、防火墙过滤规则、目的 NAT、DHCP 地址池 / 静态保留、主机名 / 版本、运行配置 | 从运行配置解析；兼容 VyOS 标记节点的 `{ "<value>": {} }` 形态 | 通过：接口、真实带标签 `next-hop` 路由、NAT、DHCP `option` 地址池与静态保留均可读取 |
+| 防火墙规则新增 / 启停 / 删除 | `firewall ipv4 <chain> filter rule …`，应用前重新读取配置校验 | 通过：新增 → 确认保存、删除 → 确认保存、未确认超时回滚 |
+| 端口转发新增 / 启停 / 删除 | `nat destination rule …` | 新增与删除经确认保存实测通过；启停由模拟测试覆盖 |
+| 静态路由新增 / 启停 / 删除 | `protocols static route …` | 新增、重新解析、删除经确认保存实测通过；启停由模拟测试覆盖 |
+| 接口描述修改 | `interfaces ethernet\|wireguard <name> description` | 在管理口 `eth0` 修改并恢复，均确认保存通过 |
+| 封禁 / 解封来源 IP | 带 `[VP:sec:<groupId>]` 标记的转发链与入站链 `drop` 规则，界面据此还原活动封禁 | 通过：双链规则与标签解析、活动封禁视图、删除两条规则并确认保存 |
+| DHCP 静态保留新增 / 删除 | 以主机名作为 static-mapping 节点；2026.x 使用 `mac`，旧版回退 `mac-address` | 通过：新增 `lab-printer`、读取、重复主机名拒绝、删除并确认保存 |
+| 运行配置快照 | `/show` → `configuration commands`，仅管理员读取，敏感值脱敏 | 通过：管理员界面与 HTTP 响应中 API Key、密码哈希均为 `<redacted>` |
+| 吞吐趋势、应用 / 域名排行、风险会话、审计策略、CSV 导出 | 仅基于本机 SQLite 中的流记录 | 未接入遥测时为空，不填入模拟值；审计策略与导出由自动化测试覆盖 |
+| MASQUERADE 视图、DNS 上游、系统健康、在线终端、DHCP 租约、威胁事件、安全评分 | 配置可解析项按实际读取；无数据源项为空或 `null` | 实验机未配置这些对象；界面不伪造数据，相关空态已检查 |
+| 终端隔离 / 解除隔离、事件已处理切换 | 依赖演示数据源 | 实时模式返回 `LIVE_UNSUPPORTED` 或事件不存在 |
+
+### 重要边界
+
+- **已在虚拟化实验机验收，但未在物理硬件或其他 VyOS 版本上验收。** 实验环境为 Hyper-V 内部/默认 NAT 隔离网络中的 VyOS 2026.11，不是生产网络。真实上机发现了并已修复：确认接口应为 `/config-file`、`confirm_time` 单位是分钟、路由标签节点解析、DHCP `option` 与 `mac` 新节点、DHCP 保留主机名以及配置快照泄露密钥等问题。仍建议先在目标版本与实验环境中验证。
+- 实时模式管理的是运行配置的一个受控子集，不包含动态路由协议、VPN、QoS、防火墙组 / 集合、状态检测策略等完整能力。
+- 控制台不负责生成 VyOS API 的 TLS 证书或启用 HTTPS 服务；请先按 VyOS 官方文档配置 HTTPS API。默认拒绝 `http://`，仅隔离实验环境可显式设置 `VYOS_API_ALLOW_HTTP=true`。自签证书优先安装受信证书；`VYOS_TLS_INSECURE=true` 仅应用于受控实验链路。
+- **实时模式的未确认回滚可能重启 VyOS。** 实测 VyOS 2026.11 在确认超时后重启并回到保存配置，期间 API 短暂不可达，随后由控制台核对恢复。请保留带外管理通道（SSH / 串口），先备份并保存配置，避免在远程管理链路上应用可能切断自身连接的规则。
+- 控制台内的单事务约束不能阻止其他管理员或终端在暂存与确认之间同时修改路由器；确认前请核对 diff 与运行状态。
+
+## 流量审计与遥测接入
+
+流量审计页面提供会话检索、风险说明、聚合洞察、策略与导出。**控制台本身不做 DPI、TLS 解密或威胁情报查询**；这些增强字段必须来自上游采集器或外部检测系统。演示模式用确定性生成器模拟这些数据；实时模式只有实际写入 SQLite 的记录才会出现。
+
+### 三种数据来源
+
+1. **演示生成器**：仅 `demo` 模式且 `DEMO_SIMULATION=true` 时运行，启动时写入约 24 小时的合成会话，并每 3.5 秒追加新样本。
+2. **NetFlow v5 UDP 收集器**：设置 `NETFLOW_PORT=2055`（可选 `NETFLOW_HOST`，默认 `0.0.0.0`）后启用，解析 24 字节头 + 48 字节记录的标准 NetFlow v5 数据报。仅按目标端口做基础应用分类，域名、SNI、风险、命中规则等为空；NetFlow v5 计数器不区分方向，原始字节数计入下行、上行记为 0，处置动作为 `allow`、风险为 `low`。
+3. **HTTP 流记录接入**：设置高强度随机 `INGEST_TOKEN` 后启用 `POST /api/ingest/flows`，使用 `Authorization: Bearer <INGEST_TOKEN>`，一次 1–500 条。该接口使用 Bearer 认证而不依赖浏览器 Cookie，也不经过 Origin 校验，适合 nfdump / Zeek / 自研探针或外部检测平台推送已归一化的会话。
+
+```bash
+curl -X POST http://127.0.0.1:8787/api/ingest/flows \
+  -H "Authorization: Bearer $INGEST_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"flows":[{
+    "srcIp":"10.10.10.36","dstIp":"203.0.113.10","srcPort":51822,"dstPort":443,
+    "protocol":"TCP","domain":"git.example.org","app":"Git","category":"办公协作",
+    "uploadBytes":3120,"downloadBytes":48210,"packets":38,"durationMs":2100,
+    "action":"allow","risk":"low","clientName":"lab-01"
+  }]}'
+```
+
+字段说明：`srcIp`、`dstIp`、`dstPort` 必填；`ts`（毫秒时间戳，默认当前时间，拒绝超前 5 分钟以上或超过一年）、`clientId`、`clientName`、`srcPort`、`protocol`（`TCP|UDP|ICMP|OTHER`）、`domain`、`app`、`category`、`uploadBytes`、`downloadBytes`、`packets`、`durationMs`、`action`（`allow|block|reject`）、`risk`（`low|medium|high|critical`）、`riskReason`、`rule`、`country`、`asn` 可选。未提供 `app` / `category` 时按端口回退分类；其余缺省为安全默认值。未知字段会被拒绝。
+
+### 审计策略与导出
+
+- 保留周期可选 **7 / 30 / 90 天**，默认 30 天；后台定期清理，调短周期时立即执行一次清理，历史记录不可恢复。
+- 关闭「域名与 SNI 记录」后，**新采集**的流记录不再保存域名，风险说明中的域名会被替换为 `[域名已隐藏]`；历史数据不会被追溯修改。
+- 导出为 UTF-8 带 BOM 的 CSV（单次最多 20,000 条），便于 Excel 直接打开；以 `= + - @` 开头的单元格会加前缀单引号中和公式注入。导出行为写入操作审计。
+- 流记录存储于本机 SQLite，不上传第三方。演示模式中的域名与威胁指标均为合成示例（使用 `.example` 域名与 RFC 文档地址段）。
+
+## 安全设计
+
+- **认证**：密码使用 scrypt 加盐哈希；未知用户也走等价计算路径，登录失败信息统一。同一来源 / 账号连续失败触发限流（5 次 / 15 分钟窗口）。
+- **会话**：登录后签发随机 `vantage_session` Cookie，`HttpOnly`、`SameSite=Strict`，经 HTTPS 部署时启用 `Secure`；数据库只保存令牌的 SHA-256 摘要，默认 12 小时过期。退出登录立即使服务端会话失效。
+- **CSRF 与输入**：浏览器写操作要求同源 `Origin` 且 `Content-Type: application/json`；请求体有大小上限；所有写入在服务端用类型化 schema 重新校验，不信任前端 diff。
+- **响应头与 CSP**：设置 `Content-Security-Policy`（脚本仅允许同源，禁止被嵌入 frame）、`X-Content-Type-Options`、`Referrer-Policy`、`X-Frame-Options` 等；字体仅从本地资源与 `data:` 加载。
+- **RBAC**：界面隐藏 / 禁用无权限操作，服务端路由强制校验角色，二者不互相替代。
+- **密钥隔离**：VyOS API Key 与 `INGEST_TOKEN` 仅从服务端环境读取，不回传浏览器、不写入操作审计或流记录。`INGEST_TOKEN` 比较使用恒定时间算法。
+- **审计与配置快照**：登录、登出、暂存、应用、确认、放弃、回滚、封禁 / 解除、事件处理、策略修改、导出等写入追加式操作审计日志。`/api/admin/audit` 与 `/api/config/running` 均在服务端强制仅管理员角色可读，其他角色得到 `403`；界面也对非管理员隐藏这两个视图。运行配置快照在返回或下载前会隐藏密码、加密密码哈希、PPP/路由协议口令、WireGuard 私钥与预共享密钥、API Key、IPsec 等共享密钥、SNMP community、容器环境变量值等，统一替换为 `<redacted>`；公钥与普通拓扑配置保留。
+- **生产部署**：默认只监听 `127.0.0.1`。对外提供服务时请放在 HTTPS 反向代理之后并设置 `COOKIE_SECURE=true`；仅当代理可信时设置 `TRUST_PROXY=true`。详见部署文档。
+
+## 配置项
+
+`.env.example` 列出了全部常用变量。`npm start` / `npm run dev` 会自动读取 `.env`；直接用 `node` 启动时请自行注入环境变量。
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `VYOS_MODE` | `demo` | `demo` 模拟路由器；`live`（也接受 `vyos` / `production`）连接真实 VyOS API |
+| `HOST` / `PORT` | `127.0.0.1` / `8787` | 控制台监听地址与端口 |
+| `DATA_DIR` / `DB_PATH` | `./data` / `<DATA_DIR>/vantage.sqlite` | 演示状态、审计、流记录、会话与用户存储位置 |
+| `CONFIRM_SECONDS` | `90` | 提交确认保护时长，范围 1–600 秒。演示模式精确按秒；实时模式向上取整为 VyOS 整数分钟（默认 90 → 2 分钟 = 120 秒，最低 60 秒） |
+| `COOKIE_SECURE` | `false` | HTTPS 对外部署时设为 `true` |
+| `TRUST_PROXY` | `false` | 仅在可信反向代理后启用；影响客户端 IP 与 `req.protocol` 判断 |
+| `SESSION_TTL_HOURS` | `12` | 登录会话有效小时数，最少 1 |
+| `VYOS_API_URL` / `VYOS_API_KEY` | 无 | 实时模式必填；API 地址与密钥 |
+| `DASHBOARD_ADMIN_USER` / `DASHBOARD_ADMIN_PASSWORD` | `admin` / 无 | 实时模式管理员；密码至少 12 位且必填 |
+| `VYOS_TLS_INSECURE` | `false` | 跳过 VyOS API 证书校验，仅限受控实验环境 |
+| `VYOS_API_ALLOW_HTTP` | `false` | 允许明文 HTTP，仅限隔离实验 / 模拟端点 |
+| `VYOS_TIMEOUT_MS` | `15000` | 调用 VyOS API 的超时毫秒数 |
+| `VYOS_VERSION` / `ROUTER_SITE` | `VyOS 2026.x` / `Edge Network` | 实时模式界面展示的版本 / 站点标签；版本优先采用 `/info` 返回值，DHCP MAC 节点按版本选择 `mac`（2026+）或 `mac-address`（旧版） |
+| `DEMO_ADMIN_PASSWORD` 等 | 见上表 | 演示模式三个账号的密码覆盖 |
+| `DEMO_SIMULATION` / `DEMO_SEED_FLOWS` | `true` / `true` | 演示模式是否持续生成流样本 / 首次是否播种 24 小时会话 |
+| `NETFLOW_PORT` / `NETFLOW_HOST` | 未启用 / `0.0.0.0` | 启用 NetFlow v5 UDP 收集器的端口与绑定地址 |
+| `INGEST_TOKEN` | 未启用 | 启用 HTTP 流记录接入的 Bearer 令牌 |
+
+## 测试与验收
+
+```powershell
+npm run typecheck   # 前端 + 服务端严格 TypeScript 检查
+npm test            # 编译并运行 20 项后端测试（Node 内置测试运行器）
+npm run build       # 生成 dist/ 与 dist-server/index.cjs
+npm run test:e2e    # 启动隔离演示服务与临时数据库，用本机 Chrome 执行 9 步端到端验收
+```
+
+- **后端自动化：20 / 20 通过。** 覆盖登录、会话 Cookie、退出、限流、RBAC、管理员专属审计 / 配置接口、配置快照脱敏、Origin CSRF、内容类型校验、防火墙规则新增 / 启停 / 删除 / 校验、NAT 冲突与增删改、静态路由、接口描述、终端隔离 / 解除、双链来源封禁 / 解封、事件处理、DHCP 保留、确认超时自动回滚、单一进行中事务、流量分页 / 过滤 / 洞察 / 导出、CSV 公式中和、域名采集关闭、保留期清理、NetFlow v5 解析、HTTP 接入认证，以及 VyOS 客户端编码与提交确认 / 兼容回退、`confirm_time` 秒到整分钟换算、实时运行配置带标签节点解析、回滚配置指纹归一化（区分空容器残留与 presence 节点）、DHCP 新旧 MAC 节点语法、实时模式不伪造遥测、保留编号避让和保存失败告警。
+- **真实测试机验收（隔离 Hyper-V / VyOS 2026.11 scutum）：** 管理地址经隔离 NAT 可达，HTTPS API 使用专用 Key；10 个实时页面均加载无控制台 / 页面 / HTTP 错误。真实通过了防火墙新增 / 确认保存 / 删除 / 确认保存、未确认超时回滚（路由器重启恢复，配置指纹核对后才标记完成）、NAT 映射新增与删除、静态路由新增 / 读取 / 删除、接口描述修改与恢复、DHCP 地址池读取 / 静态保留新增与删除 / 重复主机名拒绝、来源封禁双链规则及解除、配置快照脱敏和管理员界面。测试机现有配置在结束后恢复为实验基线并清理测试对象。
+- **浏览器端到端：9 / 9 步通过，0 条控制台 / 页面 / HTTP 错误。** 真实无头 Chrome 覆盖登录、主题切换、全局搜索深链、新建防火墙规则 → 差异 → 应用 → 倒计时确认 → 历史、事件隔离终端并解除、流量搜索与详情抽屉、CSV 下载校验（BOM）、洞察与策略保存、运行配置查看与下载、只读角色禁用写操作、390 px 移动端全部路由无页面级横向溢出与侧栏抽屉完全展开。
+- `npm run test:e2e` 自动在临时目录启动 `dist-server/index.cjs`（端口 `E2E_PORT`，默认 8799），结束后清理；需先 `npm run build`。默认查找 Windows / macOS / Linux 常见 Chrome 或 Chromium 路径，也可通过 `CHROME_PATH` 指定；已有服务时可用 `BASE_URL=http://127.0.0.1:8787` 指定，但该服务数据会被测试修改，建议使用干净实例。
+
+## 项目结构
+
+```text
+server/                 Express API 与业务服务（TypeScript，esbuild 打包为 CJS）
+  audit/                流记录、SQLite 审计库、操作审计、NetFlow v5、HTTP 接入校验
+  changes/              类型化动作、VyOS 操作与 diff 生成、输入校验、暂存/应用/确认/回滚
+  demo/                 模拟路由器状态、确定性流量模型、合成终端与会话、持久化演示适配器
+  vyos/                 VyOS HTTP API 客户端（表单编码、超时、错误映射）
+  routers/              RouterService 接口、DemoRouterService、VyosRouterService 与解析器
+  app.ts / index.ts     HTTP 装配、安全中间件、路由、进程入口
+shared/types.ts         前后端共享 DTO 与联合类型
+src/                    React 19 + TypeScript + Vite 前端
+  pages/                10 个页面：概览、接口、路由、NAT、DHCP、终端、流量审计、防火墙、安全、系统
+  components/           UI 基础组件、SVG 图表、应用外壳、变更中心与倒计时条
+  context/ hooks/ lib/  认证、提示、变更状态、请求与格式化工具
+  styles/               设计变量与响应式样式（浅色 / 深色）
+tests/                  Node 测试运行器后端测试
+e2e/smoke.mjs           自包含浏览器端到端验收脚本
+docs/                   实时部署说明与界面截图
+```
+
+## 界面预览
+
+| 登录页 | 深色主题概览 |
+| --- | --- |
+| ![登录页](docs/screenshots/login.png) | ![深色概览](docs/screenshots/overview-dark.png) |
+
+| 防火墙 | 安全中心 |
+| --- | --- |
+| ![防火墙](docs/screenshots/firewall.png) | ![安全中心](docs/screenshots/security.png) |
+
+| 流量洞察 | 移动端导航 |
+| --- | --- |
+| ![流量洞察](docs/screenshots/traffic-insights.png) | ![移动端导航](docs/screenshots/mobile-menu.png) |
+
+### 实时模式实测截图（隔离的 Hyper-V 测试机）
+
+| 实时设备概览 | 脱敏运行配置与管理员专属视图 |
+| --- | --- |
+| ![实时模式概览](docs/screenshots/live-overview.png) | ![实时模式运行配置](docs/screenshots/live-system-redacted.png) |
+
+更多说明：[实时模式部署与限制](docs/LIVE-DEPLOYMENT.md)。

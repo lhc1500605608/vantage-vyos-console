@@ -1,0 +1,384 @@
+import { chromium } from 'playwright-core';
+import { spawn } from 'node:child_process';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const artifacts = path.resolve('e2e/artifacts');
+fs.mkdirSync(artifacts, { recursive: true });
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+let base = process.env.BASE_URL || '';
+let ownedServer = null;
+let tempDataDir = null;
+if (!base) {
+  const port = Number(process.env.E2E_PORT || 8799);
+  const entry = path.resolve('dist-server/index.cjs');
+  if (!fs.existsSync(entry)) throw new Error('未找到生产构建，请先运行 npm run build，再运行 npm run test:e2e。');
+  base = `http://127.0.0.1:${port}`;
+  tempDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vantage-e2e-'));
+  ownedServer = spawn(process.execPath, [entry], {
+    env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', DATA_DIR: tempDataDir, CONFIRM_SECONDS: '90', DEMO_SIMULATION: 'true' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let serverLog = '';
+  ownedServer.stdout.on('data', (chunk) => { serverLog += String(chunk); });
+  ownedServer.stderr.on('data', (chunk) => { serverLog += String(chunk); });
+  const deadline = Date.now() + 15_000;
+  let ready = false;
+  while (Date.now() < deadline && ownedServer.exitCode === null) {
+    try {
+      const response = await fetch(`${base}/api/health`);
+      if (response.ok) { ready = true; break; }
+    } catch { /* server is still starting */ }
+    await sleep(180);
+  }
+  if (!ready) {
+    ownedServer.kill();
+    throw new Error(`E2E 演示服务启动失败：\n${serverLog}`);
+  }
+}
+
+const candidates = [
+  process.env.CHROME_PATH,
+  'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+  'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+  'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+  'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  '/usr/bin/google-chrome',
+  '/usr/bin/chromium',
+  '/usr/bin/chromium-browser',
+].filter(Boolean);
+const executablePath = candidates.find((candidate) => fs.existsSync(candidate));
+if (!executablePath) throw new Error('未找到本机 Chrome/Chromium，请通过 CHROME_PATH 指定可执行文件。');
+
+let browser = null;
+try {
+browser = await chromium.launch({ executablePath, headless: true, args: ['--no-sandbox', '--disable-gpu'] });
+const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, deviceScaleFactor: 1, locale: 'zh-CN', acceptDownloads: true });
+const page = await context.newPage();
+const issues = [];
+const passed = [];
+page.on('console', (msg) => { if (msg.type() === 'error') issues.push(`console: ${msg.text().slice(0, 300)}`); });
+page.on('pageerror', (err) => issues.push(`pageerror: ${err.message}`));
+page.on('response', (res) => { if (res.status() >= 400) issues.push(`http ${res.status()} ${res.url()}`); });
+
+const shot = async (name, fullPage = false) => {
+  await page.screenshot({ path: path.join(artifacts, name), fullPage });
+};
+const clearToasts = async () => {
+  await page.waitForFunction(() => document.querySelectorAll('.toast').length === 0, null, { timeout: 9000 }).catch(() => undefined);
+};
+const step = async (name, fn) => {
+  try {
+    await fn();
+    passed.push(name);
+    console.log(`PASS  ${name}`);
+  } catch (error) {
+    await shot(`smoke-failure-${passed.length}.png`, true).catch(() => undefined);
+    console.error(`FAIL  ${name}\n${error.stack || error}`);
+    throw error;
+  }
+};
+
+  await step('login page renders and demo admin signs in', async () => {
+    await page.goto(`${base}/login`, { waitUntil: 'networkidle' });
+    await page.getByTestId('demo-login-admin').waitFor();
+    assert.equal(await page.locator('.login-heading h2').innerText(), '登录控制台');
+    assert.equal(await page.locator('.demo-account').count(), 3);
+    await shot('smoke-login.png');
+    await page.getByTestId('demo-login-admin').click();
+    await page.waitForURL((url) => url.pathname === '/');
+    await page.waitForSelector('.stat-card');
+    assert.match(await page.locator('.page-title').innerText(), /陈默/);
+    assert.match(await page.title(), /概览/);
+  });
+
+  await step('theme switch and overview render correctly', async () => {
+    await clearToasts();
+    await page.getByRole('button', { name: '切换外观主题' }).click();
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark');
+    await page.waitForTimeout(350);
+    await shot('smoke-overview-dark.png');
+    await page.getByRole('button', { name: '切换外观主题' }).click();
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'light');
+    await page.waitForTimeout(250);
+    await shot('smoke-overview.png');
+    assert.equal(await page.locator('.kpi-grid .stat-card').count(), 4);
+  });
+
+  await step('global command palette searches and deep-links into a client drawer', async () => {
+    await page.keyboard.press('Control+K');
+    await page.waitForSelector('.palette');
+    await page.locator('.palette-input-row input').fill('lab-01');
+    const result = page.locator('.palette-row', { hasText: '研发测试机' }).first();
+    await result.waitFor({ timeout: 5000 });
+    await result.click();
+    await page.waitForURL((url) => url.pathname === '/clients' && url.searchParams.get('client') === 'lab-01');
+    await page.locator('.drawer').waitFor();
+    assert.equal(await page.locator('.drawer-head h2').innerText(), '研发测试机');
+    assert.match(await page.locator('.drawer').innerText(), /10\.10\.10\.88/);
+    await page.locator('.drawer').getByRole('button', { name: '关闭侧栏' }).click();
+    await page.locator('.drawer').waitFor({ state: 'detached' });
+  });
+
+  const ruleName = 'E2E 阻断测试规则';
+  await step('firewall: create rule -> stage -> diff -> apply -> confirm -> history', async () => {
+    await page.goto(`${base}/firewall`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('.fw-table tbody tr');
+    await page.getByRole('button', { name: '新建规则', exact: true }).click();
+    await page.locator('#firewall-add-form').waitFor();
+    await page.getByPlaceholder('例如：禁止访客访问办公网管理端口').fill(ruleName);
+    const selects = page.locator('#firewall-add-form select');
+    await selects.nth(1).selectOption('drop');
+    await selects.nth(2).selectOption('tcp');
+    await page.getByPlaceholder('10.20.30.0/24 或 203.0.113.10').fill('10.20.30.0/24');
+    await page.getByPlaceholder('10.10.10.0/24 或 172.16.30.10').fill('10.10.10.50');
+    await page.getByPlaceholder('例如 22、443').fill('445');
+    await page.locator('#firewall-add-form').getByRole('switch', { name: '记录规则命中日志' }).click();
+    await page.waitForTimeout(280);
+    await shot('smoke-firewall-modal.png');
+    await page.locator('.modal').getByRole('button', { name: '暂存更改' }).click();
+    await page.locator('.modal').waitFor({ state: 'detached' });
+    await page.locator('.change-dock').waitFor();
+    assert.match(await page.locator('.change-dock').innerText(), /1 项更改等待应用/);
+    assert.equal(await page.locator('.fw-table tbody tr', { hasText: ruleName }).count(), 0, 'staging must not alter the visible running config');
+
+    await page.locator('.change-dock').getByRole('button', { name: '查看差异' }).click();
+    await page.locator('.drawer').waitFor();
+    assert.equal(await page.locator('.drawer-head h2').innerText(), '变更中心');
+    const stagedCard = page.locator('.change-card', { hasText: ruleName });
+    await stagedCard.waitFor();
+    assert.match(await stagedCard.innerText(), /新增防火墙规则 #70/);
+    const diff = await stagedCard.locator('.diff-block').innerText();
+    assert.match(diff, /\+ set firewall ipv4 forward filter rule 70 action 'drop'/);
+    assert.match(diff, /destination port '445'/);
+    assert.match(diff, /\+ set firewall ipv4 forward filter rule 70 log/);
+    await page.waitForTimeout(340);
+    await shot('smoke-change-drawer.png');
+
+    await stagedCard.getByRole('button', { name: '应用更改' }).click();
+    const applyModal = page.locator('.modal', { hasText: '应用此变更？' });
+    await applyModal.waitFor();
+    assert.match(await applyModal.locator('.diff-block').innerText(), /rule 70/);
+    assert.match(await applyModal.innerText(), /90 秒提交确认保护/);
+    await page.waitForTimeout(280);
+    await shot('smoke-apply-modal.png');
+    await applyModal.getByRole('button', { name: '确认应用' }).click();
+    await applyModal.waitFor({ state: 'detached' });
+
+    const banner = page.locator('.confirm-banner');
+    await banner.waitFor();
+    assert.match(await banner.innerText(), /更改已生效，等待确认保留/);
+    assert.match(await banner.locator('.confirm-countdown').innerText(), /^\d{2}:\d{2}$/);
+    const newRow = page.locator('.fw-table tbody tr', { hasText: ruleName });
+    await newRow.waitFor();
+    assert.match(await newRow.innerText(), /#70/);
+    assert.match(await newRow.innerText(), /丢弃/);
+    await clearToasts();
+    assert.equal(await banner.isVisible(), true, 'banner must remain visible after transient toasts dismiss');
+    await shot('smoke-pending-confirm.png');
+
+    await banner.getByRole('button', { name: '保留更改' }).click();
+    await banner.waitFor({ state: 'detached' });
+    await page.waitForTimeout(350);
+    assert.equal(await newRow.count(), 1, 'confirmed rule remains after banner closes');
+
+    await clearToasts();
+    await page.getByRole('button', { name: '打开变更中心' }).click();
+    await page.locator('.drawer').waitFor();
+    await page.locator('.drawer').getByRole('tab', { name: /历史记录/ }).click();
+    const historyCard = page.locator('.history-card', { hasText: ruleName });
+    await historyCard.waitFor();
+    assert.match(await historyCard.innerText(), /已应用/);
+    await page.locator('.drawer').getByRole('button', { name: '关闭侧栏' }).click();
+    await page.locator('.drawer').waitFor({ state: 'detached' });
+  });
+
+  const applyAndKeep = async () => {
+    await page.locator('.change-dock').waitFor();
+    await page.locator('.change-dock').getByRole('button', { name: '应用更改' }).click();
+    const modal = page.locator('.modal', { hasText: '应用此变更？' });
+    await modal.waitFor();
+    await modal.getByRole('button', { name: '确认应用' }).click();
+    await modal.waitFor({ state: 'detached' });
+    const banner = page.locator('.confirm-banner');
+    await banner.waitFor();
+    await banner.getByRole('button', { name: '保留更改' }).click();
+    await banner.waitFor({ state: 'detached' });
+  };
+
+  await step('security event: isolate client through staged firewall change and confirm', async () => {
+    await clearToasts();
+    await page.goto(`${base}/security?event=evt-003`, { waitUntil: 'networkidle' });
+    await page.locator('.drawer').waitFor();
+    assert.equal(await page.locator('.drawer-head h2').innerText(), '内网主机发起端口扫描');
+    assert.match(await page.locator('.drawer').innerText(), /处置建议/);
+    await page.locator('.drawer').getByRole('button', { name: '隔离关联终端' }).click();
+    await page.locator('.drawer').waitFor({ state: 'detached' });
+    await page.locator('.change-dock').waitFor();
+    assert.match(await page.locator('.change-dock').innerText(), /隔离终端 访客 iPhone 15/);
+    await clearToasts();
+    await applyAndKeep();
+
+    await page.goto(`${base}/clients`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('.client-card');
+    const guestCard = page.locator('.client-card', { hasText: '访客 iPhone 15' });
+    await guestCard.locator('.badge', { hasText: '已隔离' }).waitFor();
+    assert.match(await page.locator('.metric-tile', { hasText: '隔离中的终端' }).innerText(), /1\s*台/);
+    await shot('smoke-clients-isolated.png');
+
+    await guestCard.click();
+    await page.locator('.drawer').waitFor();
+    await page.locator('.drawer').getByRole('button', { name: '解除隔离' }).waitFor();
+    await page.locator('.drawer').getByRole('button', { name: '解除隔离' }).click();
+    await page.locator('.drawer').waitFor({ state: 'detached' });
+    await clearToasts();
+    await applyAndKeep();
+    await guestCard.locator('.badge', { hasText: '已隔离' }).waitFor({ state: 'detached' });
+    assert.match(await page.locator('.metric-tile', { hasText: '隔离中的终端' }).innerText(), /0\s*台/);
+  });
+
+  await step('traffic audit: search, session drawer, CSV export with BOM, insights and policy save', async () => {
+    await clearToasts();
+    await page.goto(`${base}/traffic`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('.flow-table tbody tr');
+    await page.locator('.flow-search input').fill('nx-sync.example');
+    const flowRow = page.locator('.flow-table tbody tr', { hasText: 'nx-sync.example' }).first();
+    await flowRow.waitFor({ timeout: 6000 });
+    assert.match(await flowRow.innerText(), /未知 TLS 隧道/);
+    await flowRow.click();
+    await page.waitForURL((url) => url.searchParams.has('flow'));
+    await page.locator('.drawer').waitFor();
+    assert.match(await page.locator('.drawer').innerText(), /风险判定说明/);
+    assert.match(await page.locator('.drawer').innerText(), /nx-sync\.example/);
+    await page.locator('.drawer').getByRole('button', { name: '隔离终端' }).waitFor();
+    await page.waitForTimeout(320);
+    await shot('smoke-flow-drawer.png');
+    await page.locator('.drawer').getByRole('button', { name: '关闭侧栏' }).click();
+    await page.locator('.drawer').waitFor({ state: 'detached' });
+
+    const downloadPromise = page.waitForEvent('download');
+    await page.getByRole('button', { name: /导出 CSV/ }).click();
+    const download = await downloadPromise;
+    assert.match(download.suggestedFilename(), /^vantage-audit-\d+\.csv$/);
+    const csvPath = await download.path();
+    const bytes = fs.readFileSync(csvPath);
+    assert.deepEqual([...bytes.subarray(0, 3)], [0xef, 0xbb, 0xbf], 'CSV must start with a UTF-8 BOM for Excel');
+    const csv = bytes.toString('utf8');
+    assert.match(csv, /时间 \(UTC\),终端,源 IP/);
+    assert.match(csv, /nx-sync\.example/);
+    assert.ok(csv.trim().split('\r\n').length > 2);
+
+    await clearToasts();
+    await page.locator('.traffic-tab-row').getByRole('tab', { name: '应用洞察' }).click();
+    await page.locator('.donut-chart').waitFor();
+    assert.match(await page.locator('.traffic-page').innerText(), /流量类别分布/);
+    assert.ok((await page.locator('.insight-app-row').count()) >= 1);
+    await page.locator('.traffic-tab-row').getByRole('tab', { name: '审计策略' }).click();
+    await page.locator('.collector-item').first().waitFor();
+    assert.match(await page.locator('.collector-card').innerText(), /NetFlow v5/);
+    await page.locator('.policy-select').selectOption('90');
+    await page.getByRole('button', { name: '保存策略' }).click();
+    await page.locator('.toast', { hasText: '策略已保存' }).waitFor();
+    assert.equal(await page.locator('.policy-select').inputValue(), '90');
+  });
+
+  await step('system page: audit trail, running config view and download', async () => {
+    await clearToasts();
+    await page.goto(`${base}/system`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('.audit-table tbody tr');
+    const auditText = await page.locator('.audit-table').innerText();
+    assert.match(auditText, /确认保留/);
+    assert.match(auditText, /暂存变更/);
+    await page.locator('.system-log-head').getByRole('tab', { name: '运行配置' }).click();
+    await page.waitForSelector('.config-code');
+    const configText = await page.locator('.config-code').innerText();
+    assert.match(configText, /set system host-name 'edge-gw-01'/);
+    assert.match(configText, new RegExp(ruleName));
+    assert.match(configText, /set firewall ipv4 forward filter rule 70 action 'drop'/);
+    await page.waitForTimeout(200);
+    await shot('smoke-system-config.png');
+    const configDownloadPromise = page.waitForEvent('download');
+    await page.getByRole('button', { name: /下载 \.conf/ }).click();
+    const configDownload = await configDownloadPromise;
+    assert.match(configDownload.suggestedFilename(), /^edge-gw-01-running\.conf$/);
+    const downloaded = fs.readFileSync(await configDownload.path(), 'utf8');
+    assert.match(downloaded, /E2E 阻断测试规则/);
+  });
+
+  await step('viewer role is read-only in the UI', async () => {
+    await clearToasts();
+    await page.locator('.profile-logout').click();
+    await page.waitForURL((url) => url.pathname === '/login');
+    await page.getByTestId('demo-login-viewer').click();
+    // After logout the login page may return the user to the page they were viewing.
+    await page.waitForURL((url) => url.pathname !== '/login');
+    await page.waitForSelector('.page-title');
+    await page.goto(`${base}/firewall`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('.fw-table tbody tr');
+    assert.equal(await page.getByRole('button', { name: '新建规则', exact: true }).isDisabled(), true);
+    const switches = page.locator('.fw-table [role="switch"]');
+    assert.ok((await switches.count()) > 0);
+    for (let i = 0; i < (await switches.count()); i += 1) assert.equal(await switches.nth(i).isDisabled(), true);
+    assert.equal(await page.locator('.fw-table .danger-hover').first().isDisabled(), true);
+    await page.goto(`${base}/system`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('.page-title');
+    assert.match(await page.locator('.system-log-card').innerText(), /仅对管理员开放/);
+    assert.equal(await page.locator('.system-log-head [role="tab"]').count(), 0, 'viewer must not see the admin-only audit/config tabs');
+    assert.equal(await page.locator('.config-code').count(), 0);
+    // Server-side 401/403 enforcement for these two routes is covered by tests/security.test.ts.
+  });
+
+  await step('responsive mobile shell: no page overflow across routes and drawer navigation works', async () => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${base}/`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('.stat-card');
+    assert.equal(await page.locator('.topbar-menu').isVisible(), true);
+    const mobileRoutes = [
+      ['/', '.stat-card'],
+      ['/interfaces', '.iface-card'],
+      ['/routing', '.routes-table tbody tr'],
+      ['/nat', '.nat-table tbody tr'],
+      ['/dhcp', '.leases-table tbody tr'],
+      ['/clients', '.client-card'],
+      ['/traffic', '.flow-table tbody tr'],
+      ['/firewall', '.fw-table tbody tr'],
+      ['/security', '.events-table tbody tr'],
+      ['/system', '.system-log-card'],
+    ];
+    const overflow = [];
+    for (const [route, selector] of mobileRoutes) {
+      await page.goto(`${base}${route}`, { waitUntil: 'networkidle' });
+      await page.waitForSelector(selector);
+      const metrics = await page.evaluate(() => ({ scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth }));
+      if (metrics.scrollWidth > metrics.clientWidth + 1) overflow.push(`${route}:${metrics.scrollWidth}>${metrics.clientWidth}`);
+    }
+    assert.deepEqual(overflow, [], `mobile horizontal overflow on ${overflow.join(', ')}`);
+    await page.goto(`${base}/`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('.stat-card');
+    await shot('smoke-mobile-overview.png');
+    await page.getByRole('button', { name: '打开导航' }).click();
+    await page.locator('.sidebar.is-open').waitFor();
+    await page.waitForTimeout(380);
+    const sidebarBox = await page.locator('.sidebar.is-open').boundingBox();
+    assert.ok(sidebarBox && Math.abs(sidebarBox.x) < 1 && sidebarBox.width > 240, 'mobile drawer must slide fully into view');
+    await shot('smoke-mobile-menu.png');
+    await page.locator('.sidebar-mobile-close').click();
+    await page.waitForFunction(() => !document.querySelector('.sidebar')?.classList.contains('is-open'));
+  });
+
+  if (issues.length > 0) throw new Error(`Browser reported errors:\n${issues.join('\n')}`);
+  console.log(`\nE2E PASSED: ${passed.length} steps, 0 console/page/HTTP errors.`);
+} finally {
+  if (browser) await browser.close();
+  if (ownedServer && ownedServer.exitCode === null) {
+    ownedServer.kill();
+    await Promise.race([new Promise((resolve) => ownedServer.once('exit', resolve)), sleep(3000)]);
+  }
+  if (tempDataDir) {
+    try { fs.rmSync(tempDataDir, { recursive: true, force: true }); } catch { /* best-effort cleanup of the temporary demo database */ }
+  }
+}

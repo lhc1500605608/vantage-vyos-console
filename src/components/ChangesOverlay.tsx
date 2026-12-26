@@ -1,0 +1,400 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Clock3,
+  FileCheck2,
+  History,
+  Layers,
+  ShieldAlert,
+  Timer,
+  XCircle,
+} from 'lucide-react';
+import { Drawer, Modal, Notice, Segmented, Spinner, EmptyState } from './ui';
+import { useAuth } from '../context/AuthContext';
+import { useChanges } from '../context/ChangesContext';
+import { useToast } from '../context/ToastContext';
+import { errorMessage } from '../api';
+import { CHANGE_STATUS_META, RISK_META, cx, formatCountdown, formatDateTime, timeAgo } from '../lib/format';
+import type { ChangeRecord } from '../../shared/types';
+
+function DiffBlock({ diff }: { diff: string }) {
+  return (
+    <pre className="diff-block" aria-label="配置差异">
+      {diff.split('\n').map((line, index) => {
+        const first = line.charAt(0);
+        const kind = first === '+' ? 'add' : first === '-' ? 'del' : first === '~' ? 'mod' : 'plain';
+        return (
+          <span key={index} className={`diff-line diff-${kind}`}>
+            {line || ' '}
+          </span>
+        );
+      })}
+    </pre>
+  );
+}
+
+function RiskBadge({ risk }: { risk: ChangeRecord['risk'] }) {
+  const meta = RISK_META[risk];
+  return <span className={`badge badge-${meta.tone}`}>{meta.label}</span>;
+}
+
+export function ChangesConfirmBanner() {
+  const { state, busyId, confirm, refresh } = useChanges();
+  const { user } = useAuth();
+  const toast = useToast();
+  const pending = state?.pendingConfirm ?? null;
+  const [now, setNow] = useState(() => Date.now());
+  const expiredFor = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!pending) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 500);
+    return () => window.clearInterval(timer);
+  }, [pending]);
+
+  useEffect(() => {
+    if (!pending) {
+      expiredFor.current = null;
+      return;
+    }
+    const remaining = (pending.confirmDeadline ?? 0) - now;
+    if (remaining <= 0 && expiredFor.current !== pending.id) {
+      expiredFor.current = pending.id;
+      const timeout = window.setTimeout(() => void refresh(true), 1100);
+      return () => window.clearTimeout(timeout);
+    }
+  }, [pending, now, refresh]);
+
+  if (!pending) return null;
+  const remaining = Math.max(0, (pending.confirmDeadline ?? Date.now()) - now);
+  const urgent = remaining <= 15_000;
+  const isAdmin = user?.role === 'admin';
+  const busy = busyId === pending.id;
+
+  const handleConfirm = async () => {
+    try {
+      const result = await confirm(pending.id);
+      if (result.warnings?.length) toast.warning(result.warnings.join('；'), '配置已保留，但请注意');
+      else toast.success('更改已确认保留，并已保存到启动配置。', '配置已生效');
+    } catch (error) {
+      toast.error(errorMessage(error), '确认失败');
+      void refresh();
+    }
+  };
+
+  return (
+    <div className="confirm-banner-wrap">
+      <div className={cx('confirm-banner', urgent && 'is-urgent')} role="status" aria-live="polite">
+        <span className="confirm-banner-icon">
+          {remaining > 0 ? <Timer size={19} /> : <XCircle size={19} />}
+        </span>
+        <div className="confirm-banner-copy">
+          <strong>{remaining > 0 ? '更改已生效，等待确认保留' : '确认超时，正在自动回滚'}</strong>
+          <span>
+            {pending.title}
+            {remaining > 0 ? ' · 未确认将由 VyOS 自动回滚' : ' · 正在恢复应用前的配置'}
+          </span>
+        </div>
+        <span className={cx('confirm-countdown', urgent && 'is-urgent')} aria-label={`剩余 ${Math.ceil(remaining / 1000)} 秒`}>
+          {formatCountdown(remaining)}
+        </span>
+        {isAdmin ? (
+          <button type="button" className="btn btn-confirm" onClick={handleConfirm} disabled={busy || remaining <= 0}>
+            {busy ? <Spinner size={15} /> : <CheckCircle2 size={15} />}
+            {remaining > 0 ? '保留更改' : '回滚中…'}
+          </button>
+        ) : (
+          <span className="confirm-banner-role">等待管理员确认</span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function ChangesOverlay() {
+  const { state, loading, busyId, drawerOpen, setDrawerOpen, applyTarget, requestApply, cancelApply, discard, apply, refresh } = useChanges();
+  const { user, mode } = useAuth();
+  const toast = useToast();
+  const [tab, setTab] = useState<'staged' | 'history'>('staged');
+  const [submitting, setSubmitting] = useState(false);
+  const [discardTarget, setDiscardTarget] = useState<ChangeRecord | null>(null);
+  const role = user?.role;
+  const isAdmin = role === 'admin';
+  const pending = state?.pendingConfirm ?? null;
+  const staged = state?.staged ?? [];
+  const history = state?.history ?? [];
+
+  const canDiscard = (change: ChangeRecord) => role === 'admin' || (role === 'operator' && change.actorId === user?.id);
+
+  const handleDiscard = async () => {
+    if (!discardTarget) return;
+    setSubmitting(true);
+    try {
+      await discard(discardTarget.id);
+      toast.info('已放弃暂存的更改，路由器配置未受影响。');
+      setDiscardTarget(null);
+    } catch (error) {
+      toast.error(errorMessage(error), '放弃失败');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleApply = async () => {
+    if (!applyTarget) return;
+    setSubmitting(true);
+    try {
+      await apply(applyTarget.id);
+      toast.success(`“${applyTarget.title}”已生效，请在 ${state?.confirmSeconds ?? 90} 秒内确认保留。`, '更改已应用');
+      cancelApply();
+      setDrawerOpen(false);
+      setTab('staged');
+    } catch (error) {
+      toast.error(errorMessage(error), '应用失败');
+      void refresh();
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const historyView = useMemo(() => history, [history]);
+
+  return (
+    <>
+      {drawerOpen &&
+        createPortal(
+          <Drawer
+            open={drawerOpen}
+            onClose={() => setDrawerOpen(false)}
+            title="变更中心"
+            subtitle="更改先暂存，由管理员应用并在限时内确认保留"
+            icon={<History size={19} />}
+            width={488}
+            headerExtra={
+              <Segmented
+                ariaLabel="变更列表视图"
+                value={tab}
+                onChange={setTab}
+                options={[
+                  { value: 'staged', label: '待应用', count: staged.length },
+                  { value: 'history', label: '历史记录', count: history.length },
+                ]}
+              />
+            }
+          >
+            {tab === 'staged' ? (
+              <div className="change-list">
+                {pending && (
+                  <Notice tone="warning" compact>
+                    有一项更改正在等待确认保留。请先在页面顶部完成确认，之后才能应用其他更改。
+                  </Notice>
+                )}
+                {loading && staged.length === 0 && (
+                  <div className="inline-loading">
+                    <Spinner size={16} /> 正在读取变更队列…
+                  </div>
+                )}
+                {!loading && staged.length === 0 && (
+                  <EmptyState
+                    icon={FileCheck2}
+                    title="没有待应用的更改"
+                    description="在防火墙、路由或终端页面执行的修改会先出现在这里，应用前不会影响路由器。"
+                  />
+                )}
+                {staged.map((change) => {
+                  const busy = busyId === change.id;
+                  return (
+                    <article key={change.id} className="change-card">
+                      <div className="change-card-head">
+                        <div className="change-title-row">
+                          <RiskBadge risk={change.risk} />
+                          <span className="change-time">{timeAgo(change.createdAt)}</span>
+                        </div>
+                        <h3>{change.title}</h3>
+                        <p>{change.summary}</p>
+                        <div className="change-meta">
+                          <span>{change.actorName} 暂存</span>
+                          <span className="meta-sep">·</span>
+                          <span>{change.operationsCount} 项配置操作</span>
+                        </div>
+                      </div>
+                      <DiffBlock diff={change.diff} />
+                      <div className="change-actions">
+                        {canDiscard(change) ? (
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            onClick={() => setDiscardTarget(change)}
+                            disabled={busy || submitting}
+                          >
+                            放弃更改
+                          </button>
+                        ) : (
+                          <span className="change-readonly-note">{role === 'operator' ? '由其他操作员暂存' : '只读访客仅可查看'}</span>
+                        )}
+                        {isAdmin ? (
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm"
+                            onClick={() => requestApply(change)}
+                            disabled={Boolean(pending) || busy || submitting}
+                            title={pending ? '请先确认当前生效中的更改' : undefined}
+                          >
+                            应用更改
+                          </button>
+                        ) : (
+                          <span className="change-readonly-note">应用需管理员权限</span>
+                        )}
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="change-list">
+                {historyView.length === 0 && (
+                  <EmptyState icon={History} title="暂无变更历史" description="应用、放弃或回滚的更改会保留在这里，方便追溯。" />
+                )}
+                {historyView.map((change) => {
+                  const status = CHANGE_STATUS_META[change.status];
+                  return (
+                    <article key={change.id} className="history-card">
+                      <div className="history-card-top">
+                        <span className={`badge badge-${status.tone}`}>{status.label}</span>
+                        <span className="change-time">{formatDateTime(change.resolvedAt ?? change.confirmedAt ?? change.appliedAt ?? change.createdAt)}</span>
+                      </div>
+                      <h3>{change.title}</h3>
+                      <p>{change.summary}</p>
+                      <div className="change-meta">
+                        <span>{change.actorName}</span>
+                        {change.confirmDeadline && change.status === 'reverted' && (
+                          <>
+                            <span className="meta-sep">·</span>
+                            <span>自动回滚保护</span>
+                          </>
+                        )}
+                      </div>
+                      {change.note && (
+                        <div className={cx('history-note', change.status === 'reverted' && 'is-reverted')}>
+                          {change.note}
+                        </div>
+                      )}
+                      <details className="history-diff">
+                        <summary>查看配置差异</summary>
+                        <DiffBlock diff={change.diff} />
+                      </details>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </Drawer>,
+          document.body,
+        )}
+
+      {staged.length > 0 && !drawerOpen && !applyTarget && (
+        <div className="change-dock" role="region" aria-label="待应用更改">
+          <span className="dock-icon">
+            <Layers size={18} />
+          </span>
+          <div className="dock-copy">
+            <strong>{staged.length} 项更改等待应用</strong>
+            <span>{staged[0].title}</span>
+          </div>
+          <div className="dock-actions">
+            {isAdmin && staged.length === 1 && (
+              <button
+                type="button"
+                className="dock-btn dock-btn-accent"
+                onClick={() => requestApply(staged[0])}
+                disabled={Boolean(pending)}
+                title={pending ? '请先确认当前生效中的更改' : undefined}
+              >
+                应用更改
+              </button>
+            )}
+            <button type="button" className={cx('dock-btn', !(isAdmin && staged.length === 1) && 'dock-btn-accent')} onClick={() => setDrawerOpen(true)}>
+              {staged.length === 1 ? '查看差异' : '查看并应用'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      <Modal
+        open={Boolean(applyTarget)}
+        onClose={cancelApply}
+        title="应用此变更？"
+        subtitle="配置将在路由器上立即生效，请先确认差异内容"
+        icon={<AlertTriangle size={20} />}
+        closeDisabled={submitting}
+        size="md"
+        footer={
+          <>
+            <button type="button" className="btn btn-secondary" onClick={cancelApply} disabled={submitting}>
+              取消
+            </button>
+            <button type="button" className="btn btn-primary" onClick={handleApply} disabled={submitting}>
+              {submitting ? <Spinner size={15} /> : <ShieldAlert size={15} />}
+              {submitting ? '正在应用…' : '确认应用'}
+            </button>
+          </>
+        }
+      >
+        {applyTarget && (
+          <div className="apply-modal">
+            <div className="apply-summary">
+              <div className="change-title-row">
+                <RiskBadge risk={applyTarget.risk} />
+                <span className="change-time">{applyTarget.actorName} 暂存于 {formatDateTime(applyTarget.createdAt)}</span>
+              </div>
+              <h3>{applyTarget.title}</h3>
+              <p>{applyTarget.summary}</p>
+            </div>
+            <DiffBlock diff={applyTarget.diff} />
+            <Notice tone="warning" title={`${state?.confirmSeconds ?? 90} 秒提交确认保护`}>
+              应用后配置立即生效，并在 {state?.confirmSeconds ?? 90} 秒内等待你确认保留。若超时未确认，VyOS 会自动回滚到应用前的配置。
+              {mode === 'demo' && <span className="notice-extra">演示环境会在本地模拟相同的提交、确认与自动回滚流程。</span>}
+            </Notice>
+            {applyTarget.risk !== 'low' && (
+              <div className="apply-risk-hint">
+                <Clock3 size={14} />
+                <span>该变更被标记为{RISK_META[applyTarget.risk].label}。如果涉及远程管理链路，请确保仍保有可恢复的控制通道。</span>
+              </div>
+            )}
+          </div>
+        )}
+      </Modal>
+
+      <Modal
+        open={Boolean(discardTarget)}
+        onClose={() => { if (!submitting) setDiscardTarget(null); }}
+        title="放弃这项更改？"
+        subtitle="仅从暂存队列移除，不会对路由器产生任何影响。"
+        icon={<AlertTriangle size={20} />}
+        size="sm"
+        closeDisabled={submitting}
+        footer={
+          <>
+            <button type="button" className="btn btn-secondary" onClick={() => setDiscardTarget(null)} disabled={submitting}>
+              保留
+            </button>
+            <button type="button" className="btn btn-danger" onClick={handleDiscard} disabled={submitting}>
+              {submitting && <Spinner size={15} />}
+              放弃更改
+            </button>
+          </>
+        }
+      >
+        {discardTarget && (
+          <div className="discard-summary">
+            <strong>{discardTarget.title}</strong>
+            <p>{discardTarget.summary}</p>
+          </div>
+        )}
+      </Modal>
+    </>
+  );
+}

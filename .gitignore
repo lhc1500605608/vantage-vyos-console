@@ -1,0 +1,14 @@
+node_modules/
+dist/
+dist-server/
+.dev-server/
+.tmp-tests/
+.tmp-*/
+data/
+.npm-cache/
+.chrome-*/
+.lab-vyos/
+.env
+*.log
+e2e/artifacts/
+.DS_Store

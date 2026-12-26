@@ -1,0 +1,45 @@
+{
+  "name": "vantage-vyos-console",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Vantage — a security-focused operations console for VyOS",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "predev": "esbuild server/index.ts --bundle --platform=node --format=cjs --target=node22 --outfile=.dev-server/index.cjs --sourcemap",
+    "dev": "concurrently -k -n api-build,api,web -c yellow,green,cyan \"esbuild server/index.ts --bundle --platform=node --format=cjs --target=node22 --outfile=.dev-server/index.cjs --sourcemap --watch\" \"node --env-file-if-exists=.env --watch .dev-server/index.cjs\" \"vite\"",
+    "dev:api": "esbuild server/index.ts --bundle --platform=node --format=cjs --target=node22 --outfile=.dev-server/index.cjs --sourcemap --watch=forever",
+    "dev:web": "vite",
+    "build": "vite build && esbuild server/index.ts --bundle --platform=node --format=cjs --target=node22 --outfile=dist-server/index.cjs --sourcemap",
+    "start": "node --env-file-if-exists=.env dist-server/index.cjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.server.json",
+    "test": "tsc -p tsconfig.test.json && node --test --test-isolation=none .tmp-tests/tests",
+    "test:e2e": "node e2e/smoke.mjs"
+  },
+  "dependencies": {
+    "@fontsource-variable/jetbrains-mono": "^5.3.1",
+    "@fontsource-variable/manrope": "^5.3.2",
+    "cookie-parser": "^1.4.7",
+    "express": "^5.3.0",
+    "lucide-react": "^1.96.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-router-dom": "^7.18.8",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/cookie-parser": "^1.4.10",
+    "@types/express": "^5.0.6",
+    "@types/node": "^24.19.5",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "concurrently": "^10.1.0",
+    "playwright-core": "^1.66.1",
+    "tsup": "^9.0.0",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.6"
+  }
+}
