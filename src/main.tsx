@@ -11,6 +11,7 @@ import './styles/network.css';
 import './styles/audit.css';
 import './styles/security.css';
 import './styles/system.css';
+import './styles/features.css';
 import App from './App';
 
 try {

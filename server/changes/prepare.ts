@@ -5,9 +5,13 @@ import type {
   DhcpLease,
   DhcpPool,
   DhcpReservation,
+  FirewallAlias,
+  FirewallAliasRef,
+  FirewallAliasType,
   FirewallChain,
   FirewallChainState,
   FirewallRule,
+  FirewallRuleDraft,
   InterfaceInfo,
   NatRule,
   OperatingMode,
@@ -17,6 +21,7 @@ import { AppError } from '../errors';
 import {
   intToIpv4,
   ipv4InCidr,
+  ipv4ToInt,
   isValidHostAddress,
   isValidIpv4,
   isValidNextHop,
@@ -24,13 +29,14 @@ import {
   normalizeMac,
   parseIpv4Cidr,
 } from '../net';
-import { CHAIN_LABELS, diffForAction, operationsForAction } from './operations';
+import { CHAIN_LABELS, FIREWALL_ALIAS_VYOS, diffForAction, operationsForAction } from './operations';
 import type { ActionFirewallRule, ChangeAction, PreparedChange } from './types';
 
 export interface PrepareContext {
   mode: OperatingMode;
   interfaces: InterfaceInfo[];
   firewall: Record<FirewallChain, FirewallChainState>;
+  firewallAliases: FirewallAlias[];
   natRules: NatRule[];
   routes: StaticRoute[];
   clients: ClientDevice[];
@@ -59,17 +65,38 @@ const portInput = z
   .optional()
   .transform((value) => (value === undefined ? '' : String(value).trim()));
 
+const aliasNameInput = z
+  .string()
+  .trim()
+  .min(1, '请输入对象名称')
+  .max(40, '对象名称不能超过 40 个字符')
+  .regex(/^[A-Za-z][A-Za-z0-9_.-]{0,39}$/, '对象名称须以字母开头，仅可包含字母、数字、下划线、连字符和点');
+const hostAliasRefSchema = z.object({ type: z.enum(['address', 'network', 'mac']), name: aliasNameInput }).strict().nullable().optional();
+const portAliasRefSchema = z.object({ type: z.literal('port'), name: aliasNameInput }).strict().nullable().optional();
 const firewallDraftSchema = z
   .object({
     chain: chainSchema,
     description: descriptionSchema,
     action: z.enum(['accept', 'drop', 'reject']),
-    protocol: z.enum(['any', 'tcp', 'udp', 'icmp']),
+    protocol: z.enum(['any', 'tcp', 'udp', 'tcp_udp', 'icmp']),
     source: z.string().trim().max(64).optional(),
     destination: z.string().trim().max(64).optional(),
     destinationPort: portInput,
     sourcePort: portInput,
+    sourceGroup: hostAliasRefSchema,
+    destinationGroup: hostAliasRefSchema,
+    sourcePortGroup: portAliasRefSchema,
+    destinationPortGroup: portAliasRefSchema,
     log: z.boolean(),
+  })
+  .strict();
+
+const aliasDraftSchema = z
+  .object({
+    name: aliasNameInput,
+    type: z.enum(['address', 'network', 'port', 'mac']),
+    description: z.string().trim().max(80, '对象描述不能超过 80 个字符').regex(noControlAllowEmpty, '描述不能包含控制字符').optional(),
+    members: z.array(z.string().trim().min(1).max(80)).min(1, '至少需要一个成员').max(128, '单个对象最多 128 个成员'),
   })
   .strict();
 
@@ -101,12 +128,73 @@ function parse<T>(schema: z.ZodType<T>, value: unknown): T {
   return result.data;
 }
 
+/** Firewall ports accept one port, start-end ranges, or a comma-separated list (VyOS port-multi). */
 function parsePort(value: string, label: string): string | null {
   if (!value) return null;
-  if (!/^\d{1,5}$/.test(value)) throw new AppError(400, 'VALIDATION_ERROR', `${label}必须是 1–65535 的整数。`);
-  const port = Number(value);
-  if (port < 1 || port > 65535) throw new AppError(400, 'VALIDATION_ERROR', `${label}必须是 1–65535 的整数。`);
-  return String(port);
+  const parts = value.split(',').map((part) => part.trim());
+  if (parts.length > 16) throw new AppError(400, 'VALIDATION_ERROR', `${label}最多包含 16 个端口或范围。`);
+  const normalized: string[] = [];
+  for (const part of parts) {
+    const match = /^(\d{1,5})(?:-(\d{1,5}))?$/.exec(part);
+    if (!match) throw new AppError(400, 'VALIDATION_ERROR', `${label}必须是 1–65535 的端口、start-end 范围或逗号分隔列表。`);
+    const start = Number(match[1]);
+    const end = match[2] === undefined ? start : Number(match[2]);
+    if (start < 1 || start > 65535 || end < 1 || end > 65535 || end < start) {
+      throw new AppError(400, 'VALIDATION_ERROR', `${label}范围无效：端口须在 1–65535 且范围起点不大于终点。`);
+    }
+    const item = start === end ? String(start) : `${start}-${end}`;
+    if (!normalized.includes(item)) normalized.push(item);
+  }
+  return normalized.join(',');
+}
+
+function normalizeAliasMembers(type: FirewallAliasType, values: string[]): string[] {
+  const normalized: string[] = [];
+  for (const raw of values) {
+    const value = raw.trim();
+    let member: string | null = null;
+    if (type === 'address') {
+      if (value.includes('-')) {
+        const [startRaw, endRaw, ...extra] = value.split('-').map((part) => part.trim());
+        const start = ipv4ToInt(startRaw);
+        const end = ipv4ToInt(endRaw);
+        if (extra.length === 0 && start !== null && end !== null && start <= end) member = `${intToIpv4(start)}-${intToIpv4(end)}`;
+      } else if (isValidIpv4(value)) {
+        member = intToIpv4(ipv4ToInt(value)!);
+      }
+      if (!member) throw new AppError(400, 'VALIDATION_ERROR', `地址对象成员“${raw}”无效，请输入 IPv4 地址或起止范围（如 10.0.0.1-10.0.0.20）。`);
+    } else if (type === 'network') {
+      member = normalizeIpv4Cidr(value);
+      if (!member) throw new AppError(400, 'VALIDATION_ERROR', `网段对象成员“${raw}”无效，请输入 IPv4 CIDR（如 10.10.10.0/24）。`);
+    } else if (type === 'port') {
+      member = parsePort(value, `端口对象成员“${raw}”`);
+      if (member?.includes(',')) throw new AppError(400, 'VALIDATION_ERROR', `端口对象成员“${raw}”请拆分为多个成员；每个成员为端口或 start-end 范围。`);
+    } else {
+      member = normalizeMac(value);
+      if (!member) throw new AppError(400, 'VALIDATION_ERROR', `MAC 对象成员“${raw}”无效，请输入单播 MAC 地址。`);
+    }
+    if (!member) throw new AppError(400, 'VALIDATION_ERROR', `对象成员“${raw}”无效。`);
+    if (!normalized.includes(member)) normalized.push(member);
+  }
+  return normalized;
+}
+
+function aliasUsageCount(firewall: Record<FirewallChain, FirewallChainState>, name: string): number {
+  let count = 0;
+  for (const chain of ['forward', 'input', 'output'] as FirewallChain[]) {
+    for (const rule of firewall[chain].rules) {
+      if ([rule.sourceGroup, rule.destinationGroup, rule.sourcePortGroup, rule.destinationPortGroup].some((ref) => ref?.name === name)) count += 1;
+    }
+  }
+  return count;
+}
+
+function requireAlias(ctx: PrepareContext, ref: FirewallAliasRef | null | undefined, types: FirewallAliasType[], label: string): FirewallAliasRef | null {
+  if (!ref) return null;
+  const alias = ctx.firewallAliases.find((item) => item.name === ref.name);
+  if (!alias) throw new AppError(400, 'VALIDATION_ERROR', `${label}引用的对象 ${ref.name} 不存在。`);
+  if (!types.includes(alias.type) || alias.type !== ref.type) throw new AppError(400, 'VALIDATION_ERROR', `${label}引用的对象 ${ref.name} 类型不匹配。`);
+  return { type: alias.type, name: alias.name };
 }
 
 function normalizeHost(value: string | undefined, label: string): string | null {
@@ -167,6 +255,10 @@ function makeRule(
     sourcePort: fields.sourcePort ?? null,
     destination: fields.destination ?? null,
     destinationPort: fields.destinationPort ?? null,
+    sourceGroup: fields.sourceGroup ?? null,
+    destinationGroup: fields.destinationGroup ?? null,
+    sourcePortGroup: fields.sourcePortGroup ?? null,
+    destinationPortGroup: fields.destinationPortGroup ?? null,
     enabled: fields.enabled ?? true,
     log: fields.log ?? false,
     hits: 0,
@@ -179,6 +271,33 @@ function makeRule(
   };
 }
 
+function ruleFromDraft(ctx: PrepareContext, draft: FirewallRuleDraft, now: number, id: number, enabled = true): ActionFirewallRule {
+  const source = normalizeHost(draft.source, '源地址');
+  const destination = normalizeHost(draft.destination, '目的地址');
+  const portProtocol = draft.protocol === 'tcp' || draft.protocol === 'udp' || draft.protocol === 'tcp_udp';
+  const hasDirectPorts = Boolean(draft.destinationPort || draft.sourcePort);
+  if (!portProtocol && (hasDirectPorts || draft.destinationPortGroup || draft.sourcePortGroup)) {
+    throw new AppError(400, 'VALIDATION_ERROR', '只有 TCP、UDP 或 TCP+UDP 规则可以指定端口或端口对象。');
+  }
+  const destinationPort = portProtocol ? parsePort(draft.destinationPort ?? '', '目的端口') : null;
+  const sourcePort = portProtocol ? parsePort(draft.sourcePort ?? '', '源端口') : null;
+  return makeRule(now, id, draft.chain, {
+    description: draft.description,
+    action: draft.action,
+    protocol: draft.protocol === 'any' ? null : draft.protocol,
+    source,
+    sourcePort,
+    destination,
+    destinationPort,
+    sourceGroup: requireAlias(ctx, draft.sourceGroup, ['address', 'network', 'mac'], '来源对象'),
+    destinationGroup: requireAlias(ctx, draft.destinationGroup, ['address', 'network', 'mac'], '目的对象'),
+    sourcePortGroup: requireAlias(ctx, draft.sourcePortGroup, ['port'], '源端口对象'),
+    destinationPortGroup: requireAlias(ctx, draft.destinationPortGroup, ['port'], '目的端口对象'),
+    log: draft.log,
+    enabled,
+  });
+}
+
 export function prepareChange(input: unknown, ctx: PrepareContext, now = Date.now()): PreparedChange {
   if (!input || typeof input !== 'object') throw new AppError(400, 'VALIDATION_ERROR', '变更请求格式无效。');
   const { type, payload } = input as { type?: unknown; payload?: unknown };
@@ -188,33 +307,100 @@ export function prepareChange(input: unknown, ctx: PrepareContext, now = Date.no
   switch (type) {
     case 'firewall.rule.add': {
       const draft = parse(firewallDraftSchema, body);
-      const source = normalizeHost(draft.source, '源地址');
-      const destination = normalizeHost(draft.destination, '目的地址');
-      if (draft.protocol === 'any' || draft.protocol === 'icmp') {
-        if (draft.destinationPort || draft.sourcePort) {
-          throw new AppError(400, 'VALIDATION_ERROR', '只有 TCP 或 UDP 规则可以指定端口。');
-        }
-      }
-      const destinationPort = parsePort(draft.destinationPort, '目的端口');
-      const sourcePort = parsePort(draft.sourcePort, '源端口');
       const rules = ctx.firewall[draft.chain].rules;
       const id = nextRuleId(rules, ctx.reserved?.firewallRules?.[draft.chain]);
-      const rule = makeRule(now, id, draft.chain, {
-        description: draft.description,
-        action: draft.action,
-        protocol: draft.protocol === 'any' ? null : draft.protocol,
-        source,
-        sourcePort,
-        destination,
-        destinationPort,
-        log: draft.log,
-      });
+      const rule = ruleFromDraft(ctx, draft, now, id);
       const action: ChangeAction = { type: 'firewall.rule.add', payload: { rule } };
       return finish(action, {
         title: `新增防火墙规则 #${id}`,
         summary: `${CHAIN_LABELS[draft.chain]} · ${draft.description} · ${draft.action}`,
         risk: draft.action === 'accept' ? 'low' : 'medium',
       });
+    }
+
+    case 'firewall.rule.edit': {
+      const draft = parse(firewallDraftSchema.extend({ id: z.number().int().positive().max(999_999) }), body);
+      const existing = findRule(ctx, draft.chain, draft.id);
+      if (existing.managedBy) {
+        throw new AppError(409, 'MANAGED_RULE', '该规则由终端隔离或安全封禁托管，请先在对应页面解除后再编辑。');
+      }
+      const rule = ruleFromDraft(ctx, draft, now, draft.id, existing.enabled);
+      rule.createdAt = existing.createdAt ?? now;
+      rule.hits = existing.hits;
+      rule.bytes = existing.bytes;
+      rule.lastHitAt = existing.lastHitAt;
+      const previous: ActionFirewallRule = { ...existing, chain: draft.chain };
+      const action: ChangeAction = { type: 'firewall.rule.edit', payload: { rule, previous } };
+      return finish(action, {
+        title: `修改防火墙规则 #${draft.id}`,
+        summary: `${CHAIN_LABELS[draft.chain]} · ${existing.description} → ${rule.description}`,
+        risk: rule.action === 'accept' ? 'low' : 'medium',
+      });
+    }
+
+    case 'firewall.chain.default.set': {
+      const draft = parse(z.object({ chain: chainSchema, defaultAction: z.enum(['accept', 'drop']) }).strict(), body);
+      const current = ctx.firewall[draft.chain].defaultAction;
+      if (current === draft.defaultAction) throw new AppError(409, 'NO_CHANGE', `${CHAIN_LABELS[draft.chain]}链默认动作已经是 ${draft.defaultAction}。`);
+      const action: ChangeAction = { type: 'firewall.chain.default.set', payload: draft };
+      return finish(action, {
+        title: `修改${CHAIN_LABELS[draft.chain]}链默认动作`,
+        summary: `${current} → ${draft.defaultAction}`,
+        risk: draft.defaultAction === 'drop' ? 'high' : 'medium',
+      });
+    }
+
+    case 'firewall.alias.add': {
+      const draft = parse(aliasDraftSchema, body);
+      if (ctx.firewallAliases.some((item) => item.name.toLowerCase() === draft.name.toLowerCase())) {
+        throw new AppError(409, 'ALIAS_EXISTS', `防火墙对象 ${draft.name} 已存在。`);
+      }
+      const alias: FirewallAlias = {
+        name: draft.name,
+        type: draft.type,
+        description: draft.description ?? '',
+        members: normalizeAliasMembers(draft.type, draft.members),
+        usedBy: 0,
+        createdAt: now,
+      };
+      const action: ChangeAction = { type: 'firewall.alias.add', payload: { alias } };
+      return finish(action, {
+        title: `新建防火墙对象 ${alias.name}`,
+        summary: `${FIREWALL_ALIAS_VYOS[alias.type].label} · ${alias.members.length} 个成员`,
+        risk: 'low',
+      });
+    }
+
+    case 'firewall.alias.update': {
+      const draft = parse(aliasDraftSchema, body);
+      const existing = ctx.firewallAliases.find((item) => item.name === draft.name);
+      if (!existing) throw new AppError(404, 'NOT_FOUND', `未找到防火墙对象 ${draft.name}。`);
+      if (existing.type !== draft.type) throw new AppError(400, 'VALIDATION_ERROR', '对象类型不可修改，请新建对象后迁移引用。');
+      const alias: FirewallAlias = {
+        ...existing,
+        description: draft.description ?? '',
+        members: normalizeAliasMembers(draft.type, draft.members),
+        usedBy: aliasUsageCount(ctx.firewall, existing.name),
+      };
+      if (alias.description === existing.description && alias.members.join('\n') === existing.members.join('\n')) {
+        throw new AppError(409, 'NO_CHANGE', '对象描述与成员均未变化。');
+      }
+      const action: ChangeAction = { type: 'firewall.alias.update', payload: { alias, previous: existing } };
+      return finish(action, {
+        title: `更新防火墙对象 ${alias.name}`,
+        summary: `${FIREWALL_ALIAS_VYOS[alias.type].label} · ${existing.members.length} → ${alias.members.length} 个成员`,
+        risk: existing.usedBy > 0 ? 'medium' : 'low',
+      });
+    }
+
+    case 'firewall.alias.delete': {
+      const draft = parse(z.object({ name: aliasNameInput }).strict(), body);
+      const existing = ctx.firewallAliases.find((item) => item.name === draft.name);
+      if (!existing) throw new AppError(404, 'NOT_FOUND', `未找到防火墙对象 ${draft.name}。`);
+      const usedBy = aliasUsageCount(ctx.firewall, existing.name);
+      if (usedBy > 0) throw new AppError(409, 'ALIAS_IN_USE', `对象 ${existing.name} 正被 ${usedBy} 条规则引用，请先修改或删除引用它的规则。`);
+      const action: ChangeAction = { type: 'firewall.alias.delete', payload: { alias: { ...existing, usedBy } } };
+      return finish(action, { title: `删除防火墙对象 ${existing.name}`, summary: `${FIREWALL_ALIAS_VYOS[existing.type].label} · ${existing.members.length} 个成员`, risk: 'medium' });
     }
 
     case 'firewall.rule.toggle': {

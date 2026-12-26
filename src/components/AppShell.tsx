@@ -5,6 +5,7 @@ import {
   Activity,
   ArrowLeftRight,
   Bell,
+  Boxes,
   Cable,
   ChevronRight,
   CircleHelp,
@@ -73,13 +74,17 @@ export const NAV_GROUPS: NavGroup[] = [
   {
     label: '安全',
     items: [
-      { to: '/firewall', label: '防火墙', icon: ShieldCheck },
+      { to: '/firewall', label: '防火墙', icon: ShieldCheck, end: true },
+      { to: '/firewall/objects', label: '防火墙对象库', icon: Boxes },
       { to: '/security', label: '安全中心', icon: ShieldAlert },
     ],
   },
   {
     label: '系统',
-    items: [{ to: '/system', label: '系统与变更', icon: Settings2 }],
+    items: [
+      { to: '/diagnostics', label: '网络诊断', icon: Activity },
+      { to: '/system', label: '系统与变更', icon: Settings2 },
+    ],
   },
 ];
 
@@ -91,8 +96,10 @@ const SEARCH_PAGES: { path: string; title: string; group: string; icon: LucideIc
   { path: '/dhcp', title: 'DHCP 服务', group: '网络', icon: Server, keywords: 'dhcp dns 租约 地址池 静态分配' },
   { path: '/clients', title: '终端设备', group: '网络', icon: Users, keywords: 'client device 终端 设备 在线 隔离' },
   { path: '/traffic', title: '流量审计', group: '洞察', icon: Activity, keywords: 'traffic audit flow 会话 审计 应用 域名 日志' },
-  { path: '/firewall', title: '防火墙', group: '安全', icon: ShieldCheck, keywords: 'firewall rule 规则 转发 入站 出站 策略' },
+  { path: '/firewall', title: '防火墙', group: '安全', icon: ShieldCheck, keywords: 'firewall rule 规则 转发 入站 出站 策略 编辑 复制 默认动作' },
+  { path: '/firewall/objects', title: '防火墙对象库', group: '安全', icon: Boxes, keywords: 'firewall alias group objects 地址组 网段 端口 端口范围 MAC IP set' },
   { path: '/security', title: '安全中心', group: '安全', icon: ShieldAlert, keywords: 'security threat 威胁 告警 封禁 防护' },
+  { path: '/diagnostics', title: '网络诊断', group: '系统', icon: Activity, keywords: 'diagnostics ping traceroute tracert dns nslookup tcp port 排障 丢包 延迟 解析 端口探测' },
   { path: '/system', title: '系统与变更', group: '系统', icon: Settings2, keywords: 'system settings config change history 系统 配置 审计日志 变更' },
 ];
 

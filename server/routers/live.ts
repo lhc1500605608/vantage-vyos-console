@@ -4,7 +4,7 @@ import type { Db } from '../db';
 import { AppError } from '../errors';
 import type { AuditService } from '../audit/service';
 import { prepareChange as buildPreparedChange } from '../changes/prepare';
-import { operationsForAction } from '../changes/operations';
+import { FIREWALL_ALIAS_VYOS, operationsForAction } from '../changes/operations';
 import { confirmWindow } from '../changes/confirm';
 import { redactConfigText } from '../redact';
 import type { PreparedChange, StoredChange } from '../changes/types';
@@ -17,6 +17,8 @@ import type {
   DhcpPool,
   DhcpReservation,
   DnsUpstream,
+  FirewallAlias,
+  FirewallAliasRef,
   FirewallChain,
   FirewallChainState,
   FirewallData,
@@ -163,6 +165,46 @@ export function parseInterfaces(config: Cfg): InterfaceInfo[] {
   });
 }
 
+function asAliasRefs(value: unknown): FirewallAliasRef[] {
+  const group = asObj(value);
+  const refs: FirewallAliasRef[] = [];
+  for (const [type, meta] of Object.entries(FIREWALL_ALIAS_VYOS)) {
+    const name = asString(group[meta.group]);
+    if (name) refs.push({ type: type as FirewallAliasRef['type'], name });
+  }
+  return refs;
+}
+
+export function parseFirewallAliases(config: Cfg): FirewallAlias[] {
+  const groups = asObj(asObj(config.firewall).group);
+  const aliases: FirewallAlias[] = [];
+  for (const [type, meta] of Object.entries(FIREWALL_ALIAS_VYOS)) {
+    for (const [name, raw] of Object.entries(asObj(groups[meta.group]))) {
+      const node = asObj(raw);
+      const members = asList(node[meta.member]).map(asString).filter((value): value is string => Boolean(value));
+      aliases.push({
+        name,
+        type: type as FirewallAlias['type'],
+        description: asString(node.description) ?? '',
+        members,
+        usedBy: 0,
+        createdAt: null,
+      });
+    }
+  }
+  return aliases.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function aliasUsageCount(chains: Record<FirewallChain, FirewallChainState>, name: string): number {
+  let count = 0;
+  for (const chain of CHAINS) {
+    for (const rule of chains[chain].rules) {
+      if ([rule.sourceGroup, rule.destinationGroup, rule.sourcePortGroup, rule.destinationPortGroup].some((ref) => ref?.name === name)) count += 1;
+    }
+  }
+  return count;
+}
+
 export function parseFirewall(config: Cfg): { chains: Record<FirewallChain, FirewallChainState>; notices: string[] } {
   const chains: Record<FirewallChain, FirewallChainState> = {
     forward: emptyChain('forward'),
@@ -188,6 +230,11 @@ export function parseFirewall(config: Cfg): { chains: Record<FirewallChain, Fire
       const meta = stripTag(asString(node.description) ?? `规则 #${id}`);
       const sourceNode = asObj(node.source);
       const destinationNode = asObj(node.destination);
+      // VyOS can attach both a host/network/MAC group and a port group to one direction.
+      const sourceGroupRefs = asAliasRefs(sourceNode.group);
+      const destinationGroupRefs = asAliasRefs(destinationNode.group);
+      const sourceHostGroup = sourceGroupRefs.find((ref) => ref.type !== 'port') ?? null;
+      const destinationHostGroup = destinationGroupRefs.find((ref) => ref.type !== 'port') ?? null;
       chains[chain].rules.push({
         id,
         ...meta,
@@ -197,6 +244,10 @@ export function parseFirewall(config: Cfg): { chains: Record<FirewallChain, Fire
         sourcePort: asString(node.source) !== null ? null : asString(sourceNode.port),
         destination: asAddress(node.destination),
         destinationPort: asString(node.destination) !== null ? null : asString(destinationNode.port),
+        sourceGroup: sourceHostGroup,
+        destinationGroup: destinationHostGroup,
+        sourcePortGroup: sourceGroupRefs.find((ref) => ref.type === 'port') ?? null,
+        destinationPortGroup: destinationGroupRefs.find((ref) => ref.type === 'port') ?? null,
         enabled: !has(node, 'disable'),
         log: has(node, 'log'),
         hits: null,
@@ -458,12 +509,15 @@ export class VyosRouterService implements RouterService {
   }
 
   async getFirewall(): Promise<FirewallData> {
-    const parsed = parseFirewall(await this.readConfig());
+    const config = await this.readConfig();
+    const parsed = parseFirewall(config);
+    const aliases = parseFirewallAliases(config).map((alias) => ({ ...alias, usedBy: aliasUsageCount(parsed.chains, alias.name) }));
     const hasFlows = this.audit.countFlows() > 0;
     const blocked = hasFlows ? this.audit.getInsights('24h').totals.blocked : null;
     return {
       mode: 'live',
       chains: parsed.chains,
+      aliases,
       blockedToday: blocked,
       totalHits: null,
       stateful: null,
@@ -632,6 +686,7 @@ export class VyosRouterService implements RouterService {
     const config = await this.readConfig();
     const interfaces = parseInterfaces(config);
     const firewall = parseFirewall(config).chains;
+    const firewallAliases = parseFirewallAliases(config);
     const nat = parseNat(config);
     const routes = parseRoutes(config);
     const dhcp = parseDhcp(config);
@@ -652,6 +707,7 @@ export class VyosRouterService implements RouterService {
       mode: 'live',
       interfaces,
       firewall,
+      firewallAliases,
       natRules: nat.rules,
       routes,
       clients: [],

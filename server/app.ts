@@ -13,12 +13,13 @@ import { AuditTrail } from './audit/trail';
 import { parseIngestBody } from './audit/ingest';
 import { startNetflowCollector, type NetflowCollector } from './audit/netflow';
 import { ChangeService } from './changes/service';
+import { DiagnosticsService } from './diagnostics';
 import { DemoRouterService } from './routers/demo';
 import { VyosRouterService } from './routers/live';
 import type { RouterService } from './routers/types';
 import { RouterApiError, VyosClient } from './vyos/client';
 import { generateLiveFlow, generateSeedFlows } from './demo/flows';
-import type { AuthInfo, FlowRange, Meta, OperatingMode, SessionUser } from '../shared/types';
+import type { AuthInfo, DiagnosticResult, FlowRange, Meta, OperatingMode, SessionUser } from '../shared/types';
 
 export interface Application {
   app: express.Express;
@@ -126,6 +127,8 @@ export async function createApplication(config: AppConfig): Promise<Application>
     router = new VyosRouterService(config, client, audit, db);
   }
   const changes = new ChangeService(db, router, trail, config);
+  const diagnostics = new DiagnosticsService(config.mode);
+  const diagnosticGate = new LoginRateGate(20, 60_000, 5000, 'DIAGNOSTIC_RATE_LIMITED', '诊断请求过于频繁，请稍后重试。');
   await changes.initialize();
   audit.cleanup();
 
@@ -376,6 +379,31 @@ export async function createApplication(config: AppConfig): Promise<Application>
     const pageSize = positiveIntParam(req.query.pageSize, 'pageSize', 30, 100);
     res.json(trail.list(page, pageSize));
   });
+
+  // ── Network diagnostics (admin / operator; live probes run from the console host) ─────────
+  const runDiagnostic = async (
+    req: Request,
+    res: Response,
+    kind: 'ping' | 'traceroute' | 'dns' | 'tcp',
+    probe: (body: unknown) => Promise<DiagnosticResult>,
+  ): Promise<void> => {
+    diagnosticGate.consume(req.ip ?? 'unknown');
+    const result = await probe(req.body);
+    trail.log({
+      actorId: req.user!.id,
+      actorName: req.user!.displayName,
+      action: `diagnostics.${kind}`,
+      target: result.target,
+      result: result.ok ? 'success' : 'failure',
+      detail: `${result.simulated ? '演示模拟' : '控制台主机实测'} · ${result.summary}`.slice(0, 300),
+      ip: ipOf(req),
+    });
+    res.json(result);
+  };
+  app.post('/api/diagnostics/ping', requireRole('admin', 'operator'), (req, res) => runDiagnostic(req, res, 'ping', (body) => diagnostics.ping(body)));
+  app.post('/api/diagnostics/traceroute', requireRole('admin', 'operator'), (req, res) => runDiagnostic(req, res, 'traceroute', (body) => diagnostics.traceroute(body)));
+  app.post('/api/diagnostics/dns', requireRole('admin', 'operator'), (req, res) => runDiagnostic(req, res, 'dns', (body) => diagnostics.dns(body)));
+  app.post('/api/diagnostics/tcp', requireRole('admin', 'operator'), (req, res) => runDiagnostic(req, res, 'tcp', (body) => diagnostics.tcp(body)));
 
   // ── Audit / flow APIs ─────────────────────────────────────────────────────
   app.get('/api/audit/settings', (_req, res) => {

@@ -137,7 +137,7 @@ const step = async (name, fn) => {
     await selects.nth(2).selectOption('tcp');
     await page.getByPlaceholder('10.20.30.0/24 或 203.0.113.10').fill('10.20.30.0/24');
     await page.getByPlaceholder('10.10.10.0/24 或 172.16.30.10').fill('10.10.10.50');
-    await page.getByPlaceholder('例如 22、443').fill('445');
+    await page.getByPlaceholder('例如 443 或 80,443,8000-8080').fill('445');
     await page.locator('#firewall-add-form').getByRole('switch', { name: '记录规则命中日志' }).click();
     await page.waitForTimeout(280);
     await shot('smoke-firewall-modal.png');
@@ -386,6 +386,98 @@ const step = async (name, fn) => {
     assert.equal(await page.locator('.boot-screen[role="alert"]').count(), 0);
   });
 
+  await step('firewall objects, alias-referenced TCP+UDP rule and network diagnostics center', async () => {
+    await clearToasts();
+    await page.goto(`${base}/firewall/objects`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('.object-card');
+    assert.equal(await page.locator('.object-card').count(), 4);
+    assert.match(await page.locator('.objects-page').innerText(), /OFFICE_NETS/);
+    await page.getByRole('button', { name: '新建对象', exact: true }).click();
+    await page.locator('#firewall-object-form').waitFor();
+    await page.getByPlaceholder('例如 OFFICE_NETS').fill('E2E_PORT_OBJECT');
+    await page.locator('#firewall-object-form select').selectOption('port');
+    await page.getByPlaceholder('说明哪些规则或业务使用该对象').fill('E2E 服务端口对象');
+    await page.locator('.object-members-input').fill('8080\n8443-8450');
+    await page.locator('.modal').getByRole('button', { name: '暂存新建' }).click();
+    await page.locator('.modal').waitFor({ state: 'detached' });
+    const stagedObject = await page.evaluate(async () => (await fetch('/api/changes', { credentials: 'same-origin' })).json());
+    const objectChange = stagedObject.staged.find((item) => item.title.includes('E2E_PORT_OBJECT'));
+    assert.ok(objectChange, 'object creation should enter the staged change queue');
+    assert.match(objectChange.diff, /\+ set firewall group port-group E2E_PORT_OBJECT port '8443-8450'/);
+    const objectApply = await page.evaluate(async (id) => {
+      const first = await fetch(`/api/changes/${id}/apply`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      const second = await fetch(`/api/changes/${id}/confirm`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      return { apply: first.status, confirm: second.status };
+    }, objectChange.id);
+    assert.deepEqual(objectApply, { apply: 200, confirm: 200 });
+
+    await page.goto(`${base}/firewall/objects`, { waitUntil: 'networkidle' });
+    const objectCard = page.locator('[data-object="E2E_PORT_OBJECT"]');
+    await objectCard.waitFor();
+    assert.match(await objectCard.innerText(), /8080/);
+    assert.match(await objectCard.innerText(), /8443-8450/);
+    assert.match(await objectCard.innerText(), /尚未引用/);
+    await shot('smoke-firewall-objects.png');
+
+    await page.goto(`${base}/firewall`, { waitUntil: 'networkidle' });
+    await page.getByRole('button', { name: '新建规则', exact: true }).click();
+    await page.locator('#firewall-add-form').waitFor();
+    await page.getByPlaceholder('例如：禁止访客访问办公网管理端口').fill('E2E 对象引用规则');
+    const objectRuleSelects = page.locator('#firewall-add-form select');
+    await objectRuleSelects.nth(2).selectOption('tcp_udp');
+    await objectRuleSelects.nth(3).selectOption('OFFICE_NETS');
+    await objectRuleSelects.nth(5).selectOption('E2E_PORT_OBJECT');
+    await page.locator('.modal').getByRole('button', { name: '暂存更改' }).click();
+    await page.locator('.modal').waitFor({ state: 'detached' });
+    const stagedRuleState = await page.evaluate(async () => (await fetch('/api/changes', { credentials: 'same-origin' })).json());
+    const ruleChange = stagedRuleState.staged.find((item) => item.diff.includes('E2E 对象引用规则'));
+    assert.ok(ruleChange, 'alias-backed rule should be staged');
+    assert.match(ruleChange.diff, /protocol 'tcp_udp'/);
+    assert.match(ruleChange.diff, /source group network-group 'OFFICE_NETS'/);
+    assert.match(ruleChange.diff, /destination group port-group 'E2E_PORT_OBJECT'/);
+    const ruleApply = await page.evaluate(async (id) => {
+      const first = await fetch(`/api/changes/${id}/apply`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      const second = await fetch(`/api/changes/${id}/confirm`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      return { apply: first.status, confirm: second.status };
+    }, ruleChange.id);
+    assert.deepEqual(ruleApply, { apply: 200, confirm: 200 });
+
+    await page.goto(`${base}/firewall`, { waitUntil: 'networkidle' });
+    const objectRuleRow = page.locator('.fw-table tbody tr', { hasText: 'E2E 对象引用规则' });
+    await objectRuleRow.waitFor();
+    const objectRuleText = await objectRuleRow.innerText();
+    assert.match(objectRuleText, /@OFFICE_NETS/);
+    assert.match(objectRuleText, /@E2E_PORT_OBJECT/);
+    assert.match(objectRuleText, /TCP_UDP/);
+    assert.equal(await objectRuleRow.getByRole('button', { name: /编辑防火墙规则/ }).isEnabled(), true);
+    assert.equal(await objectRuleRow.getByRole('button', { name: /复制防火墙规则/ }).isEnabled(), true);
+    await shot('smoke-firewall-alias-rule.png');
+
+    await page.goto(`${base}/firewall/objects`, { waitUntil: 'networkidle' });
+    await page.locator('[data-object="E2E_PORT_OBJECT"]').waitFor();
+    assert.match(await page.locator('[data-object="E2E_PORT_OBJECT"]').innerText(), /被 1 条规则引用/);
+
+    await page.goto(`${base}/diagnostics`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('.diag-tool-card');
+    assert.equal(await page.locator('.diag-tool-card').count(), 4);
+    await page.getByLabel('诊断目标').fill('192.0.2.10');
+    await page.getByRole('button', { name: '开始 Ping' }).click();
+    await page.locator('[data-diag-result="ok"]').waitFor();
+    assert.match(await page.locator('[data-diag-result="ok"]').innerText(), /平均 RTT/);
+    assert.match(await page.locator('.diag-output').innerText(), /演示模拟/);
+    await page.locator('.diag-tool-card', { hasText: 'DNS 记录解析' }).click();
+    await page.getByLabel('诊断目标').fill('nas.finance.example');
+    await page.getByRole('button', { name: '查询 DNS' }).click();
+    await page.locator('[data-diag-result="ok"]').waitFor();
+    assert.match(await page.locator('.diag-output').innerText(), /203\.0\.113\.\d+/);
+    await page.locator('.diag-tool-card', { hasText: 'TCP 端口连通性' }).click();
+    await page.getByLabel('诊断目标').fill('192.0.2.10');
+    await page.getByRole('button', { name: '测试连接' }).click();
+    await page.locator('[data-diag-result="ok"]').waitFor();
+    assert.match(await page.locator('[data-diag-result="ok"]').innerText(), /可以建立 TCP 连接/);
+    await shot('smoke-diagnostics.png');
+  });
+
   await step('viewer role is read-only in the UI', async () => {
     await clearToasts();
     await page.locator('.profile-logout').click();
@@ -423,7 +515,9 @@ const step = async (name, fn) => {
       ['/clients', '.client-card'],
       ['/traffic', '.flow-table tbody tr'],
       ['/firewall', '.fw-table tbody tr'],
+      ['/firewall/objects', '.object-card'],
       ['/security', '.events-table tbody tr'],
+      ['/diagnostics', '.diag-tool-card'],
       ['/system', '.system-log-card'],
     ];
     const overflow = [];

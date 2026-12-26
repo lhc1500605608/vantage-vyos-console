@@ -14,6 +14,8 @@ import { DhcpPage } from './pages/DhcpPage';
 import { ClientsPage } from './pages/ClientsPage';
 import { TrafficPage } from './pages/TrafficPage';
 import { FirewallPage } from './pages/FirewallPage';
+import { FirewallObjectsPage } from './pages/FirewallObjectsPage';
+import { DiagnosticsPage } from './pages/DiagnosticsPage';
 import { SecurityPage } from './pages/SecurityPage';
 import { SystemPage } from './pages/SystemPage';
 
@@ -100,6 +102,8 @@ function AppRoutes() {
         <Route path="/clients" element={<ClientsPage />} />
         <Route path="/traffic" element={<TrafficPage />} />
         <Route path="/firewall" element={<FirewallPage />} />
+        <Route path="/firewall/objects" element={<FirewallObjectsPage />} />
+        <Route path="/diagnostics" element={<DiagnosticsPage />} />
         <Route path="/security" element={<SecurityPage />} />
         <Route path="/system" element={<SystemPage />} />
         <Route path="*" element={<NotFoundPage />} />

@@ -12,6 +12,7 @@ import type {
   ActiveBlock,
   ClientData,
   DhcpData,
+  FirewallAlias,
   FirewallChain,
   FirewallData,
   HealthData,
@@ -50,6 +51,16 @@ export class DemoRouterService implements RouterService {
     } else {
       this.state = createSeedState(Date.now());
       this.persist();
+    }
+    // Migrate state persisted by earlier versions that predates reusable firewall objects.
+    this.state.firewallAliases ??= [];
+    for (const chain of CHAINS) {
+      for (const rule of this.state.firewall[chain].rules) {
+        rule.sourceGroup ??= null;
+        rule.destinationGroup ??= null;
+        rule.sourcePortGroup ??= null;
+        rule.destinationPortGroup ??= null;
+      }
     }
   }
 
@@ -204,9 +215,19 @@ export class DemoRouterService implements RouterService {
       }
     }
     const activity = this.audit.getRecentActivity();
+    const aliases: FirewallAlias[] = structuredClone(this.state.firewallAliases).map((alias) => {
+      let usedBy = 0;
+      for (const name of CHAINS) {
+        for (const rule of chains[name].rules) {
+          if ([rule.sourceGroup, rule.destinationGroup, rule.sourcePortGroup, rule.destinationPortGroup].some((ref) => ref?.name === alias.name)) usedBy += 1;
+        }
+      }
+      return { ...alias, usedBy };
+    });
     return {
       mode: 'demo',
       chains,
+      aliases,
       blockedToday: this.blockedTotal(),
       totalHits,
       stateful: {
@@ -436,6 +457,7 @@ export class DemoRouterService implements RouterService {
       mode: 'demo',
       interfaces: this.state.interfaces,
       firewall: this.state.firewall,
+      firewallAliases: this.state.firewallAliases,
       natRules: this.state.nat.rules,
       routes: this.state.routes,
       clients: this.state.clients,
@@ -460,6 +482,30 @@ export class DemoRouterService implements RouterService {
         state.firewall[rule.chain].rules.sort((a, b) => a.id - b.id);
         break;
       }
+      case 'firewall.rule.edit': {
+        const rules = state.firewall[action.payload.rule.chain].rules;
+        const index = rules.findIndex((item) => item.id === action.payload.rule.id);
+        if (index < 0) throw new AppError(409, 'RULE_MISSING', '目标规则已不存在，配置可能已被其他管理员修改。');
+        rules.splice(index, 1, structuredClone(action.payload.rule));
+        rules.sort((a, b) => a.id - b.id);
+        break;
+      }
+      case 'firewall.chain.default.set':
+        state.firewall[action.payload.chain].defaultAction = action.payload.defaultAction;
+        break;
+      case 'firewall.alias.add':
+        state.firewallAliases.push(structuredClone(action.payload.alias));
+        state.firewallAliases.sort((a, b) => a.name.localeCompare(b.name));
+        break;
+      case 'firewall.alias.update': {
+        const index = state.firewallAliases.findIndex((item) => item.name === action.payload.alias.name);
+        if (index < 0) throw new AppError(409, 'ALIAS_MISSING', '目标防火墙对象已不存在。');
+        state.firewallAliases.splice(index, 1, structuredClone(action.payload.alias));
+        break;
+      }
+      case 'firewall.alias.delete':
+        state.firewallAliases = state.firewallAliases.filter((item) => item.name !== action.payload.alias.name);
+        break;
       case 'firewall.rule.toggle': {
         const rule = state.firewall[action.payload.chain].rules.find((item) => item.id === action.payload.id);
         if (!rule) throw new AppError(409, 'RULE_MISSING', '目标规则已不存在，配置可能已被其他管理员修改。');

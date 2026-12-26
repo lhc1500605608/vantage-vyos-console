@@ -1,13 +1,16 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   ArrowRightToLine,
+  Boxes,
   CheckCircle2,
+  Copy,
   FileText,
   Filter,
   Info,
   LogIn,
   LogOut,
+  Pencil,
   Plus,
   RefreshCw,
   ShieldAlert,
@@ -41,7 +44,7 @@ import {
   formatCount,
   formatTime,
 } from '../lib/format';
-import type { FirewallAction, FirewallChain, FirewallData, FirewallRule } from '../../shared/types';
+import type { FirewallAction, FirewallAlias, FirewallAliasRef, FirewallChain, FirewallData, FirewallRule } from '../../shared/types';
 
 const CHAIN_META: Record<FirewallChain, { label: string; short: string; description: string; icon: typeof ShieldCheck }> = {
   forward: {
@@ -70,11 +73,15 @@ interface RuleDraftState {
   chain: FirewallChain;
   description: string;
   action: FirewallAction;
-  protocol: 'any' | 'tcp' | 'udp' | 'icmp';
+  protocol: 'any' | 'tcp' | 'udp' | 'tcp_udp' | 'icmp';
   source: string;
   sourcePort: string;
   destination: string;
   destinationPort: string;
+  sourceGroup: string;
+  destinationGroup: string;
+  sourcePortGroup: string;
+  destinationPortGroup: string;
   log: boolean;
 }
 
@@ -87,6 +94,10 @@ const EMPTY_DRAFT: RuleDraftState = {
   sourcePort: '',
   destination: '',
   destinationPort: '',
+  sourceGroup: '',
+  destinationGroup: '',
+  sourcePortGroup: '',
+  destinationPortGroup: '',
   log: false,
 };
 
@@ -101,14 +112,17 @@ function defaultActionLabel(value: string): string {
 function MatchConditions({ rule }: { rule: FirewallRule }) {
   const chips: { label: string; value: string }[] = [];
   if (rule.source) chips.push({ label: '源', value: rule.source });
+  if (rule.sourceGroup) chips.push({ label: '源对象', value: `@${rule.sourceGroup.name}` });
   if (rule.sourcePort) chips.push({ label: '源端口', value: rule.sourcePort });
+  if (rule.sourcePortGroup) chips.push({ label: '源端口对象', value: `@${rule.sourcePortGroup.name}` });
   if (rule.destination) chips.push({ label: '目的', value: rule.destination });
+  if (rule.destinationGroup) chips.push({ label: '目的对象', value: `@${rule.destinationGroup.name}` });
   if (rule.protocol) {
     const protocolLabel = rule.protocol.toUpperCase();
     chips.push({ label: '协议', value: rule.destinationPort ? `${protocolLabel} :${rule.destinationPort}` : protocolLabel });
-  } else if (rule.destinationPort) {
-    chips.push({ label: '目的端口', value: rule.destinationPort });
   }
+  if (rule.destinationPortGroup) chips.push({ label: '目的端口对象', value: `@${rule.destinationPortGroup.name}` });
+  if (!rule.protocol && rule.destinationPort) chips.push({ label: '目的端口', value: rule.destinationPort });
   return (
     <div className="match-list">
       {chips.length === 0 ? (
@@ -139,11 +153,13 @@ export function FirewallPage() {
   const editable = canWrite(user?.role);
   const [modalOpen, setModalOpen] = useState(false);
   const [draft, setDraft] = useState<RuleDraftState>(EMPTY_DRAFT);
+  const [editTarget, setEditTarget] = useState<{ chain: FirewallChain; id: number; description: string } | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [toggling, setToggling] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<{ chain: FirewallChain; rule: FirewallRule } | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [defaultBusy, setDefaultBusy] = useState(false);
 
   useEffect(() => {
     if (highlightId === null || !data) return;
@@ -176,8 +192,34 @@ export function FirewallPage() {
     return { rules, enabled, logRules };
   }, [data]);
 
+  const aliases = data?.aliases ?? [];
+  const hostAliases = aliases.filter((alias) => alias.type !== 'port');
+  const portAliases = aliases.filter((alias) => alias.type === 'port');
+
   const openModal = () => {
+    setEditTarget(null);
     setDraft({ ...EMPTY_DRAFT, chain: activeChain });
+    setFormError(null);
+    setModalOpen(true);
+  };
+
+  const openFromRule = (rule: FirewallRule, editing: boolean) => {
+    setEditTarget(editing ? { chain: activeChain, id: rule.id, description: rule.description } : null);
+    setDraft({
+      chain: activeChain,
+      description: editing ? rule.description : `${rule.description}（副本）`.slice(0, 60),
+      action: rule.action,
+      protocol: (rule.protocol === 'tcp' || rule.protocol === 'udp' || rule.protocol === 'tcp_udp' || rule.protocol === 'icmp' ? rule.protocol : 'any'),
+      source: rule.source ?? '',
+      sourcePort: rule.sourcePort ?? '',
+      destination: rule.destination ?? '',
+      destinationPort: rule.destinationPort ?? '',
+      sourceGroup: rule.sourceGroup?.name ?? '',
+      destinationGroup: rule.destinationGroup?.name ?? '',
+      sourcePortGroup: rule.sourcePortGroup?.name ?? '',
+      destinationPortGroup: rule.destinationPortGroup?.name ?? '',
+      log: rule.log,
+    });
     setFormError(null);
     setModalOpen(true);
   };
@@ -185,15 +227,24 @@ export function FirewallPage() {
   const updateDraft = <K extends keyof RuleDraftState>(key: K, value: RuleDraftState[K]) => {
     setDraft((prev) => {
       const next = { ...prev, [key]: value };
-      if (key === 'protocol' && value !== 'tcp' && value !== 'udp') {
+      if (key === 'protocol' && value !== 'tcp' && value !== 'udp' && value !== 'tcp_udp') {
         next.destinationPort = '';
         next.sourcePort = '';
+        next.destinationPortGroup = '';
+        next.sourcePortGroup = '';
       }
       return next;
     });
   };
 
-  const portEnabled = draft.protocol === 'tcp' || draft.protocol === 'udp';
+  const portEnabled = draft.protocol === 'tcp' || draft.protocol === 'udp' || draft.protocol === 'tcp_udp';
+
+  const resolveAlias = (name: string, allowed: FirewallAlias['type'][]): FirewallAliasRef | null => {
+    if (!name) return null;
+    const alias = aliases.find((item) => item.name === name);
+    if (!alias || !allowed.includes(alias.type)) return null;
+    return { type: alias.type, name: alias.name };
+  };
 
   const handleAdd = async (event: FormEvent) => {
     event.preventDefault();
@@ -205,26 +256,42 @@ export function FirewallPage() {
     setSaving(true);
     setFormError(null);
     try {
-      const change = await changes.stage({
-        type: 'firewall.rule.add',
-        payload: {
-          chain: draft.chain,
-          description: draft.description.trim(),
-          action: draft.action,
-          protocol: draft.protocol,
-          source: draft.source.trim() || undefined,
-          sourcePort: portEnabled ? draft.sourcePort.trim() || undefined : undefined,
-          destination: draft.destination.trim() || undefined,
-          destinationPort: portEnabled ? draft.destinationPort.trim() || undefined : undefined,
-          log: draft.log,
-        },
-      });
+      const fields = {
+        chain: draft.chain,
+        description: draft.description.trim(),
+        action: draft.action,
+        protocol: draft.protocol,
+        source: draft.source.trim() || undefined,
+        sourcePort: portEnabled ? draft.sourcePort.trim() || undefined : undefined,
+        destination: draft.destination.trim() || undefined,
+        destinationPort: portEnabled ? draft.destinationPort.trim() || undefined : undefined,
+        sourceGroup: resolveAlias(draft.sourceGroup, ['address', 'network', 'mac']),
+        destinationGroup: resolveAlias(draft.destinationGroup, ['address', 'network', 'mac']),
+        sourcePortGroup: portEnabled ? resolveAlias(draft.sourcePortGroup, ['port']) : null,
+        destinationPortGroup: portEnabled ? resolveAlias(draft.destinationPortGroup, ['port']) : null,
+        log: draft.log,
+      };
+      const change = await changes.stage(editTarget ? { type: 'firewall.rule.edit', payload: { ...fields, id: editTarget.id } } : { type: 'firewall.rule.add', payload: fields });
       toast.info(`“${change.title}”已暂存，请在页面底部查看差异并应用。`, '已加入变更队列');
       setModalOpen(false);
+      setEditTarget(null);
     } catch (err) {
       setFormError(errorMessage(err));
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleDefaultAction = async (next: 'accept' | 'drop') => {
+    if (!editable || !chain || chain.defaultAction === next) return;
+    setDefaultBusy(true);
+    try {
+      const change = await changes.stage({ type: 'firewall.chain.default.set', payload: { chain: activeChain, defaultAction: next } });
+      toast.info(`“${change.title}”已暂存，请在页面底部查看差异并应用。`, '已加入变更队列');
+    } catch (err) {
+      toast.error(errorMessage(err), '无法暂存默认动作');
+    } finally {
+      setDefaultBusy(false);
     }
   };
 
@@ -267,6 +334,9 @@ export function FirewallPage() {
         description="以可视化规则链管理 VyOS 的转发、入站与出站过滤。每条规则的启停、新增与删除都先暂存，由管理员应用并限时确认。"
         actions={
           <>
+            <Link to="/firewall/objects" className="btn btn-secondary">
+              <Boxes size={15} /> 对象库 <span className="badge tone-neutral">{aliases.length}</span>
+            </Link>
             <button type="button" className="btn btn-secondary" onClick={refetch} disabled={refreshing}>
               <RefreshCw size={15} className={refreshing ? 'spin' : undefined} />
               刷新
@@ -331,6 +401,19 @@ export function FirewallPage() {
               <div className="fw-default">
                 <span>当前链默认动作</span>
                 <Badge tone={defaultActionTone(chain?.defaultAction ?? 'accept')} dot>{defaultActionLabel(chain?.defaultAction ?? 'accept')}</Badge>
+                {editable && (
+                  <select
+                    className="select fw-default-select"
+                    aria-label={`设置${CHAIN_META[activeChain].label}链默认动作`}
+                    value={chain?.defaultAction === 'accept' ? 'accept' : 'drop'}
+                    onChange={(event) => void handleDefaultAction(event.target.value as 'accept' | 'drop')}
+                    disabled={defaultBusy || Boolean(changes.state?.staged.length) || Boolean(changes.state?.pendingConfirm)}
+                    title="修改默认动作会暂存为受控变更"
+                  >
+                    <option value="drop">设为默认丢弃</option>
+                    <option value="accept">设为默认允许</option>
+                  </select>
+                )}
               </div>
             </div>
 
@@ -426,6 +509,26 @@ export function FirewallPage() {
                             <div className="row-actions">
                               <button
                                 type="button"
+                                className="icon-btn"
+                                title={rule.managedBy ? '托管规则请先在对应页面解除' : editable ? '编辑规则（原地替换匹配条件）' : '只读访客无法编辑'}
+                                aria-label={`编辑防火墙规则 #${rule.id} ${rule.description}`}
+                                onClick={() => openFromRule(rule, true)}
+                                disabled={!editable || Boolean(rule.managedBy)}
+                              >
+                                <Pencil size={15} />
+                              </button>
+                              <button
+                                type="button"
+                                className="icon-btn"
+                                title={editable ? '复制规则为新规则' : '只读访客无法复制'}
+                                aria-label={`复制防火墙规则 #${rule.id} ${rule.description}`}
+                                onClick={() => openFromRule(rule, false)}
+                                disabled={!editable}
+                              >
+                                <Copy size={15} />
+                              </button>
+                              <button
+                                type="button"
                                 className="icon-btn danger-hover"
                                 title={editable ? '删除规则' : '只读访客无法删除'}
                                 aria-label={`删除防火墙规则 #${rule.id} ${rule.description}`}
@@ -458,17 +561,17 @@ export function FirewallPage() {
       <Modal
         open={modalOpen}
         onClose={() => { if (!saving) setModalOpen(false); }}
-        title="新建防火墙规则"
-        subtitle="规则按链与编号顺序生效。暂存后可先查看差异，再决定是否应用。"
-        icon={<ShieldCheck size={20} />}
+        title={editTarget ? `编辑防火墙规则 #${editTarget.id}` : '新建防火墙规则'}
+        subtitle={editTarget ? '保存时在同一原子批次内替换该规则编号下的全部匹配条件，启停状态与统计保持不变。' : '规则按链与编号顺序生效。可直接填写条件，也可引用可复用地址、网段、端口和 MAC 对象。'}
+        icon={editTarget ? <Pencil size={20} /> : <ShieldCheck size={20} />}
         size="lg"
         closeDisabled={saving}
         footer={
           <>
             <button type="button" className="btn btn-secondary" onClick={() => setModalOpen(false)} disabled={saving}>取消</button>
             <button type="submit" form="firewall-add-form" className="btn btn-primary" disabled={saving}>
-              {saving ? <Spinner size={15} /> : <Plus size={15} />}
-              暂存更改
+              {saving ? <Spinner size={15} /> : editTarget ? <Pencil size={15} /> : <Plus size={15} />}
+              {editTarget ? '暂存修改' : '暂存更改'}
             </button>
           </>
         }
@@ -477,7 +580,7 @@ export function FirewallPage() {
           <div className="form-grid form-grid-3">
             <label className="field">
               <span className="field-label">所属规则链 <em>*</em></span>
-              <select className="select" value={draft.chain} onChange={(event) => updateDraft('chain', event.target.value as FirewallChain)} disabled={saving}>
+              <select className="select" value={draft.chain} onChange={(event) => updateDraft('chain', event.target.value as FirewallChain)} disabled={saving || Boolean(editTarget)}>
                 {CHAINS.map((item) => <option key={item} value={item}>{CHAIN_META[item].label}（{CHAIN_META[item].short}）</option>)}
               </select>
             </label>
@@ -495,6 +598,7 @@ export function FirewallPage() {
                 <option value="any">任意协议</option>
                 <option value="tcp">TCP</option>
                 <option value="udp">UDP</option>
+                <option value="tcp_udp">TCP + UDP（同一规则匹配两种协议）</option>
                 <option value="icmp">ICMP</option>
               </select>
             </label>
@@ -521,14 +625,50 @@ export function FirewallPage() {
           </div>
           <div className="form-grid">
             <label className="field">
-              <span className="field-label">目的端口</span>
-              <input className="input mono" value={draft.destinationPort} onChange={(event) => updateDraft('destinationPort', event.target.value)} placeholder={portEnabled ? '例如 22、443' : '仅 TCP / UDP 支持端口'} inputMode="numeric" disabled={!portEnabled || saving} />
-              <span className="field-hint">单个端口，范围 1–65535；{portEnabled ? '可选' : '当前协议不支持端口匹配'}</span>
+              <span className="field-label">来源对象（地址 / 网段 / MAC）</span>
+              <select className="select" value={draft.sourceGroup} onChange={(event) => updateDraft('sourceGroup', event.target.value)} disabled={saving}>
+                <option value="">不引用来源对象</option>
+                {hostAliases.map((alias) => <option key={alias.name} value={alias.name}>@{alias.name} · {alias.description || alias.type}</option>)}
+              </select>
+              <span className="field-hint">与上方直接源地址可同时使用（AND 匹配）</span>
             </label>
             <label className="field">
-              <span className="field-label">源端口</span>
-              <input className="input mono" value={draft.sourcePort} onChange={(event) => updateDraft('sourcePort', event.target.value)} placeholder={portEnabled ? '通常留空' : '仅 TCP / UDP 支持端口'} inputMode="numeric" disabled={!portEnabled || saving} />
+              <span className="field-label">目的对象（地址 / 网段 / MAC）</span>
+              <select className="select" value={draft.destinationGroup} onChange={(event) => updateDraft('destinationGroup', event.target.value)} disabled={saving}>
+                <option value="">不引用目的对象</option>
+                {hostAliases.map((alias) => <option key={alias.name} value={alias.name}>@{alias.name} · {alias.description || alias.type}</option>)}
+              </select>
+              <span className="field-hint">适合多台服务器或整个网段的复用策略</span>
+            </label>
+          </div>
+          <div className="form-grid">
+            <label className="field">
+              <span className="field-label">目的端口 / 范围 / 列表</span>
+              <input className="input mono" value={draft.destinationPort} onChange={(event) => updateDraft('destinationPort', event.target.value)} placeholder={portEnabled ? '例如 443 或 80,443,8000-8080' : '仅 TCP / UDP 支持端口'} spellCheck={false} disabled={!portEnabled || saving} />
+              <span className="field-hint">支持单端口、start-end 范围及逗号列表（最多 16 项）；{portEnabled ? '可选' : '当前协议不支持端口匹配'}</span>
+            </label>
+            <label className="field">
+              <span className="field-label">源端口 / 范围 / 列表</span>
+              <input className="input mono" value={draft.sourcePort} onChange={(event) => updateDraft('sourcePort', event.target.value)} placeholder={portEnabled ? '通常留空' : '仅 TCP / UDP 支持端口'} spellCheck={false} disabled={!portEnabled || saving} />
               <span className="field-hint">通常无需限制客户端源端口</span>
+            </label>
+          </div>
+          <div className="form-grid">
+            <label className="field">
+              <span className="field-label">目的端口对象</span>
+              <select className="select" value={draft.destinationPortGroup} onChange={(event) => updateDraft('destinationPortGroup', event.target.value)} disabled={!portEnabled || saving}>
+                <option value="">不引用端口对象</option>
+                {portAliases.map((alias) => <option key={alias.name} value={alias.name}>@{alias.name} · {alias.members.join(', ').slice(0, 46)}</option>)}
+              </select>
+              <span className="field-hint">从“对象库”维护可复用服务端口集合</span>
+            </label>
+            <label className="field">
+              <span className="field-label">源端口对象</span>
+              <select className="select" value={draft.sourcePortGroup} onChange={(event) => updateDraft('sourcePortGroup', event.target.value)} disabled={!portEnabled || saving}>
+                <option value="">不引用源端口对象</option>
+                {portAliases.map((alias) => <option key={alias.name} value={alias.name}>@{alias.name} · {alias.description || '端口对象'}</option>)}
+              </select>
+              <span className="field-hint">高级场景：按客户端源端口集合匹配</span>
             </label>
           </div>
 
@@ -542,7 +682,7 @@ export function FirewallPage() {
 
           {formError && <Notice tone="danger">{formError}</Notice>}
           <Notice tone="info" compact>
-            新规则会追加到{CHAIN_META[draft.chain].label}链的可用编号。{draft.action !== 'accept' ? '丢弃或拒绝规则可能在应用后立即中断匹配流量，请仔细核对源、目的地址与端口。' : '允许规则只对匹配的流量放行，不会改变当前链的默认动作。'}
+            {editTarget ? `将原地替换规则 #${editTarget.id} 的全部匹配条件，启停状态保持不变；应用仍需管理员确认。` : `新规则会追加到${CHAIN_META[draft.chain].label}链的可用编号。`}{draft.action !== 'accept' ? ' 丢弃或拒绝规则可能在应用后立即中断匹配流量，请仔细核对源、目的地址、对象与端口。' : ' 允许规则只对匹配的流量放行，不会改变当前链的默认动作。'} {draft.sourceGroup || draft.destinationGroup || draft.sourcePortGroup || draft.destinationPortGroup ? '所选对象当前成员可在对象库查看；修改对象成员会影响所有引用它的规则。' : ''}
           </Notice>
         </form>
       </Modal>

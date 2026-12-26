@@ -110,6 +110,22 @@ export interface OverviewData {
 
 export type FirewallChain = 'forward' | 'input' | 'output';
 export type FirewallAction = 'accept' | 'drop' | 'reject';
+export type FirewallAliasType = 'address' | 'network' | 'port' | 'mac';
+
+export interface FirewallAliasRef {
+  type: FirewallAliasType;
+  name: string;
+}
+
+/** Reusable firewall object (VyOS firewall group) referenced by rules. */
+export interface FirewallAlias {
+  name: string;
+  type: FirewallAliasType;
+  description: string;
+  members: string[];
+  usedBy: number;
+  createdAt: number | null;
+}
 
 export interface FirewallRule {
   id: number;
@@ -120,6 +136,11 @@ export interface FirewallRule {
   sourcePort: string | null;
   destination: string | null;
   destinationPort: string | null;
+  /** Reusable host/network/MAC groups and TCP/UDP port groups. */
+  sourceGroup?: FirewallAliasRef | null;
+  destinationGroup?: FirewallAliasRef | null;
+  sourcePortGroup?: FirewallAliasRef | null;
+  destinationPortGroup?: FirewallAliasRef | null;
   enabled: boolean;
   log: boolean;
   hits: number | null;
@@ -140,6 +161,7 @@ export interface FirewallChainState {
 export interface FirewallData {
   mode: OperatingMode;
   chains: Record<FirewallChain, FirewallChainState>;
+  aliases: FirewallAlias[];
   blockedToday: number | null;
   totalHits: number | null;
   stateful: { established: number; related: number; invalid: number } | null;
@@ -437,12 +459,23 @@ export interface FirewallRuleDraft {
   chain: FirewallChain;
   description: string;
   action: FirewallAction;
-  protocol: 'any' | 'tcp' | 'udp' | 'icmp';
+  protocol: 'any' | 'tcp' | 'udp' | 'tcp_udp' | 'icmp';
   source?: string;
   destination?: string;
   destinationPort?: string;
   sourcePort?: string;
+  sourceGroup?: FirewallAliasRef | null;
+  destinationGroup?: FirewallAliasRef | null;
+  sourcePortGroup?: FirewallAliasRef | null;
+  destinationPortGroup?: FirewallAliasRef | null;
   log: boolean;
+}
+
+export interface FirewallAliasDraft {
+  name: string;
+  type: FirewallAliasType;
+  description?: string;
+  members: string[];
 }
 
 export interface NatRuleDraft {
@@ -471,8 +504,13 @@ export interface ReservationDraft {
 
 export type ChangeInput =
   | { type: 'firewall.rule.add'; payload: FirewallRuleDraft }
+  | { type: 'firewall.rule.edit'; payload: FirewallRuleDraft & { id: number } }
   | { type: 'firewall.rule.toggle'; payload: { chain: FirewallChain; id: number; enabled: boolean } }
   | { type: 'firewall.rule.delete'; payload: { chain: FirewallChain; id: number } }
+  | { type: 'firewall.chain.default.set'; payload: { chain: FirewallChain; defaultAction: 'accept' | 'drop' } }
+  | { type: 'firewall.alias.add'; payload: FirewallAliasDraft }
+  | { type: 'firewall.alias.update'; payload: FirewallAliasDraft }
+  | { type: 'firewall.alias.delete'; payload: { name: string } }
   | { type: 'nat.rule.add'; payload: NatRuleDraft }
   | { type: 'nat.rule.toggle'; payload: { id: number; enabled: boolean } }
   | { type: 'nat.rule.delete'; payload: { id: number } }
@@ -529,6 +567,27 @@ export interface SearchResults {
   rules: { chain: FirewallChain; id: number; description: string; action: string }[];
   routes: { destination: string; nextHop: string }[];
   flows: { id: number; label: string; ts: number }[];
+}
+
+// ── Network diagnostics ─────────────────────────────────────────────────────
+
+export type DiagnosticKind = 'ping' | 'traceroute' | 'dns' | 'tcp';
+export type DnsRecordType = 'A' | 'AAAA' | 'CNAME' | 'MX' | 'TXT' | 'NS';
+
+export interface DiagnosticResult {
+  kind: DiagnosticKind;
+  target: string;
+  mode: OperatingMode;
+  /** Whether the result is synthetic (demo) or was measured from the console host. */
+  source: 'demo-simulator' | 'console-host';
+  simulated: boolean;
+  ok: boolean;
+  startedAt: number;
+  durationMs: number;
+  summary: string;
+  fields: { label: string; value: string }[];
+  lines: string[];
+  error: string | null;
 }
 
 export interface ApiErrorShape {

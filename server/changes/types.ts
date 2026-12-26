@@ -1,6 +1,7 @@
 import type {
   ChangeRecord,
   DhcpReservation,
+  FirewallAlias,
   FirewallChain,
   FirewallRule,
   NatRule,
@@ -17,8 +18,13 @@ export type ActionFirewallRule = FirewallRule & { chain: FirewallChain };
 
 export type ChangeAction =
   | { type: 'firewall.rule.add'; payload: { rule: ActionFirewallRule } }
+  | { type: 'firewall.rule.edit'; payload: { rule: ActionFirewallRule; previous: ActionFirewallRule } }
   | { type: 'firewall.rule.toggle'; payload: { chain: FirewallChain; id: number; enabled: boolean } }
   | { type: 'firewall.rule.delete'; payload: { chain: FirewallChain; id: number } }
+  | { type: 'firewall.chain.default.set'; payload: { chain: FirewallChain; defaultAction: 'accept' | 'drop' } }
+  | { type: 'firewall.alias.add'; payload: { alias: FirewallAlias } }
+  | { type: 'firewall.alias.update'; payload: { alias: FirewallAlias; previous: FirewallAlias } }
+  | { type: 'firewall.alias.delete'; payload: { alias: FirewallAlias } }
   | { type: 'nat.rule.add'; payload: { rule: NatRule } }
   | { type: 'nat.rule.toggle'; payload: { id: number; enabled: boolean } }
   | { type: 'nat.rule.delete'; payload: { id: number } }

@@ -159,9 +159,12 @@ WantedBy=multi-user.target
 
 | 动作 | VyOS 操作节点 |
 | --- | --- |
-| 防火墙规则新增 | `firewall ipv4 <chain> filter rule <id> action/description/protocol/source/destination/log` |
+| 防火墙规则新增 | `firewall ipv4 <chain> filter rule <id> action/description/protocol/source/destination/log`；协议支持 `tcp_udp`，端口支持范围/逗号列表，`source/destination group …` 引用对象 |
+| 防火墙规则编辑 | 同一原子 `/configure` 批次先 `delete firewall ipv4 <chain> filter rule <id>`，再写入新的完整匹配条件；编号与启停状态保持，托管规则拒绝编辑 |
 | 防火墙规则启停 | `firewall ipv4 <chain> filter rule <id> disable` 的 `delete` / 无值 `set` |
 | 防火墙规则删除 | `delete firewall ipv4 <chain> filter rule <id>` |
+| 链默认动作 | `firewall ipv4 <chain> filter default-action <accept|drop>`，仅支持 `accept` / `drop`，作为独立高影响变更预览 |
+| 防火墙对象新增/更新/删除 | `firewall group address-group|network-group|port-group|mac-group <name> description/<member>`；更新只对增删成员和描述变化生成 `set`/`delete`，删除前检查控制台可识别规则的引用计数 |
 | 端口转发新增 | `nat destination rule <id> description/protocol/inbound-interface/destination port/translation address+port/source address` |
 | 端口转发启停 / 删除 | `nat destination rule <id> disable` / 整条规则 |
 | 静态路由新增 | `protocols static route <cidr> next-hop/description` |
@@ -219,6 +222,7 @@ WantedBy=multi-user.target
 - 配置快照中的敏感字段采用规则脱敏（密码、密钥、令牌、community、容器环境变量等）；可能仍有未识别的自定义密钥节点或拓扑信息，因此仍仅限管理员访问，下载文件需妥善保管。
 - 仅覆盖 IPv4 防火墙过滤、目的 NAT、MASQUERADE、静态路由、接口描述、DHCP 静态保留等受控子集；不支持配置地址、接口启停、动态路由、VPN、QoS、防火墙组 / 集合、NAT66 等。
 - 不采集 CPU / 内存 / 磁盘 / 温度 / 负载 / 服务状态 / 在线终端 / DHCP 租约 / 安全事件；安全评分在实时模式为 `null`。实时模式的安全中心只根据带标记的封禁规则还原活动封禁，不能执行终端隔离或事件状态切换。
+- 网络诊断在实时模式由 Vantage 控制台主机执行，不是 VyOS 路由器本地 op-mode：Ping/Traceroute 依赖主机系统命令，结果受主机网络位置、防火墙、DNS 与路由影响，不能据此断言路由器本机视角一定相同。仅管理员/操作员可调用，输入严格限制为 IP/主机名，原生探测不调用 shell，结果写入审计。
 - 流量审计不是 DPI 引擎：它负责存储、检索、聚合、展示与导出归一化流记录；域名、应用识别、风险与情报命中依赖外部数据源。
 - 实时模式的规则状态（命中次数、字节、最近命中时间）不读取；显示为空或 `null`，不会模拟。
 - 认证为本地账号 + 会话 Cookie；尚未提供 MFA、OIDC / LDAP / RADIUS 单点登录。演示模式默认 `admin/admin` 仅为本机便捷测试；实时模式不继承演示账号，仍要求至少 12 位管理员密码。攻防演练的修复与残余风险见[安全审查报告](SECURITY-REVIEW.md)。

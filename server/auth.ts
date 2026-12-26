@@ -229,6 +229,8 @@ export class LoginRateGate {
     private readonly maxRequests = 30,
     private readonly windowMs = 60_000,
     private readonly maxEntries = 10_000,
+    private readonly limitedCode = 'LOGIN_RATE_LIMITED',
+    private readonly limitedMessage = '登录请求过于频繁，请稍后重试。',
   ) {}
 
   consume(key: string): void {
@@ -240,7 +242,7 @@ export class LoginRateGate {
           if (now - window.start >= this.windowMs) this.windows.delete(existing);
         }
         if (this.windows.size >= this.maxEntries) {
-          throw new AppError(429, 'LOGIN_RATE_LIMITED', '登录请求过于频繁，请稍后重试。', { retryAfter: Math.ceil(this.windowMs / 1000) });
+          throw new AppError(429, this.limitedCode, this.limitedMessage, { retryAfter: Math.ceil(this.windowMs / 1000) });
         }
       }
       entry = { start: now, count: 0 };
@@ -248,7 +250,7 @@ export class LoginRateGate {
     }
     if (entry.count >= this.maxRequests) {
       const retryAfter = Math.max(1, Math.ceil((entry.start + this.windowMs - now) / 1000));
-      throw new AppError(429, 'LOGIN_RATE_LIMITED', '登录请求过于频繁，请稍后重试。', { retryAfter });
+      throw new AppError(429, this.limitedCode, this.limitedMessage, { retryAfter });
     }
     entry.count += 1;
   }

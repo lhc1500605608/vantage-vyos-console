@@ -3,6 +3,7 @@ import type {
   DhcpPool,
   DhcpReservation,
   DnsUpstream,
+  FirewallAlias,
   FirewallChain,
   FirewallChainState,
   FirewallRule,
@@ -27,6 +28,7 @@ export interface DemoState {
   };
   interfaces: InterfaceInfo[];
   firewall: Record<FirewallChain, FirewallChainState>;
+  firewallAliases: FirewallAlias[];
   nat: { rules: NatRule[]; masquerade: { enabled: boolean; interfaceName: string | null } };
   routes: StaticRoute[];
   clients: ReturnType<typeof seedClients>;
@@ -46,6 +48,10 @@ function rule(now: number, input: Partial<FirewallRule> & Pick<FirewallRule, 'id
     sourcePort: null,
     destination: null,
     destinationPort: null,
+    sourceGroup: null,
+    destinationGroup: null,
+    sourcePortGroup: null,
+    destinationPortGroup: null,
     enabled: true,
     log: false,
     hits: 0,
@@ -167,6 +173,41 @@ export function createSeedState(now: number): DemoState {
     },
   ];
 
+  const firewallAliases: FirewallAlias[] = [
+    {
+      name: 'OFFICE_NETS',
+      type: 'network',
+      description: '办公网与 VPN 客户端地址池',
+      members: ['10.10.10.0/24', '10.88.0.0/24'],
+      usedBy: 0,
+      createdAt: now - 60 * DAY,
+    },
+    {
+      name: 'WEB_PORTS',
+      type: 'port',
+      description: '常见 Web 与备用 HTTPS 端口',
+      members: ['80', '443', '8080-8443'],
+      usedBy: 0,
+      createdAt: now - 45 * DAY,
+    },
+    {
+      name: 'ADMIN_WORKSTATIONS',
+      type: 'address',
+      description: '允许管理路由器的运维终端',
+      members: ['10.10.10.50', '10.10.10.51', '10.88.0.10-10.88.0.20'],
+      usedBy: 0,
+      createdAt: now - 30 * DAY,
+    },
+    {
+      name: 'PRINTFARM_MACS',
+      type: 'mac',
+      description: '办公区打印机网卡',
+      members: ['A8:60:B6:1C:4E:31'],
+      usedBy: 0,
+      createdAt: now - 20 * DAY,
+    },
+  ];
+
   const firewall: Record<FirewallChain, FirewallChainState> = {
     forward: {
       name: 'forward',
@@ -202,6 +243,18 @@ export function createSeedState(now: number): DemoState {
           hits: 12_846,
           bytes: 8.4e7,
           lastHitAt: now - 180_000,
+        }),
+        rule(now, {
+          id: 35,
+          description: '办公网访问 Web 服务（对象引用示例）',
+          action: 'accept',
+          protocol: 'tcp_udp',
+          sourceGroup: { type: 'network', name: 'OFFICE_NETS' },
+          destinationPortGroup: { type: 'port', name: 'WEB_PORTS' },
+          log: false,
+          hits: 3_624_910,
+          bytes: 2.16e12,
+          lastHitAt: now - 5_000,
         }),
         rule(now, {
           id: 40,
@@ -677,6 +730,7 @@ export function createSeedState(now: number): DemoState {
     },
     interfaces,
     firewall,
+    firewallAliases,
     nat: { rules: natRules, masquerade: { enabled: true, interfaceName: 'eth0' } },
     routes,
     clients,

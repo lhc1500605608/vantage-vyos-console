@@ -1,5 +1,12 @@
-import type { FirewallChain, FirewallRule } from '../../shared/types';
+import type { FirewallAliasType, FirewallChain, FirewallRule } from '../../shared/types';
 import type { ChangeAction, VyosOp } from './types';
+
+export const FIREWALL_ALIAS_VYOS: Record<FirewallAliasType, { group: string; member: string; label: string }> = {
+  address: { group: 'address-group', member: 'address', label: '地址对象' },
+  network: { group: 'network-group', member: 'network', label: '网段对象' },
+  port: { group: 'port-group', member: 'port', label: '端口对象' },
+  mac: { group: 'mac-group', member: 'mac-address', label: 'MAC 对象' },
+};
 
 export const CHAIN_LABELS: Record<FirewallChain, string> = {
   forward: '转发过滤',
@@ -37,6 +44,10 @@ function firewallRuleOps(chain: FirewallChain, rule: FirewallRule): VyosOp[] {
   if (rule.sourcePort) ops.push(set([...base, 'source', 'port'], rule.sourcePort));
   if (rule.destination) ops.push(set([...base, 'destination', 'address'], rule.destination));
   if (rule.destinationPort) ops.push(set([...base, 'destination', 'port'], rule.destinationPort));
+  if (rule.sourceGroup) ops.push(set([...base, 'source', 'group', FIREWALL_ALIAS_VYOS[rule.sourceGroup.type].group], rule.sourceGroup.name));
+  if (rule.destinationGroup) ops.push(set([...base, 'destination', 'group', FIREWALL_ALIAS_VYOS[rule.destinationGroup.type].group], rule.destinationGroup.name));
+  if (rule.sourcePortGroup) ops.push(set([...base, 'source', 'group', 'port-group'], rule.sourcePortGroup.name));
+  if (rule.destinationPortGroup) ops.push(set([...base, 'destination', 'group', 'port-group'], rule.destinationPortGroup.name));
   if (rule.log) ops.push(set([...base, 'log']));
   if (!rule.enabled) ops.push(set([...base, 'disable']));
   return ops;
@@ -50,6 +61,10 @@ function firewallRuleDiff(chain: FirewallChain, rule: FirewallRule): string[] {
   if (rule.sourcePort) lines.push(`+ set ${base} source port ${q(rule.sourcePort)}`);
   if (rule.destination) lines.push(`+ set ${base} destination address ${q(rule.destination)}`);
   if (rule.destinationPort) lines.push(`+ set ${base} destination port ${q(rule.destinationPort)}`);
+  if (rule.sourceGroup) lines.push(`+ set ${base} source group ${FIREWALL_ALIAS_VYOS[rule.sourceGroup.type].group} ${q(rule.sourceGroup.name)}`);
+  if (rule.destinationGroup) lines.push(`+ set ${base} destination group ${FIREWALL_ALIAS_VYOS[rule.destinationGroup.type].group} ${q(rule.destinationGroup.name)}`);
+  if (rule.sourcePortGroup) lines.push(`+ set ${base} source group port-group ${q(rule.sourcePortGroup.name)}`);
+  if (rule.destinationPortGroup) lines.push(`+ set ${base} destination group port-group ${q(rule.destinationPortGroup.name)}`);
   if (rule.log) lines.push(`+ set ${base} log`);
   if (!rule.enabled) lines.push(`+ set ${base} disable`);
   return lines;
@@ -65,6 +80,38 @@ export function operationsForAction(action: ChangeAction, dialect: OperationDial
   switch (action.type) {
     case 'firewall.rule.add':
       return firewallRuleOps(action.payload.rule.chain, action.payload.rule);
+    case 'firewall.rule.edit': {
+      const { chain, id } = action.payload.rule;
+      // Replacing one rule keeps its position/number: VyOS applies the delete+set batch atomically.
+      return [del(['firewall', 'ipv4', chain, 'filter', 'rule', String(id)]), ...firewallRuleOps(chain, action.payload.rule)];
+    }
+    case 'firewall.chain.default.set':
+      return [set(['firewall', 'ipv4', action.payload.chain, 'filter', 'default-action'], action.payload.defaultAction)];
+    case 'firewall.alias.add': {
+      const alias = action.payload.alias;
+      const meta = FIREWALL_ALIAS_VYOS[alias.type];
+      const base = ['firewall', 'group', meta.group, alias.name];
+      const ops: VyosOp[] = [];
+      if (alias.description) ops.push(set([...base, 'description'], alias.description));
+      for (const member of alias.members) ops.push(set([...base, meta.member], member));
+      return ops;
+    }
+    case 'firewall.alias.update': {
+      const { alias, previous } = action.payload;
+      const meta = FIREWALL_ALIAS_VYOS[alias.type];
+      const base = ['firewall', 'group', meta.group, alias.name];
+      const ops: VyosOp[] = [];
+      if (alias.description !== previous.description) {
+        ops.push(alias.description ? set([...base, 'description'], alias.description) : del([...base, 'description']));
+      }
+      for (const member of previous.members) if (!alias.members.includes(member)) ops.push(del([...base, meta.member, member]));
+      for (const member of alias.members) if (!previous.members.includes(member)) ops.push(set([...base, meta.member], member));
+      return ops;
+    }
+    case 'firewall.alias.delete': {
+      const alias = action.payload.alias;
+      return [del(['firewall', 'group', FIREWALL_ALIAS_VYOS[alias.type].group, alias.name])];
+    }
     case 'firewall.rule.toggle': {
       const { chain, id, enabled } = action.payload;
       const path = ['firewall', 'ipv4', chain, 'filter', 'rule', String(id), 'disable'];
@@ -159,6 +206,42 @@ export function diffForAction(action: ChangeAction, dialect: OperationDialect = 
     case 'firewall.rule.add':
       lines.push(...firewallRuleDiff(action.payload.rule.chain, action.payload.rule));
       break;
+    case 'firewall.rule.edit': {
+      const { rule } = action.payload;
+      lines.push(`~ 修改防火墙规则 #${rule.id}（${CHAIN_LABELS[rule.chain]}，原地替换全部匹配条件）`);
+      lines.push(...firewallRuleDiff(rule.chain, rule).map((line) => line.replace(/^\+ set /, '~ set ')));
+      break;
+    }
+    case 'firewall.chain.default.set':
+      lines.push(`~ 将${CHAIN_LABELS[action.payload.chain]}链默认动作设为 ${q(action.payload.defaultAction)}`);
+      lines.push(`~ set firewall ipv4 ${action.payload.chain} filter default-action ${q(action.payload.defaultAction)}`);
+      break;
+    case 'firewall.alias.add': {
+      const alias = action.payload.alias;
+      const meta = FIREWALL_ALIAS_VYOS[alias.type];
+      const base = `firewall group ${meta.group} ${alias.name}`;
+      if (alias.description) lines.push(`+ set ${base} description ${q(alias.description)}`);
+      for (const member of alias.members) lines.push(`+ set ${base} ${meta.member} ${q(member)}`);
+      break;
+    }
+    case 'firewall.alias.update': {
+      const { alias, previous } = action.payload;
+      const meta = FIREWALL_ALIAS_VYOS[alias.type];
+      const base = `firewall group ${meta.group} ${alias.name}`;
+      lines.push(`~ 更新防火墙对象 ${alias.name}（${meta.label}）`);
+      if (alias.description !== previous.description) {
+        lines.push(alias.description ? `~ set ${base} description ${q(alias.description)}` : `- delete ${base} description`);
+      }
+      for (const member of previous.members) if (!alias.members.includes(member)) lines.push(`- delete ${base} ${meta.member} ${q(member)}`);
+      for (const member of alias.members) if (!previous.members.includes(member)) lines.push(`+ set ${base} ${meta.member} ${q(member)}`);
+      break;
+    }
+    case 'firewall.alias.delete': {
+      const alias = action.payload.alias;
+      const meta = FIREWALL_ALIAS_VYOS[alias.type];
+      lines.push(`- delete firewall group ${meta.group} ${alias.name}`);
+      break;
+    }
     case 'firewall.rule.toggle': {
       const { chain, id, enabled } = action.payload;
       lines.push(`~ ${enabled ? '启用' : '禁用'}防火墙规则 #${id}（${CHAIN_LABELS[chain]}）`);

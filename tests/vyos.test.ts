@@ -8,6 +8,7 @@ import {
   VyosRouterService,
   parseDhcp,
   parseFirewall,
+  parseFirewallAliases,
   parseInterfaces,
   parseNat,
   parseRoutes,
@@ -63,6 +64,11 @@ const FIXTURE = {
     wireguard: { wg0: { address: ['10.88.0.1/24'], description: 'Remote access', mtu: '1420' } },
   },
   firewall: {
+    group: {
+      'address-group': { ADMINS: { description: 'Admin hosts', address: ['10.10.10.50', '10.10.10.51-10.10.10.55'] } },
+      'network-group': { LAN_NETS: { network: '10.10.10.0/24' } },
+      'port-group': { WEB: { port: ['443', '8080-8443'] } },
+    },
     ipv4: {
       forward: {
         filter: {
@@ -72,8 +78,8 @@ const FIXTURE = {
               action: 'accept',
               description: 'Office out',
               protocol: 'tcp',
-              source: { address: '10.10.10.0/24' },
-              destination: { port: '443' },
+              source: { address: '10.10.10.0/24', group: { 'address-group': 'ADMINS', 'port-group': 'WEB' } },
+              destination: { port: '443', group: { 'network-group': 'LAN_NETS' } },
               log: null,
             },
             '20': { action: 'drop', description: '[VP:sec:grp-abc] 安全封禁 · 恶意来源', source: '203.0.113.9' },
@@ -232,6 +238,16 @@ test('live config parser: interfaces, firewall tags, NAT, routes and DHCP', () =
   assert.equal(rule10.destinationPort, '443');
   assert.equal(rule10.log, true);
   assert.equal(rule10.hits, null);
+  assert.deepEqual(rule10.sourceGroup, { type: 'address', name: 'ADMINS' });
+  assert.deepEqual(rule10.sourcePortGroup, { type: 'port', name: 'WEB' });
+  assert.deepEqual(rule10.destinationGroup, { type: 'network', name: 'LAN_NETS' });
+  assert.equal(rule10.destinationPortGroup, null);
+  const aliases = parseFirewallAliases(FIXTURE);
+  assert.deepEqual(aliases.map((alias) => [alias.type, alias.name, alias.members]), [
+    ['address', 'ADMINS', ['10.10.10.50', '10.10.10.51-10.10.10.55']],
+    ['network', 'LAN_NETS', ['10.10.10.0/24']],
+    ['port', 'WEB', ['443', '8080-8443']],
+  ]);
   const rule20 = firewall.chains.forward.rules[1];
   assert.equal(rule20.description, '安全封禁 · 恶意来源');
   assert.equal(rule20.managedBy, 'security');
