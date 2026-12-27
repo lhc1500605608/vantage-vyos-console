@@ -1,12 +1,9 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import {
-  Activity,
   AlertTriangle,
   ArrowDown,
   ArrowUp,
-  Ban,
   Copy,
-  Info,
   KeyRound,
   Laptop,
   Lock,
@@ -213,6 +210,7 @@ function WireGuardInterfaceCard({
   iface,
   now,
   editable,
+  telemetry,
   onCopy,
   onAdd,
   onEdit,
@@ -221,13 +219,14 @@ function WireGuardInterfaceCard({
   iface: WireGuardInterface;
   now: number;
   editable: boolean;
+  telemetry: boolean;
   onCopy: CopyHandler;
   onAdd: (interfaceName: string) => void;
   onEdit: (iface: WireGuardInterface, peer: WireGuardPeer) => void;
   onDelete: (iface: WireGuardInterface, peer: WireGuardPeer) => void;
 }) {
   const stats = summarizePeers(iface.peers, now);
-  const idleCount = iface.peers.length - stats.active - stats.disabled;
+  const enabledCount = iface.peers.length - stats.disabled;
   const publicKey = iface.publicKey;
 
   return (
@@ -242,9 +241,13 @@ function WireGuardInterfaceCard({
           <p>{iface.description || '未填写接口描述'}</p>
         </div>
         <div className="vpn-iface-counts" aria-label="对等端统计">
-          <span className="vpn-count-pill"><Users size={13} aria-hidden="true" />对等端 <strong>{iface.peers.length}</strong></span>
-          <span className="vpn-count-pill is-active"><Activity size={13} aria-hidden="true" />近期活跃 <strong>{stats.active}</strong></span>
-          {stats.disabled > 0 && <span className="vpn-count-pill is-disabled"><Ban size={13} aria-hidden="true" />已禁用 <strong>{stats.disabled}</strong></span>}
+          <span>对等端 <strong>{iface.peers.length}</strong></span>
+          {telemetry ? (
+            <span className="is-active">近期活跃 <strong>{stats.active}</strong></span>
+          ) : (
+            <span>已启用 <strong>{enabledCount}</strong></span>
+          )}
+          {stats.disabled > 0 && <span className="is-disabled">已禁用 <strong>{stats.disabled}</strong></span>}
         </div>
       </header>
 
@@ -297,15 +300,8 @@ function WireGuardInterfaceCard({
       <div className="vpn-peers-head">
         <div className="vpn-peers-title">
           <h3><Users size={15} aria-hidden="true" />对等端<span className="table-count">{iface.peers.length}</span></h3>
-          <span className="vpn-peers-note">活跃判定：已启用且 3 分钟内有握手</span>
+          <span className="vpn-peers-note">{telemetry ? '活跃：已启用且 3 分钟内有握手' : '运行时遥测未采集 · 握手与流量显示为 —'}</span>
         </div>
-        {iface.peers.length > 0 && (
-          <div className="vpn-peers-legend" aria-label="对等端状态图例">
-            <span className="vpn-legend-item"><i className="vpn-dot is-online" aria-hidden="true" />活跃 <strong>{stats.active}</strong></span>
-            <span className="vpn-legend-item"><i className="vpn-dot is-idle" aria-hidden="true" />无近期握手 <strong>{idleCount}</strong></span>
-            <span className="vpn-legend-item"><i className="vpn-dot is-disabled" aria-hidden="true" />已禁用 <strong>{stats.disabled}</strong></span>
-          </div>
-        )}
       </div>
 
       {iface.peers.length === 0 ? (
@@ -348,6 +344,8 @@ function WireGuardInterfaceCard({
                         <strong className="mono vpn-peer-name">{peer.name}</strong>
                         {!peer.enabled ? (
                           <Badge tone="neutral">已禁用</Badge>
+                        ) : !telemetry ? (
+                          <Badge tone="neutral">已启用</Badge>
                         ) : active ? (
                           <Badge tone="success" dot>活跃</Badge>
                         ) : (
@@ -381,7 +379,7 @@ function WireGuardInterfaceCard({
                         </span>
                       </div>
                     </td>
-                    <td data-label="最近握手"><TimeStack ts={peer.latestHandshakeAt} now={now} emptyLabel="尚无握手" /></td>
+                    <td data-label="最近握手"><TimeStack ts={peer.latestHandshakeAt} now={now} emptyLabel={telemetry ? '尚无握手' : '未采集'} /></td>
                     <td data-label="收 / 发流量"><TrafficLines rx={peer.rxBytes} tx={peer.txBytes} /></td>
                     <td className="vpn-cell-actions" data-label="操作">
                       <div className="row-actions">
@@ -420,62 +418,45 @@ function WireGuardInterfaceCard({
 
 function TailscaleBoundary() {
   return (
-    <section className="vpn-note-card" aria-label="Tailscale 只读边界">
-      <span className="vpn-note-icon" aria-hidden="true"><Lock size={18} /></span>
-      <div className="vpn-note-copy">
-        <h3>只读边界：状态可查看，变更在 Tailscale 侧完成</h3>
-        <p>Tailscale 的登录与退出、exit node、subnet router、MagicDNS 与 ACL 等变更，仍需在主机 <code>tailscale</code> CLI 或 Tailscale 管理控制台完成。Vantage 不提供登录、退出或节点控制按钮，不保存 auth key 或任何令牌，也不会向页面返回任何私钥。</p>
-        <p>如需让容器宿主加入 tailnet，App Center 另行提供 userspace 容器模板；本页只读状态仍读取自运行 Vantage 的控制台主机。</p>
-      </div>
-    </section>
+    <p className="vpn-footnote">
+      <Lock size={13} aria-hidden="true" />
+      <span>只读：状态读取自控制台主机，登录、退出与节点变更请在 <code>tailscale</code> CLI 或管理控制台完成。</span>
+    </p>
   );
 }
 
 function TailscaleView({ data, now, onCopy }: { data: TailscaleStatus; now: number; onCopy: CopyHandler }) {
-  const simulated = data.simulated || data.mode === 'demo' || data.source === 'demo-simulator';
   const stateMeta = TS_STATE_META[data.backendState] ?? TS_STATE_META.Unknown;
   const unavailable = !data.available || Boolean(data.error);
-  const modeNotice = simulated ? (
-    <Notice tone="info" title="演示模式 · 合成 tailnet 状态">
-      演示模式：合成 tailnet 状态，未连接真实 tailscaled 或 Tailscale 网络。本页的版本、节点、握手、密钥到期与流量均为模拟数据，不代表任何真实设备。
-    </Notice>
-  ) : (
-    <Notice tone="info" title="只读状态 · 来自控制台主机">
-      以下状态由安装 Vantage 的控制台主机读取：固定执行只读命令 <code>tailscale status --json</code>，不经过 shell，因此 Vantage 必须与 <code>tailscaled</code> 运行在同一台主机。它不是 VyOS 配置 API，不写入路由器配置，也不会返回或保存任何 Tailscale 私钥、auth key 或访问令牌。
-    </Notice>
-  );
 
   if (unavailable) {
     return (
       <>
-        {modeNotice}
         <section className="card vpn-ts-unavailable" aria-label="Tailscale 状态不可用">
           <div className="vpn-ts-unavail-head">
-            <span className="vpn-ts-unavail-icon" aria-hidden="true"><AlertTriangle size={21} /></span>
+            <span className="vpn-ts-unavail-icon" aria-hidden="true"><AlertTriangle size={19} /></span>
             <div className="vpn-ts-unavail-copy">
-              <span className="vpn-ts-kicker">Tailscale · BackendState</span>
               <div className="vpn-ts-unavail-title">
-                <h2>无法读取 Tailscale 状态</h2>
-                <Badge tone="warning" dot>{data.backendState}</Badge>
+                <h2>Tailscale 不可用</h2>
               </div>
-              <p>{data.error || 'tailscale CLI 未返回可用的本机状态。'}</p>
+              <p>{data.error || '未返回可用的本机 Tailscale 状态。'}</p>
             </div>
           </div>
           <dl className="vpn-ts-base">
-            <div><dt>BackendState</dt><dd className="mono">{data.backendState}</dd></div>
+            <div><dt>后端状态</dt><dd className="mono">{data.backendState}</dd></div>
             <div><dt>版本</dt><dd className="mono">{data.version ?? '—'}</dd></div>
             <div><dt>读取来源</dt><dd className="mono">{data.source}</dd></div>
             <div><dt>最近读取</dt><dd className="mono">{formatTime(data.fetchedAt, true)}</dd></div>
           </dl>
-          <div className="vpn-ts-troubleshoot">
-            <h3>排查建议</h3>
+          <details className="vpn-ts-troubleshoot">
+            <summary>排查建议</summary>
             <ul>
               <li>确认控制台主机已安装 Tailscale，且 <code>tailscale</code> 位于运行 Vantage 的进程 <code>PATH</code> 中。</li>
               <li>确认 <code>tailscaled</code> 正在同一台主机运行，并且运行 Vantage 的用户有权限执行 CLI 与访问 tailscaled socket。</li>
               <li>若 <code>tailscale</code> 不在 <code>PATH</code>，可在服务环境中通过 <code>TAILSCALE_BIN</code> 指定可执行文件的完整路径，然后重启 Vantage 服务。</li>
               <li>本集成只读执行固定命令，不会尝试登录、启动或修改 Tailscale；认证与节点设置请在主机 CLI 或 Tailscale 管理控制台完成。</li>
             </ul>
-          </div>
+          </details>
         </section>
         <TailscaleBoundary />
       </>
@@ -488,16 +469,14 @@ function TailscaleView({ data, now, onCopy }: { data: TailscaleStatus; now: numb
 
   return (
     <>
-      {modeNotice}
       {data.health.map((item, index) => (
         <Notice key={`${index}-${item}`} tone="warning">{item}</Notice>
       ))}
 
       <section className="card vpn-ts-hero" aria-label="Tailscale 后端概览">
         <div className="vpn-ts-hero-top">
-          <span className="vpn-ts-hero-icon" aria-hidden="true"><Network size={22} /></span>
+          <span className="vpn-ts-hero-icon" aria-hidden="true"><Network size={20} /></span>
           <div className="vpn-ts-state">
-            <span className="vpn-ts-kicker">BackendState</span>
             <div className="vpn-ts-state-line">
               <h2>{stateMeta.label}</h2>
               <Badge tone={stateMeta.tone} dot>{data.backendState}</Badge>
@@ -581,24 +560,16 @@ function TailscaleView({ data, now, onCopy }: { data: TailscaleStatus; now: numb
                   </dd>
                 </div>
               </dl>
-              <div className="vpn-self-traffic" aria-label="本机累计收发流量">
-                <div className="metric-tile">
-                  <span className="metric-icon tone-blue" aria-hidden="true"><ArrowDown size={17} /></span>
-                  <div>
-                    <span>接收流量</span>
-                    <strong>{formatBytes(self.rxBytes)}</strong>
-                    <em>{self.rxBytes === null ? 'tailscale status 未报告' : 'tailscale status 报告值'}</em>
-                  </div>
+              <dl className="vpn-self-traffic" aria-label="本机累计收发流量">
+                <div>
+                  <dt><ArrowDown size={12} aria-hidden="true" />接收流量</dt>
+                  <dd className="mono">{formatBytes(self.rxBytes)}</dd>
                 </div>
-                <div className="metric-tile">
-                  <span className="metric-icon tone-green" aria-hidden="true"><ArrowUp size={17} /></span>
-                  <div>
-                    <span>发送流量</span>
-                    <strong>{formatBytes(self.txBytes)}</strong>
-                    <em>{self.txBytes === null ? 'tailscale status 未报告' : 'tailscale status 报告值'}</em>
-                  </div>
+                <div>
+                  <dt><ArrowUp size={12} aria-hidden="true" />发送流量</dt>
+                  <dd className="mono">{formatBytes(self.txBytes)}</dd>
                 </div>
-              </div>
+              </dl>
             </div>
           </>
         ) : (
@@ -606,7 +577,7 @@ function TailscaleView({ data, now, onCopy }: { data: TailscaleStatus; now: numb
             compact
             icon={Monitor}
             title="尚未报告本机节点"
-            description="tailscaled 暂未返回本机节点信息，可能尚未登录、正在启动，或后端当前不可用。请结合上方 BackendState 说明排查。"
+            description="tailscaled 暂未返回本机节点信息。"
           />
         )}
       </section>
@@ -615,7 +586,7 @@ function TailscaleView({ data, now, onCopy }: { data: TailscaleStatus; now: numb
         <div className="card-head vpn-ts-peers-head">
           <div>
             <div className="card-title"><Laptop size={16} aria-hidden="true" />Tailnet 对等端</div>
-            <div className="card-sub">不含本机；在线设备优先展示（后端排序）。握手、流量与路径均来自最近一次状态读取。</div>
+            <div className="card-sub">不含本机 · 在线优先</div>
           </div>
           <div className="vpn-ts-peer-counts">
             <span className="table-count">{peers.length} 台</span>
@@ -627,7 +598,7 @@ function TailscaleView({ data, now, onCopy }: { data: TailscaleStatus; now: numb
             compact
             icon={Laptop}
             title="暂无其他设备"
-            description="当前 tailnet 尚未报告其他对等端。其他设备加入 tailnet 并完成授权后，会在下一次状态读取时显示在这里。"
+            description="当前 tailnet 尚未报告其他对等端。"
           />
         ) : (
           <div className="table-wrap vpn-ts-table-wrap">
@@ -716,23 +687,8 @@ export function VpnPage() {
 
   const interfaces = wg.data?.interfaces ?? NO_INTERFACES;
 
-  const wgSummary = useMemo(() => {
-    let enabledInterfaces = 0;
-    let totalPeers = 0;
-    let pskPeers = 0;
-    let activePeers = 0;
-    let disabledPeers = 0;
-    for (const iface of interfaces) {
-      if (iface.enabled) enabledInterfaces += 1;
-      for (const peer of iface.peers) {
-        totalPeers += 1;
-        if (peer.presharedKeyConfigured) pskPeers += 1;
-        if (!peer.enabled) disabledPeers += 1;
-        else if (isPeerActive(peer, now)) activePeers += 1;
-      }
-    }
-    return { enabledInterfaces, totalPeers, pskPeers, activePeers, disabledPeers };
-  }, [interfaces, now]);
+  const totalPeers = interfaces.reduce((sum, iface) => sum + iface.peers.length, 0);
+  const wireGuardTelemetry = wg.data?.mode === 'demo';
 
   const tailscalePeerCount = ts.data && ts.data.available && !ts.data.error ? ts.data.peers.length : undefined;
   const hasInterfaces = interfaces.length > 0;
@@ -903,9 +859,8 @@ export function VpnPage() {
   return (
     <div className="page vpn-page">
       <PageHeader
-        eyebrow={<><ShieldCheck size={13} aria-hidden="true" /> SECURITY · REMOTE ACCESS</>}
         title="远程接入"
-        description="统一管理 WireGuard 远程接入对等端，并以只读方式查看控制台主机的 Tailscale 状态。WireGuard 对等端由 VyOS 声明式配置管理，增改删先暂存、再由管理员应用并确认；Tailscale 为同机 CLI 状态集成，不写入 VyOS 配置。"
+        description="WireGuard 对等端与 Tailscale 只读状态"
         actions={
           <>
             <button
@@ -934,17 +889,10 @@ export function VpnPage() {
           value={activeTab}
           onChange={setActiveTab}
           options={[
-            { value: 'wireguard', label: 'WireGuard', icon: Waypoints, count: wg.data ? wgSummary.totalPeers : undefined },
+            { value: 'wireguard', label: 'WireGuard', icon: Waypoints, count: wg.data ? totalPeers : undefined },
             { value: 'tailscale', label: 'Tailscale', icon: Network, count: tailscalePeerCount },
           ]}
         />
-        <span className="vpn-tab-hint">
-          {activeTab === 'wireguard' ? (
-            <><Info size={13} aria-hidden="true" />对等端变更先暂存，由管理员应用并确认后生效</>
-          ) : (
-            <><Lock size={13} aria-hidden="true" />只读视图，不写入 VyOS 配置或 Tailscale 账号</>
-          )}
-        </span>
       </div>
 
       {activeTab === 'wireguard' && (
@@ -954,23 +902,11 @@ export function VpnPage() {
 
           {wg.data && (
             <>
-              {wg.data.mode === 'demo' ? (
-                <Notice tone="info" compact title="演示模式 · 合成数据">
-                  以下 WireGuard 接口、对等端、握手时间与收发流量为合成模拟值，不会连接或修改真实路由器；暂存与变更流程也只影响演示状态。
-                </Notice>
-              ) : (
-                <Notice tone="info" compact title="实时模式 · 配置 API 数据">
-                  接口、对等端、公钥与 Allowed IPs 读取自 VyOS 配置 API；运行时握手时间与收发流量计数不由配置 API 提供，对应字段显示为“—”，Vantage 不会伪造或估算这些数值。
-                </Notice>
-              )}
-              {wg.data.notices.map((notice, index) => (
-                <Notice key={`${index}-${notice}`} tone="info" compact>{notice}</Notice>
-              ))}
               {wg.error && (
-                <Notice tone="warning" compact>刷新 WireGuard 数据失败：{wg.error}。当前展示的是上次成功读取的数据。</Notice>
+                <Notice tone="warning" compact>刷新 WireGuard 数据失败：{wg.error}。当前展示上次成功读取的数据。</Notice>
               )}
               {!editable && (
-                <Notice tone="info" compact>当前账号为只读访客，只能查看 WireGuard 配置与状态，不能新增、编辑或删除对等端；管理员与操作员可暂存变更。</Notice>
+                <Notice tone="info" compact>只读访客仅可查看，不能新增、编辑或删除对等端。</Notice>
               )}
 
               {interfaces.length === 0 ? (
@@ -978,69 +914,31 @@ export function VpnPage() {
                   <EmptyState
                     icon={Waypoints}
                     title="未发现 WireGuard 接口"
-                    description="当前 VyOS 配置中没有可管理的 WireGuard 接口。请先在 VyOS 中创建并配置 WireGuard 接口（如 wg0）；本版仅管理已有接口下的对等端，不会自动创建接口或修改接口私钥、监听端口。"
+                    description="当前 VyOS 配置中没有可管理的 WireGuard 接口，请先在 VyOS 中创建接口（如 wg0）。"
                   />
                 </div>
               ) : (
-                <>
-                  <section className="metric-strip vpn-wg-metrics" aria-label="WireGuard 汇总">
-                    <div className="metric-tile">
-                      <span className="metric-icon tone-green" aria-hidden="true"><Waypoints size={17} /></span>
-                      <div>
-                        <span>WireGuard 接口</span>
-                        <strong>{interfaces.length}<small>个</small></strong>
-                        <em>{wgSummary.enabledInterfaces} 个已启用 · {interfaces.length - wgSummary.enabledInterfaces} 个已禁用</em>
-                      </div>
-                    </div>
-                    <div className="metric-tile">
-                      <span className="metric-icon tone-blue" aria-hidden="true"><Users size={17} /></span>
-                      <div>
-                        <span>对等端总数</span>
-                        <strong>{wgSummary.totalPeers}<small>个</small></strong>
-                        <em>{wgSummary.totalPeers === 0 ? '尚未添加对等端' : wgSummary.pskPeers > 0 ? `${wgSummary.pskPeers} 个已配置 PSK` : '均未配置 PSK'}</em>
-                      </div>
-                    </div>
-                    <div className="metric-tile">
-                      <span className="metric-icon tone-amber" aria-hidden="true"><Activity size={17} /></span>
-                      <div>
-                        <span>近期活跃</span>
-                        <strong>{wgSummary.activePeers}<small>个</small></strong>
-                        <em>已启用且 3 分钟内有握手</em>
-                      </div>
-                    </div>
-                    <div className="metric-tile">
-                      <span className="metric-icon tone-red" aria-hidden="true"><Ban size={17} /></span>
-                      <div>
-                        <span>已禁用对等端</span>
-                        <strong>{wgSummary.disabledPeers}<small>个</small></strong>
-                        <em>{wgSummary.disabledPeers > 0 ? '保留在配置中，不参与握手' : '没有已禁用的对等端'}</em>
-                      </div>
-                    </div>
-                  </section>
-
-                  {interfaces.map((iface) => (
-                    <WireGuardInterfaceCard
-                      key={iface.name}
-                      iface={iface}
-                      now={now}
-                      editable={editable}
-                      onCopy={handleCopy}
-                      onAdd={openCreate}
-                      onEdit={openEdit}
-                      onDelete={(targetIface, peer) => setDeleteTarget({ iface: targetIface, peer })}
-                    />
-                  ))}
-                </>
+                interfaces.map((iface) => (
+                  <WireGuardInterfaceCard
+                    key={iface.name}
+                    iface={iface}
+                    now={now}
+                    editable={editable}
+                    telemetry={wireGuardTelemetry}
+                    onCopy={handleCopy}
+                    onAdd={openCreate}
+                    onEdit={openEdit}
+                    onDelete={(targetIface, peer) => setDeleteTarget({ iface: targetIface, peer })}
+                  />
+                ))
               )}
 
-              <section className="vpn-note-card" aria-label="WireGuard 密钥安全与配置边界">
-                <span className="vpn-note-icon" aria-hidden="true"><ShieldCheck size={18} /></span>
-                <div className="vpn-note-copy">
-                  <h3>密钥安全与配置边界</h3>
-                  <p>密钥安全：Vantage 不保存 WireGuard 私钥；公钥不是秘密但不能替代认证。新增对等端不等于自动配置 VyOS 路由或防火墙，请确认 Allowed IPs 不与现有网段冲突，并按需配置转发规则。</p>
-                  <p>本页不自动生成客户端配置或二维码，也不管理接口私钥与预共享密钥（PSK）。对等端变更需暂存、由管理员应用并确认后才写入 VyOS；应用前当前运行状态保持不变，应用后由数据刷新更新。</p>
-                </div>
-              </section>
+              {hasInterfaces && (
+                <p className="vpn-footnote">
+                  <ShieldCheck size={13} aria-hidden="true" />
+                  <span>Vantage 不保存 WireGuard 私钥，不回显或修改已有 PSK；对等端变更暂存后经管理员应用并确认才写入 VyOS。</span>
+                </p>
+              )}
             </>
           )}
         </div>

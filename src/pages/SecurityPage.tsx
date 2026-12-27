@@ -39,7 +39,6 @@ import {
   cx,
   formatCount,
   formatDateTime,
-  formatTime,
   timeAgo,
 } from '../lib/format';
 import type { SecurityControl, SecurityData, SecurityEvent, SecuritySeverity } from '../../shared/types';
@@ -64,11 +63,35 @@ const CONTROL_ICONS: Record<string, typeof ShieldCheck> = {
 };
 
 const CONTROL_STATUS: Record<SecurityControl['status'], { label: string; tone: string }> = {
-  active: { label: '已启用', tone: 'success' },
-  monitoring: { label: '监测中', tone: 'info' },
-  inactive: { label: '未启用', tone: 'neutral' },
-  unknown: { label: '待接入', tone: 'neutral' },
+  active: { label: '已启用', tone: 'active' },
+  monitoring: { label: '监测中', tone: 'monitoring' },
+  inactive: { label: '未启用', tone: 'inactive' },
+  unknown: { label: '待接入', tone: 'unknown' },
 };
+
+const CONTROL_ORDER = ['boundary', 'logging', 'intel', 'ips', 'baseline', 'isolation'];
+const CONTROL_LABELS: Record<string, string> = {
+  boundary: '边界访问控制',
+  logging: '规则命中日志',
+  intel: '威胁情报匹配',
+  ips: '入侵防御签名',
+  baseline: '异常流量基线',
+  isolation: '终端隔离',
+};
+
+function withExpectedControls(reported: SecurityControl[]): SecurityControl[] {
+  const byId = new Map(reported.map((control) => [control.id, control]));
+  const ordered: SecurityControl[] = CONTROL_ORDER.map((id): SecurityControl => byId.get(id) ?? {
+    id,
+    label: CONTROL_LABELS[id] ?? id,
+    detail: '当前数据源未上报该防护状态',
+    status: 'unknown',
+  });
+  for (const control of reported) {
+    if (!CONTROL_ORDER.includes(control.id)) ordered.push(control);
+  }
+  return ordered;
+}
 
 const ADVICE: Record<string, string[]> = {
   command_and_control: ['隔离受影响终端，阻断其全部转发流量，随后再排查失陷原因。', '封禁已确认的 C2 目标地址，并在终端侧轮换可能泄露的账号凭据。', '回溯该终端最近 24 小时的会话与 DNS 查询，确认是否存在横向移动。'],
@@ -91,7 +114,7 @@ function severityTone(severity: SecuritySeverity): string {
 
 export function SecurityPage() {
   useDocumentTitle('安全中心');
-  const { user, mode } = useAuth();
+  const { user } = useAuth();
   const changes = useChanges();
   const toast = useToast();
   const navigate = useNavigate();
@@ -221,13 +244,21 @@ export function SecurityPage() {
 
   const score = data?.score ?? null;
   const grade = score === null ? '待评估' : score >= 85 ? '防护良好' : score >= 65 ? '需要关注' : '风险较高';
+  const gradeTone = score === null ? 'unknown' : score >= 85 ? 'good' : score >= 65 ? 'warning' : 'danger';
+  const eventsUnavailable = events.length === 0 && data?.mode === 'live';
+  const controls = data ? withExpectedControls(data.controls) : [];
+  const unresolvedKnown = !eventsUnavailable && data?.stats.unresolved !== null && data?.stats.unresolved !== undefined;
+  const blockedKnown = !eventsUnavailable && data?.stats.blocked !== null && data?.stats.blocked !== undefined;
+  const sourcesKnown = data?.stats.blockedSources !== null && data?.stats.blockedSources !== undefined;
+  const unresolvedDisplay = !unresolvedKnown ? (eventsUnavailable ? '待接入' : '—') : formatCount(data?.stats.unresolved);
+  const blockedDisplay = !blockedKnown ? (eventsUnavailable ? '待接入' : '—') : formatCount(data?.stats.blocked);
+  const blockedSourcesDisplay = sourcesKnown ? formatCount(data?.stats.blockedSources) : '—';
 
   return (
     <div className="page security-page">
       <PageHeader
-        eyebrow={<><ShieldAlert size={13} /> SECURITY · THREAT CENTER</>}
         title="安全中心"
-        description="聚合威胁告警、终端行为与封禁记录，将检测结果转化为可执行、可审计的处置动作。所有封禁与隔离都通过防火墙变更队列执行。"
+        description="威胁告警与封禁处置"
         actions={
           <>
             <button type="button" className="btn btn-secondary" onClick={refetch} disabled={refreshing}>
@@ -242,93 +273,75 @@ export function SecurityPage() {
         }
       />
 
-      {data?.notices?.map((notice) => <Notice key={notice} tone="info">{notice}</Notice>)}
       {loading && !data && <LoadingState label="正在汇总安全态势…" rows={5} />}
       {error && !data && <ErrorState message={error} onRetry={refetch} />}
 
       {data && (
         <>
-          <div className="security-top-grid">
-            <section className="security-score-card">
-              <div className="score-card-grid" aria-hidden="true" />
-              <div className="score-head">
-                <span className="score-kicker"><ShieldCheck size={14} /> SECURITY POSTURE</span>
-                <Badge tone={score === null ? 'neutral' : score >= 85 ? 'score-good' : score >= 65 ? 'warning' : 'danger'} dot>{grade}</Badge>
+          <section className="card posture-card" aria-label="安全态势">
+            <div className="posture-summary">
+              <div className="posture-score">
+                <span className="posture-label">防护评分</span>
+                <strong className="posture-score-value">
+                  {score === null ? '—' : score}
+                  {score !== null && <small> / 100</small>}
+                </strong>
+                <span className={cx('posture-indicator', `is-${gradeTone}`)}>{grade}</span>
               </div>
-              <div className="score-main">
-                <div className="score-ring" style={{ ['--score' as string]: `${score === null ? 0 : Math.min(100, score) * 3.6}deg` }}>
-                  <div className="score-ring-inner">
-                    <strong>{score === null ? '—' : score}</strong>
-                    <span>/ 100</span>
+              <dl className="posture-stats">
+                <div>
+                  <dt>待处理</dt>
+                  <dd className={cx(!unresolvedKnown && 'is-unavailable', unresolvedKnown && (data.stats.unresolved ?? 0) > 0 && 'is-warn')}>{unresolvedDisplay}</dd>
+                </div>
+                <div>
+                  <dt>已阻断</dt>
+                  <dd className={cx(!blockedKnown && 'is-unavailable')}>{blockedDisplay}</dd>
+                </div>
+                <div>
+                  <dt>活动封禁源</dt>
+                  <dd className={cx(!sourcesKnown && 'is-unavailable')}>{blockedSourcesDisplay}</dd>
+                </div>
+              </dl>
+            </div>
+            <div className="posture-controls">
+              {controls.map((control) => {
+                const Icon = CONTROL_ICONS[control.id] ?? ShieldCheck;
+                const statusMeta = CONTROL_STATUS[control.status];
+                return (
+                  <div key={control.id} className="posture-control">
+                    <div className="posture-control-head">
+                      <span className="posture-control-name"><Icon size={14} aria-hidden="true" /><strong>{control.label}</strong></span>
+                      <span className={cx('posture-indicator', `is-${statusMeta.tone}`)}>{statusMeta.label}</span>
+                    </div>
+                    <p className="posture-control-detail">{control.detail}</p>
                   </div>
-                </div>
-                <div className="score-copy">
-                  <h2>{score === null ? '实时态势评估尚未启用' : score >= 85 ? '边界防线稳固' : score >= 65 ? '存在需要加固的环节' : '检测到较高安全风险'}</h2>
-                  <p>
-                    {score === null
-                      ? '实时模式尚未接入威胁事件与情报源，安全评分暂不计算。右侧防护状态来自当前运行配置中可验证的项目。'
-                      : mode === 'demo'
-                        ? '默认丢弃策略、规则日志、威胁情报与封禁机制协同生效。请优先处理下方仍在告警中的事件。'
-                        : '评分综合默认策略、日志覆盖与封禁状态计算。'}
-                  </p>
-                </div>
-              </div>
-              <div className="score-stats">
-                <div><span>事件总数</span><strong>{data.stats.eventsToday === null ? '—' : formatCount(data.stats.eventsToday)}</strong></div>
-                <div><span>已阻断</span><strong>{data.stats.blocked === null ? '—' : formatCount(data.stats.blocked)}</strong></div>
-                <div><span>待处理</span><strong className={data.stats.unresolved ? 'score-warn' : undefined}>{data.stats.unresolved === null ? '—' : formatCount(data.stats.unresolved)}</strong></div>
-                <div><span>封禁来源</span><strong>{data.stats.blockedSources === null ? '—' : formatCount(data.stats.blockedSources)}</strong></div>
-              </div>
-              <div className="score-foot">
-                <span className="live-indicator" /> 自动刷新 · 最近读取 {formatTime(data.stats ? Date.now() : Date.now(), true)}
-              </div>
-            </section>
+                );
+              })}
+            </div>
+          </section>
 
-            <section className="card controls-card">
-              <div className="card-head">
-                <div>
-                  <div className="card-title"><ShieldCheck size={16} />纵深防护状态</div>
-                  <div className="card-sub">从边界策略、日志、情报到终端隔离的防护能力概览</div>
-                </div>
-                <Badge tone="neutral">{data.controls.filter((control) => control.status === 'active').length} / {data.controls.length} 项生效</Badge>
-              </div>
-              <div className="card-body controls-body">
-                <div className="controls-grid">
-                  {data.controls.map((control) => {
-                    const Icon = CONTROL_ICONS[control.id] ?? ShieldCheck;
-                    const statusMeta = CONTROL_STATUS[control.status];
-                    return (
-                      <div key={control.id} className="control-item">
-                        <span className={cx('control-icon', `control-${control.status}`)}><Icon size={18} /></span>
-                        <div className="control-copy">
-                          <div className="control-title">
-                            <strong>{control.label}</strong>
-                            <Badge tone={statusMeta.tone} dot>{statusMeta.label}</Badge>
-                          </div>
-                          <p>{control.detail}</p>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-                <div className="controls-note">
-                  <ShieldAlert size={14} />
-                  <span>防护状态由运行配置与已接入数据源实时推导；在实时模式下，无法验证的项目会明确标注为「待接入」。</span>
-                </div>
-              </div>
-            </section>
-          </div>
+          {events.length === 0 && (
+            <div className="events-unavailable" role="status">
+              <ShieldAlert size={15} aria-hidden="true" />
+              <strong>{eventsUnavailable ? '威胁事件未接入' : '暂无威胁事件'}</strong>
+              <span>{eventsUnavailable ? '实时模式尚未接入 IDS / IPS 事件源。' : '当前未检测到告警。'}</span>
+              <button type="button" className="btn btn-secondary btn-xs" onClick={() => void refetch()} disabled={refreshing}>
+                <RefreshCw size={13} className={refreshing ? 'spin' : undefined} />
+                重新检查
+              </button>
+            </div>
+          )}
 
-          <div className="security-bottom-grid">
-            <section className="card table-card events-panel">
-              <div className="card-head">
-                <div>
-                  <div className="card-title"><ShieldAlert size={16} />威胁事件</div>
-                  <div className="card-sub">{events.length > 0 ? `${events.length} 条事件 · ${unresolved} 条待处理` : '检测与告警事件流'}</div>
+          <div className={cx('security-bottom-grid', events.length === 0 && 'is-blocks-primary')}>
+            {events.length > 0 && (
+              <section className="card table-card events-panel">
+                <div className="card-head">
+                  <div>
+                    <div className="card-title"><ShieldAlert size={16} />威胁事件</div>
+                    <div className="card-sub">{events.length} 条事件 · {unresolved} 条待处理</div>
+                  </div>
+                  <span className="table-count">{filteredEvents.length} 条结果</span>
                 </div>
-                <span className="table-count">{filteredEvents.length} 条结果</span>
-              </div>
-              {events.length > 0 && (
                 <div className="event-filter-bar">
                   <SearchInput value={query} onChange={setQuery} placeholder="搜索事件、来源、终端或签名…" className="event-search" />
                   <Segmented
@@ -350,106 +363,111 @@ export function SecurityPage() {
                     <option value="low">低危 · {severityCounts.low}</option>
                   </select>
                 </div>
-              )}
-              {events.length === 0 ? (
-                <EmptyState
-                  icon={ShieldCheck}
-                  title="暂无安全事件"
-                  description={mode === 'live' ? '实时模式尚未接入 IDS / IPS 或威胁检测事件源，因此不会展示虚构告警。仍可查看右侧由控制台管理的封禁规则，或使用快速封禁。' : '当前没有任何威胁告警，网络处于受保护状态。'}
-                  action={<button type="button" className="btn btn-secondary btn-sm" onClick={() => refetch()}><RefreshCw size={14} />重新检查</button>}
-                />
-              ) : filteredEvents.length === 0 ? (
-                <EmptyState icon={Search} title="没有匹配的事件" description="尝试调整严重级别、处理状态或搜索关键字。" action={<button type="button" className="btn btn-secondary btn-sm" onClick={() => { setQuery(''); setSeverity('all'); setStatus('all'); }}>清除筛选</button>} />
-              ) : (
-                <div className="table-wrap">
-                  <table className="data-table events-table">
-                    <thead>
-                      <tr>
-                        <th>时间</th>
-                        <th>事件</th>
-                        <th>来源 / 关联终端</th>
-                        <th>处置</th>
-                        <th>状态</th>
-                        <th style={{ width: 30 }}><span className="sr-only">详情</span></th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {filteredEvents.map((event) => {
-                        const meta = SEVERITY_META[event.severity];
-                        return (
-                          <tr
-                            key={event.id}
-                            className={cx('clickable-row event-table-row', !event.resolved && 'event-open', eventId === event.id && 'row-selected')}
-                            tabIndex={0}
-                            role="button"
-                            onClick={() => openEvent(event.id)}
-                            onKeyDown={(ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); openEvent(event.id); } }}
-                          >
-                            <td>
-                              <div className="event-time-cell">
-                                <strong>{timeAgo(event.ts)}</strong>
-                                <span>{formatDateTime(event.ts)}</span>
-                              </div>
-                            </td>
-                            <td>
-                              <div className="event-table-title">
-                                <span className={`event-severity severity-${event.severity}`}><ShieldAlert size={15} /></span>
-                                <div>
-                                  <strong>{event.title}</strong>
-                                  <div className="event-table-tags">
-                                    <span className={`severity-text-${event.severity}`}>{meta.label}</span>
-                                    <span>·</span>
-                                    <span>{CATEGORY_LABELS[event.category] ?? event.category}</span>
-                                    {event.domain && <><span>·</span><code>{event.domain}</code></>}
+                {filteredEvents.length === 0 ? (
+                  <EmptyState icon={Search} title="没有匹配的事件" description="尝试调整严重级别、处理状态或搜索关键字。" action={<button type="button" className="btn btn-secondary btn-sm" onClick={() => { setQuery(''); setSeverity('all'); setStatus('all'); }}>清除筛选</button>} />
+                ) : (
+                  <div className="table-wrap">
+                    <table className="data-table events-table">
+                      <thead>
+                        <tr>
+                          <th>时间</th>
+                          <th>事件</th>
+                          <th>来源 / 关联终端</th>
+                          <th>处置</th>
+                          <th>状态</th>
+                          <th style={{ width: 30 }}><span className="sr-only">详情</span></th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {filteredEvents.map((event) => {
+                          const meta = SEVERITY_META[event.severity];
+                          return (
+                            <tr
+                              key={event.id}
+                              className={cx('clickable-row event-table-row', !event.resolved && 'event-open', eventId === event.id && 'row-selected')}
+                              tabIndex={0}
+                              role="button"
+                              onClick={() => openEvent(event.id)}
+                              onKeyDown={(ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); openEvent(event.id); } }}
+                            >
+                              <td>
+                                <div className="event-time-cell">
+                                  <strong>{timeAgo(event.ts)}</strong>
+                                  <span>{formatDateTime(event.ts)}</span>
+                                </div>
+                              </td>
+                              <td>
+                                <div className="event-table-title">
+                                  <span className={`event-severity severity-${event.severity}`}><ShieldAlert size={15} /></span>
+                                  <div>
+                                    <strong>{event.title}</strong>
+                                    <div className="event-table-tags">
+                                      <span className={`severity-text-${event.severity}`}>{meta.label}</span>
+                                      <span>·</span>
+                                      <span>{CATEGORY_LABELS[event.category] ?? event.category}</span>
+                                      {event.domain && <><span>·</span><code>{event.domain}</code></>}
+                                    </div>
                                   </div>
                                 </div>
-                              </div>
-                            </td>
-                            <td>
-                              <div className="event-source-cell">
-                                <code className="mono">{event.sourceIp ?? '—'}</code>
-                                <span>{event.clientName ?? '外部来源'}</span>
-                                {isExternalIp(event.sourceIp) && blockedIps.has(event.sourceIp) && <em><ShieldBan size={11} /> 已封禁</em>}
-                              </div>
-                            </td>
-                            <td>
-                              <Badge tone={event.action === 'blocked' ? 'success' : 'warning'} dot>{event.action === 'blocked' ? '已阻断' : '已告警'}</Badge>
-                            </td>
-                            <td>
-                              <Badge tone={event.resolved ? 'neutral' : 'orange'} dot>{event.resolved ? '已处理' : '待处理'}</Badge>
-                            </td>
-                            <td><ChevronRight size={15} className="flow-row-arrow" /></td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-              <div className="table-footnote">
-                <span>点击任意事件查看完整上下文、处置建议，并可直接暂存封禁或终端隔离操作。</span>
-              </div>
-            </section>
+                              </td>
+                              <td>
+                                <div className="event-source-cell">
+                                  <code className="mono">{event.sourceIp ?? '—'}</code>
+                                  <span>{event.clientName ?? '外部来源'}</span>
+                                  {isExternalIp(event.sourceIp) && blockedIps.has(event.sourceIp) && <em><ShieldBan size={11} /> 已封禁</em>}
+                                </div>
+                              </td>
+                              <td>
+                                <Badge tone={event.action === 'blocked' ? 'success' : 'warning'} dot>{event.action === 'blocked' ? '已阻断' : '已告警'}</Badge>
+                              </td>
+                              <td>
+                                <Badge tone={event.resolved ? 'neutral' : 'orange'} dot>{event.resolved ? '已处理' : '待处理'}</Badge>
+                              </td>
+                              <td><ChevronRight size={15} className="flow-row-arrow" /></td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
+            )}
 
-            <section className="card active-blocks-card">
+            <section className={cx('card active-blocks-card', events.length === 0 && 'is-primary')}>
               <div className="card-head">
                 <div>
-                  <div className="card-title"><ShieldBan size={16} />封禁来源</div>
-                  <div className="card-sub">由本控制台管理的安全封禁规则组</div>
+                  <div className="card-title"><ShieldBan size={16} />活动封禁来源</div>
+                  <div className="card-sub">由本控制台管理的封禁规则组</div>
                 </div>
                 <span className="table-count">{activeBlocks.length} 个来源</span>
               </div>
-              <div className="card-body active-blocks-body">
-                {activeBlocks.length === 0 && (
-                  <EmptyState compact icon={ShieldCheck} title="当前没有控制台封禁来源" description="在威胁事件中封禁攻击源，或使用页面右上角的快速封禁，规则会同时作用于转发链与管理面入站链。" />
-                )}
-                {activeBlocks.map((block) => (
+              <div className="active-blocks-body">
+                {activeBlocks.length === 0 ? (
+                  <div className="blocks-empty">
+                    <ShieldCheck size={16} aria-hidden="true" />
+                    <strong>当前没有控制台管理的封禁来源</strong>
+                    <span>可在威胁事件中封禁，或直接指定 IP。</span>
+                    {editable && (
+                      <button type="button" className="btn btn-secondary btn-xs" onClick={() => setBlockModalOpen(true)}>
+                        <ShieldBan size={13} />
+                        手动封禁
+                      </button>
+                    )}
+                  </div>
+                ) : activeBlocks.map((block) => (
                   <div key={block.groupId} className="active-block-item">
                     <div className="active-block-top">
-                      <span className="block-ip-icon"><Ban size={15} /></span>
+                      <span className="block-ip-icon" aria-hidden="true"><Ban size={15} /></span>
                       <div className="active-block-copy">
                         <strong className="mono">{block.ip}</strong>
                         <span>{block.reason || '安全封禁'}</span>
+                      </div>
+                      <div className="active-block-meta">
+                        {block.rules.map((rule) => (
+                          <Badge key={`${rule.chain}-${rule.id}`} tone="neutral">{rule.chain === 'forward' ? '转发链' : rule.chain === 'input' ? '入站链' : '出站链'} #{rule.id}</Badge>
+                        ))}
+                        <span>{block.createdAt ? timeAgo(block.createdAt) : '来自运行配置'}</span>
                       </div>
                       <button
                         type="button"
@@ -462,18 +480,11 @@ export function SecurityPage() {
                         解除
                       </button>
                     </div>
-                    <div className="active-block-meta">
-                      {block.rules.map((rule) => (
-                        <Badge key={`${rule.chain}-${rule.id}`} tone="neutral">{rule.chain === 'forward' ? '转发链' : rule.chain === 'input' ? '入站链' : '出站链'} #{rule.id}</Badge>
-                      ))}
-                      <span>{block.createdAt ? timeAgo(block.createdAt) : '来自运行配置'}</span>
-                    </div>
+                    {block.degraded && block.warning && (
+                      <p className="active-block-warning"><ShieldAlert size={13} aria-hidden="true" />{block.warning}</p>
+                    )}
                   </div>
                 ))}
-                <div className="active-blocks-note">
-                  <ShieldCheck size={14} />
-                  <span>封禁生效范围：转发链丢弃穿越路由器的流量，入站链丢弃发往路由器本机的流量。解除封禁同样需要应用并确认。</span>
-                </div>
               </div>
             </section>
           </div>
@@ -485,7 +496,7 @@ export function SecurityPage() {
         onClose={closeEvent}
         title={selectedEvent?.title ?? '事件详情'}
         subtitle={selectedEvent ? `${CATEGORY_LABELS[selectedEvent.category] ?? selectedEvent.category} · ${formatDateTime(selectedEvent.ts)}` : undefined}
-        icon={selectedEvent ? <ShieldAlert size={20} /> : <ShieldAlert size={20} />}
+        icon={<ShieldAlert size={20} />}
         width={528}
         footer={
           selectedEvent ? (
@@ -587,7 +598,7 @@ export function SecurityPage() {
         open={blockModalOpen}
         onClose={() => { if (!blockSaving) setBlockModalOpen(false); }}
         title="快速封禁威胁来源"
-        subtitle="同时生成转发链与管理面入站链的丢弃规则，封禁全程可审计。"
+        subtitle="同时生成转发链与入站链的丢弃规则。"
         icon={<ShieldBan size={20} />}
         closeDisabled={blockSaving}
         footer={
@@ -604,17 +615,12 @@ export function SecurityPage() {
           <label className="field">
             <span className="field-label">要封禁的 IPv4 地址 <em>*</em></span>
             <input className="input mono" value={blockIp} onChange={(event) => setBlockIp(event.target.value)} placeholder="例如 203.0.113.77" data-autofocus spellCheck={false} disabled={blockSaving} />
-            <span className="field-hint">当前仅支持单个公网或私网 IPv4 地址；已封禁的地址会被拒绝重复添加</span>
           </label>
           <label className="field">
             <span className="field-label">封禁原因 <em>*</em></span>
             <input className="input" value={blockReason} onChange={(event) => setBlockReason(event.target.value)} placeholder="例如：持续扫描 SSH 端口" maxLength={40} disabled={blockSaving} />
-            <span className="field-hint">最多 40 个字符，会记录在规则名称与审计日志中</span>
           </label>
-          {blockError && <Notice tone="danger">{blockError}</Notice>}
-          <Notice tone="info" compact>
-            封禁规则编号将自动分配。请确认不会误封网关、上游 DNS 或业务依赖的共享出口地址。操作只会先进入待应用队列。
-          </Notice>
+          {blockError && <Notice tone="danger" compact>{blockError}</Notice>}
         </form>
       </Modal>
     </div>

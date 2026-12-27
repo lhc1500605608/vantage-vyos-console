@@ -4,7 +4,6 @@ import {
   Activity,
   ArrowDown,
   ArrowUp,
-  Ban,
   ChartNoAxesColumnIncreasing,
   ChevronRight,
   Database,
@@ -13,7 +12,6 @@ import {
   ListFilter,
   RefreshCw,
   Server,
-  ShieldAlert,
   ShieldBan,
   SlidersHorizontal,
   Users,
@@ -62,6 +60,7 @@ import type {
   FlowPage,
   FlowRange,
 } from '../../shared/types';
+import '../styles/secondary.css';
 
 type TrafficTab = 'flows' | 'insights' | 'policy';
 
@@ -98,7 +97,7 @@ function FlowDrawerContent({
         </Notice>
       ) : (
         <Notice tone="success" title="未命中风险规则" compact>
-          该会话由防火墙正常放行，未发现明显异常特征。审计记录保留用于事后追溯。
+          该会话由防火墙正常放行，未命中风险规则。
         </Notice>
       )}
 
@@ -338,9 +337,8 @@ export function TrafficPage() {
   return (
     <div className="page traffic-page">
       <PageHeader
-        eyebrow={<><Activity size={13} /> INSIGHT · TRAFFIC AUDIT</>}
         title="流量审计"
-        description="从会话、应用与域名三个维度还原网络行为。按终端、目标或风险特征检索，导出可追溯的证据记录，并处置高风险会话。"
+        description="检索会话、查看应用洞察与配置审计策略。"
         actions={
           <>
             <button type="button" className="btn btn-secondary" onClick={() => { flows.refetch(); insights.refetch(); settings.refetch(); }} disabled={flows.refreshing || insights.refreshing}>
@@ -375,39 +373,24 @@ export function TrafficPage() {
       </div>
 
       {tab !== 'policy' && (
-        <section className="metric-strip" aria-label="流量审计汇总">
-          <div className="metric-tile">
-            <span className="metric-icon tone-green"><Activity size={17} /></span>
-            <div>
-              <span>审计会话</span>
-              <strong>{totals ? formatCount(totals.sessions) : '—'}<small>条</small></strong>
-              <em>{RANGE_LABELS[range]}内采集到的会话</em>
-            </div>
-          </div>
-          <div className="metric-tile">
-            <span className="metric-icon tone-blue"><ArrowDown size={17} /></span>
-            <div>
-              <span>累计流量</span>
-              <strong>{totals ? formatBytes(insightTotalBytes) : '—'}</strong>
-              <em>{totals ? `下行 ${formatBytes(totals.bytesDown)} · 上行 ${formatBytes(totals.bytesUp)}` : '等待流记录'}</em>
-            </div>
-          </div>
-          <div className="metric-tile">
-            <span className="metric-icon tone-amber"><ShieldAlert size={17} /></span>
-            <div>
-              <span>高风险会话</span>
-              <strong>{totals ? formatCount(totals.highRisk) : '—'}<small>条</small></strong>
-              <em>命中高危或严重风险标签</em>
-            </div>
-          </div>
-          <div className="metric-tile">
-            <span className="metric-icon tone-violet"><Ban size={17} /></span>
-            <div>
-              <span>阻断处置</span>
-              <strong>{totals ? formatCount(totals.blocked) : '—'}<small>条</small></strong>
-              <em>{mode === 'live' ? '流记录中 action != allow 的计数' : '由防火墙或威胁情报拦截'}</em>
-            </div>
-          </div>
+        <section className="sec-strip" aria-label="流量审计汇总">
+          <span className="sec-stat">
+            <span>审计会话</span>
+            <strong>{totals ? formatCount(totals.sessions) : '—'}<small> 条</small></strong>
+          </span>
+          <span className="sec-stat">
+            <span>累计流量</span>
+            <strong>{totals ? formatBytes(insightTotalBytes) : '—'}</strong>
+            {totals && <em>下行 {formatBytes(totals.bytesDown)} · 上行 {formatBytes(totals.bytesUp)}</em>}
+          </span>
+          <span className="sec-stat">
+            <span>高风险会话</span>
+            <strong>{totals ? formatCount(totals.highRisk) : '—'}<small> 条</small></strong>
+          </span>
+          <span className="sec-stat">
+            <span>阻断处置</span>
+            <strong>{totals ? formatCount(totals.blocked) : '—'}<small> 条</small></strong>
+          </span>
         </section>
       )}
 
@@ -449,8 +432,8 @@ export function TrafficPage() {
                   activeFilterCount > 0
                     ? '尝试放宽风险、处置或类别筛选，或者缩短搜索关键字。'
                     : mode === 'live'
-                      ? '实时模式不会伪造会话。请配置 VyOS 导出 NetFlow v5 到本控制台，或通过带 Bearer Token 的 /api/ingest/flows 接口推送归一化流记录。'
-                      : '所选时间范围内尚未采集到流量，请尝试扩大统计范围。'
+                      ? '配置 NetFlow v5 导出，或通过 HTTP 接入推送流记录。'
+                      : '所选时间范围内暂无流量，可扩大统计范围。'
                 }
                 action={activeFilterCount > 0 ? <button type="button" className="btn btn-secondary" onClick={resetFilters}>清除全部筛选</button> : undefined}
               />
@@ -527,10 +510,6 @@ export function TrafficPage() {
               </>
             )}
           </section>
-          <p className="page-footnote">
-            <ShieldAlert size={13} />
-            审计数据仅保存在本机 SQLite 数据库。点击任意会话查看五元组、应用识别、风险依据与关联终端。
-          </p>
         </>
       )}
 
@@ -543,7 +522,7 @@ export function TrafficPage() {
               <EmptyState
                 icon={ChartNoAxesColumnIncreasing}
                 title="暂无可聚合的流量"
-                description={mode === 'live' ? '尚未收到流记录，接入遥测后这里会自动生成类别、应用、域名与终端排行。' : '当前时间范围内没有流量，请切换统计范围。'}
+                description={mode === 'live' ? '尚未收到流记录，接入遥测后自动生成排行。' : '当前时间范围内没有流量，请切换统计范围。'}
               />
             </div>
           )}
@@ -607,12 +586,12 @@ export function TrafficPage() {
                   <div className="card-head">
                     <div>
                       <div className="card-title"><Globe2 size={16} />热门域名与目标</div>
-                      <div className="card-sub">{mode === 'live' ? '仅 HTTP 接入或支持域名字段的流记录会显示域名' : '按已识别的域名或 TLS SNI 聚合'}</div>
+                      <div className="card-sub">{mode === 'live' ? '仅含域名字段的记录参与聚合' : '按域名或 TLS SNI 聚合'}</div>
                     </div>
                   </div>
                   <div className="card-body insight-list-body">
                     {insights.data.topDomains.length === 0 ? (
-                      <EmptyState compact icon={Globe2} title="暂无可识别的域名" description="NetFlow v5 只包含 L3/L4 头信息；可通过 HTTP 流记录接入上报 domain / SNI 字段。" />
+                      <EmptyState compact icon={Globe2} title="暂无可识别的域名" description="NetFlow v5 不含域名；可通过 HTTP 接入上报 domain / SNI。" />
                     ) : (
                       <table className="mini-insight-table">
                         <thead><tr><th>#</th><th>域名</th><th>类别</th><th>会话</th><th>流量</th></tr></thead>
@@ -678,7 +657,7 @@ export function TrafficPage() {
             <div className="card-head">
               <div>
                 <div className="card-title"><Database size={16} />审计数据策略</div>
-                <div className="card-sub">控制本地流记录的保存周期与域名可见性</div>
+                <div className="card-sub">设置保留周期与域名记录</div>
               </div>
               <Badge tone={editable ? 'success' : 'neutral'} dot>{editable ? '可编辑' : '只读'}</Badge>
             </div>
@@ -690,7 +669,7 @@ export function TrafficPage() {
                   <div className="policy-field">
                     <div className="policy-field-copy">
                       <strong>流记录保留周期</strong>
-                      <p>超过保留周期的流记录会被自动清理；缩短周期后会立即执行一次清理，历史记录无法恢复。</p>
+                      <p>超期记录自动清理；缩短周期会立即删除历史记录。</p>
                     </div>
                     <select
                       className="select policy-select"
@@ -708,7 +687,7 @@ export function TrafficPage() {
                   <div className="policy-field">
                     <div className="policy-field-copy">
                       <strong>域名与 SNI 记录</strong>
-                      <p>关闭后，新采集的流记录不再保存域名与查询域名，风险说明中的域名也会被隐藏。历史已采集的数据不会追溯修改。</p>
+                      <p>关闭后新记录不再保存域名与 SNI，历史数据不受影响。</p>
                     </div>
                     <Switch
                       checked={settingsDraft.captureDomains}
@@ -749,7 +728,7 @@ export function TrafficPage() {
             <div className="card-head">
               <div>
                 <div className="card-title"><Server size={16} />流记录采集通道</div>
-                <div className="card-sub">支持真实路由器遥测与演示生成器，所有来源统一写入本地审计库</div>
+                <div className="card-sub">各采集来源的状态与接入方式</div>
               </div>
             </div>
             <div className="card-body collector-body">
@@ -757,14 +736,14 @@ export function TrafficPage() {
                 <span className="collector-icon netflow"><Server size={17} /></span>
                 <div className="collector-copy">
                   <div className="collector-title"><strong>NetFlow v5 · UDP 监听</strong><Badge tone={settings.data?.collector.netflow.enabled ? 'success' : 'neutral'} dot>{settings.data?.collector.netflow.enabled ? `运行中 · :${settings.data.collector.netflow.port}` : '未启用'}</Badge></div>
-                  <p>服务端解析 RFC 风格的 NetFlow v5 数据报（24 字节头 + 48 字节记录），按目标端口推断应用类别。单向字节计数写入下行流量列，不推断上下行方向。</p>
+                  <p>解析 NetFlow v5 数据报，按目标端口推断应用；字节计数写入下行流量。</p>
                 </div>
               </div>
               <div className="collector-item">
                 <span className="collector-icon http"><Globe2 size={17} /></span>
                 <div className="collector-copy">
                   <div className="collector-title"><strong>HTTP 流记录接入</strong><Badge tone={settings.data?.collector.httpIngestEnabled ? 'success' : 'neutral'} dot>{settings.data?.collector.httpIngestEnabled ? '已启用' : '未启用'}</Badge></div>
-                  <p>外部采集器（如 nfdump / Zeek / 自研探针）可调用 <code>POST /api/ingest/flows</code>，携带 <code>Authorization: Bearer &lt;INGEST_TOKEN&gt;</code> 上报归一化记录，单次最多 500 条，可携带域名、应用、风险标签等增强字段。</p>
+                  <p>支持 nfdump、Zeek 等采集器上报归一化记录，单次最多 500 条，可携带域名、应用与风险标签。</p>
                   <pre className="collector-code">{`curl -X POST https://<console>/api/ingest/flows \\
   -H "Authorization: Bearer $INGEST_TOKEN" \\
   -H "Content-Type: application/json" \\
@@ -780,8 +759,8 @@ export function TrafficPage() {
               <div className="collector-item">
                 <span className="collector-icon demo"><Activity size={17} /></span>
                 <div className="collector-copy">
-                  <div className="collector-title"><strong>演示流生成器</strong><Badge tone={mode === 'demo' ? 'success' : 'neutral'} dot>{mode === 'demo' ? '运行中 · 每 3.5 秒写入' : '实时模式下关闭'}</Badge></div>
-                  <p>{mode === 'demo' ? '用确定性的合成流量覆盖多类应用与风险场景，并持续追加新样本，用于体验实时审计、筛选、导出与处置流程。这些数据不代表任何真实网络。' : '实时模式不会生成或写入任何演示记录。'}</p>
+                  <div className="collector-title"><strong>内置流生成器</strong><Badge tone={mode === 'demo' ? 'success' : 'neutral'} dot>{mode === 'demo' ? '运行中 · 每 3.5 秒写入' : '未启用'}</Badge></div>
+                  <p>{mode === 'demo' ? '每 3.5 秒写入一组示例流记录，供筛选、导出与处置验证。' : '内置数据生成已停用。'}</p>
                 </div>
               </div>
             </div>

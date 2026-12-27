@@ -1,19 +1,15 @@
 import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
-  Activity,
   ArrowDown,
   ArrowUp,
   Cable,
-  CheckCircle2,
-  CircleAlert,
-  Gauge,
   Network,
   Pencil,
   Radio,
   RefreshCw,
 } from 'lucide-react';
-import { Badge, Drawer, EmptyState, ErrorState, LoadingState, Notice, PageHeader, Spinner } from '../components/ui';
+import { Badge, Drawer, EmptyState, ErrorState, LoadingState, PageHeader, Spinner } from '../components/ui';
 import { useApi } from '../hooks/useApi';
 import { useAuth, canWrite } from '../context/AuthContext';
 import { useChanges } from '../context/ChangesContext';
@@ -22,6 +18,7 @@ import { useDocumentTitle } from '../components/AppShell';
 import { errorMessage } from '../api';
 import { cx, formatBits, formatBytes, formatNumber } from '../lib/format';
 import type { InterfaceInfo } from '../../shared/types';
+import '../styles/secondary.css';
 
 function typeLabel(type: string): string {
   const map: Record<string, string> = {
@@ -108,15 +105,12 @@ export function InterfacesPage() {
   }
   const errorsKnown = interfaces.some((iface) => iface.rxErrors !== null || iface.txErrors !== null);
   const errorTotal = interfaces.reduce((sum, iface) => sum + (iface.rxErrors ?? 0) + (iface.txErrors ?? 0), 0);
-  const allUnknown = interfaces.length > 0 && interfaces.every((iface) => iface.rxBytes === null);
-  const isLive = interfaces[0]?.operStatus === 'unknown' || allUnknown;
 
   return (
     <div className="page interfaces-page">
       <PageHeader
-        eyebrow={<><Cable size={13} /> NETWORK · INTERFACES</>}
         title="接口管理"
-        description="实时掌握每条物理链路与隧道的状态、地址与吞吐，快速调整接口描述并纳入统一的变更流程。"
+        description="查看接口状态、地址与流量，修改描述。"
         actions={
           <button type="button" className="btn btn-secondary" onClick={refetch} disabled={refreshing}>
             <RefreshCw size={15} className={refreshing ? 'spin' : undefined} />
@@ -125,52 +119,32 @@ export function InterfacesPage() {
         }
       />
 
-      {isLive && (
-        <Notice tone="info" title="实时模式仅读取接口运行配置">
-          接口清单与地址来自 VyOS running config。链路载波、实时吞吐、丢包计数需要额外的系统遥测数据源，当前显示为「未采集」。
-        </Notice>
-      )}
-
       {loading && !data && <LoadingState label="正在读取接口状态…" rows={4} />}
       {error && !data && <ErrorState message={error} onRetry={refetch} />}
 
       {data && (
         <>
-          <section className="metric-strip" aria-label="接口汇总">
-            <div className="metric-tile">
-              <span className="metric-icon tone-green"><Cable size={17} /></span>
-              <div>
-                <span>接口总数</span>
-                <strong>{interfaces.length}<small>个</small></strong>
-                <em>{upCount > 0 ? `${upCount} 个在线` : '来自运行配置'}</em>
-              </div>
-            </div>
-            <div className="metric-tile">
-              <span className="metric-icon tone-blue"><Activity size={17} /></span>
-              <div>
-                <span>聚合吞吐</span>
-                <strong>{knownRates.length > 0 ? formatBits(totalRx + totalTx) : '—'}</strong>
-                <em>{knownRates.length > 0 ? `↓ ${formatBits(totalRx)} · ↑ ${formatBits(totalTx)}` : '速率未采集'}</em>
-              </div>
-            </div>
-            <div className="metric-tile">
-              <span className="metric-icon tone-violet"><Gauge size={17} /></span>
-              <div>
-                <span>最高链路利用率</span>
-                <strong>{maxUtil ? `${maxUtil.value.toFixed(1)}%` : '—'}</strong>
-                <em>{maxUtil ? `${maxUtil.name} · ${speedLabel(interfaces.find((iface) => iface.name === maxUtil!.name)!)}` : '利用率未采集'}</em>
-              </div>
-            </div>
-            <div className="metric-tile">
-              <span className={cx('metric-icon', errorsKnown ? 'tone-amber' : 'tone-green')}>
-                {errorsKnown ? <CircleAlert size={17} /> : <CheckCircle2 size={17} />}
-              </span>
-              <div>
-                <span>收发错误计数</span>
-                <strong>{errorsKnown ? formatNumber(errorTotal) : '—'}</strong>
-                <em>{errorsKnown ? (errorTotal === 0 ? '链路质量正常' : '建议检查物理链路') : '计数未采集'}</em>
-              </div>
-            </div>
+          <section className="sec-strip" aria-label="接口汇总">
+            <span className="sec-stat">
+              <span>接口总数</span>
+              <strong>{interfaces.length}<small> 个</small></strong>
+              {upCount > 0 && <em>{upCount} 个在线</em>}
+            </span>
+            <span className="sec-stat">
+              <span>聚合吞吐</span>
+              <strong>{knownRates.length > 0 ? formatBits(totalRx + totalTx) : '未采集'}</strong>
+              {knownRates.length > 0 && <em>↓ {formatBits(totalRx)} · ↑ {formatBits(totalTx)}</em>}
+            </span>
+            <span className="sec-stat">
+              <span>最高链路利用率</span>
+              <strong>{maxUtil ? `${maxUtil.value.toFixed(1)}%` : '未采集'}</strong>
+              {maxUtil && <em>{maxUtil.name} · {speedLabel(interfaces.find((iface) => iface.name === maxUtil!.name)!)}</em>}
+            </span>
+            <span className="sec-stat">
+              <span>收发错误</span>
+              <strong>{errorsKnown ? formatNumber(errorTotal) : '未采集'}</strong>
+              {errorsKnown && errorTotal > 0 && <em>建议检查物理链路</em>}
+            </span>
           </section>
 
           {interfaces.length === 0 ? (
@@ -341,7 +315,7 @@ export function InterfacesPage() {
                     aria-label="接口描述"
                   />
                   <div className="field-foot">
-                    <span>保存后会进入待应用队列，需在应用并确认后生效。</span>
+                    <span>暂存后需应用并确认生效。</span>
                     <span>{description.length}/80</span>
                   </div>
                 </>

@@ -57,7 +57,7 @@ interface NavGroup {
 
 export const NAV_GROUPS: NavGroup[] = [
   {
-    label: '工作台',
+    label: '',
     items: [{ to: '/', label: '概览', icon: LayoutDashboard, end: true }],
   },
   {
@@ -68,11 +68,8 @@ export const NAV_GROUPS: NavGroup[] = [
       { to: '/nat', label: 'NAT 转发', icon: ArrowLeftRight },
       { to: '/dhcp', label: 'DHCP 服务', icon: Server },
       { to: '/clients', label: '终端设备', icon: Users },
+      { to: '/traffic', label: '流量审计', icon: Activity },
     ],
-  },
-  {
-    label: '洞察',
-    items: [{ to: '/traffic', label: '流量审计', icon: Activity }],
   },
   {
     label: '安全',
@@ -103,13 +100,13 @@ export const NAV_GROUPS: NavGroup[] = [
 ];
 
 const SEARCH_PAGES: { path: string; title: string; group: string; icon: LucideIcon; keywords: string; adminOnly?: boolean }[] = [
-  { path: '/', title: '网络概览', group: '工作台', icon: LayoutDashboard, keywords: 'dashboard overview 首页 总览 流量 状态' },
+  { path: '/', title: '网络概览', group: '控制台', icon: LayoutDashboard, keywords: 'dashboard overview 首页 总览 流量 状态 概览' },
   { path: '/interfaces', title: '接口管理', group: '网络', icon: Cable, keywords: 'interface eth0 wan lan 网卡 接口' },
   { path: '/routing', title: '路由管理', group: '网络', icon: Route, keywords: 'route static 静态路由 下一跳 网关' },
   { path: '/nat', title: 'NAT 与端口转发', group: '网络', icon: ArrowLeftRight, keywords: 'nat dnat port forward 映射 端口转发' },
   { path: '/dhcp', title: 'DHCP 服务', group: '网络', icon: Server, keywords: 'dhcp dns 租约 地址池 静态分配' },
   { path: '/clients', title: '终端设备', group: '网络', icon: Users, keywords: 'client device 终端 设备 在线 隔离' },
-  { path: '/traffic', title: '流量审计', group: '洞察', icon: Activity, keywords: 'traffic audit flow 会话 审计 应用 域名 日志' },
+  { path: '/traffic', title: '流量审计', group: '网络', icon: Activity, keywords: 'traffic audit flow 会话 审计 应用 域名 日志' },
   { path: '/firewall', title: '防火墙', group: '安全', icon: ShieldCheck, keywords: 'firewall rule 规则 转发 入站 出站 策略 编辑 复制 默认动作' },
   { path: '/firewall/objects', title: '防火墙对象库', group: '安全', icon: Boxes, keywords: 'firewall alias group objects 地址组 网段 端口 端口范围 MAC IP set' },
   { path: '/security', title: '安全中心', group: '安全', icon: ShieldAlert, keywords: 'security threat 威胁 告警 封禁 防护' },
@@ -153,7 +150,6 @@ function Sidebar({
           <BrandMark />
           <span className="brand-copy">
             <strong>Vantage</strong>
-            <span>VYOS NETWORK CONSOLE</span>
           </span>
         </NavLink>
         <button type="button" className="sidebar-mobile-close" onClick={onClose} aria-label="关闭导航">
@@ -162,23 +158,18 @@ function Sidebar({
       </div>
 
       <div className="router-card">
-        <span className="router-card-icon">
-          <Radio size={16} />
-        </span>
-        <div className="router-card-copy">
-          <strong>{mode === 'live' ? 'VyOS Router' : 'edge-gw-01'}</strong>
-          <span>{mode === 'live' ? '实时设备 · HTTPS API' : 'VyOS 1.5 · 上海总部'}</span>
-        </div>
+        <Radio size={14} className="router-card-icon" aria-hidden="true" />
+        <strong className="router-card-name">{mode === 'live' ? 'VyOS Router' : 'edge-gw-01'}</strong>
         <span className={cx('router-live-dot', mode === 'live' && 'is-live')} title={mode === 'live' ? '已连接实时设备' : '演示设备'} />
       </div>
 
-      <nav className="sidebar-nav">
+      <nav className="sidebar-nav" aria-label="功能导航">
         {NAV_GROUPS.map((group) => {
           const visibleItems = group.items.filter((item) => !item.adminOnly || user?.role === 'admin');
           if (visibleItems.length === 0) return null;
           return (
-            <div className="nav-group" key={group.label}>
-              <div className="nav-label">{group.label}</div>
+            <div className={cx('nav-group', !group.label && 'nav-group-lead')} key={group.label || group.items[0]?.to}>
+              {group.label && <div className="nav-label">{group.label}</div>}
               {visibleItems.map((item) => {
                 const Icon = item.icon;
                 return (
@@ -200,19 +191,6 @@ function Sidebar({
       </nav>
 
       <div className="sidebar-spacer" />
-
-      <div className={cx('env-card', mode === 'live' && 'env-live')}>
-        <div className="env-card-title">
-          {mode === 'live' ? <Radio size={14} /> : <FlaskConical size={14} />}
-          <span>{mode === 'live' ? '实时设备模式' : '演示环境'}</span>
-          <span className="env-version">v0.1</span>
-        </div>
-        <p>
-          {mode === 'live'
-            ? '通过 VyOS HTTPS API 读取与提交配置，每一项写入都需要二次确认。'
-            : '全部数据均为模拟，不会连接或修改任何真实路由器。'}
-        </p>
-      </div>
 
       <div className="profile-row">
         <span className="avatar">{initials(user?.displayName ?? 'U')}</span>

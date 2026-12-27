@@ -28,6 +28,7 @@ import {
   type PasskeyLoginOptionsResult,
 } from '../lib/passkeys';
 import type { ChangeRecord, WebAuthnStepUpResult } from '../../shared/types';
+import '../styles/changes-inline.css';
 
 interface StepUpMethods {
   loaded: boolean;
@@ -132,7 +133,7 @@ export function ChangesConfirmBanner() {
 
 export function ChangesOverlay() {
   const { state, loading, busyId, drawerOpen, setDrawerOpen, applyTarget, requestApply, cancelApply, discard, apply, refresh } = useChanges();
-  const { user, mode, refreshUser } = useAuth();
+  const { user, refreshUser } = useAuth();
   const toast = useToast();
   const [tab, setTab] = useState<'staged' | 'history'>('staged');
   const [submitting, setSubmitting] = useState(false);
@@ -144,6 +145,8 @@ export function ChangesOverlay() {
   const [activeMfaMethod, setActiveMfaMethod] = useState<'totp' | 'passkey' | null>(null);
   const mfaInputRef = useRef<HTMLInputElement>(null);
   const passkeyButtonRef = useRef<HTMLButtonElement>(null);
+  const inlineConfirmRef = useRef<HTMLDivElement>(null);
+  const applyTriggerRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const applyBusyRef = useRef(false);
   const role = user?.role;
   const isAdmin = role === 'admin';
@@ -153,7 +156,9 @@ export function ChangesOverlay() {
   // MFA-enabled accounts must confirm high-risk apply with a fresh TOTP code or a passkey assertion; the server stays authoritative.
   const requiresMfa = Boolean(user?.mfaEnabled) || mfaRequired;
   const applyTargetId = applyTarget?.id ?? null;
+  const confirmSeconds = state?.confirmSeconds ?? 90;
 
+  // Moving the inline confirmation to another change discards any proof, error or pending lookup from the previous one.
   useEffect(() => {
     setMfaRequired(false);
     setMfaCode('');
@@ -163,7 +168,7 @@ export function ChangesOverlay() {
   }, [applyTargetId]);
 
   useEffect(() => {
-    if (!applyTarget || !requiresMfa) return;
+    if (!applyTargetId || !requiresMfa) return;
     let cancelled = false;
     const controller = new AbortController();
     setStepUpMethods({ loaded: false, totp: false, passkey: false });
@@ -187,15 +192,85 @@ export function ChangesOverlay() {
   }, [applyTargetId, requiresMfa]);
 
   useEffect(() => {
-    if (!applyTarget || !requiresMfa || !stepUpMethods.loaded) return;
+    if (!applyTargetId || !requiresMfa || !stepUpMethods.loaded) return;
     const timer = window.setTimeout(() => {
       if (stepUpMethods.totp) mfaInputRef.current?.focus();
       else if (stepUpMethods.passkey) passkeyButtonRef.current?.focus();
+      else inlineConfirmRef.current?.focus({ preventScroll: true });
     }, 90);
     return () => window.clearTimeout(timer);
-  }, [applyTarget, requiresMfa, stepUpMethods.loaded, stepUpMethods.totp, stepUpMethods.passkey]);
+  }, [applyTargetId, requiresMfa, stepUpMethods.loaded, stepUpMethods.totp, stepUpMethods.passkey]);
+
+  useEffect(() => {
+    if (!applyTargetId) return;
+    const timer = window.setTimeout(() => {
+      inlineConfirmRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [applyTargetId]);
+
+  useEffect(() => {
+    if (!applyTargetId || requiresMfa) return;
+    const timer = window.setTimeout(() => {
+      inlineConfirmRef.current?.focus({ preventScroll: true });
+    }, 140);
+    return () => window.clearTimeout(timer);
+  }, [applyTargetId, requiresMfa]);
+
+  // Esc dismisses the inline confirmation first (returning focus to its trigger); a second Esc closes the drawer through its own handler.
+  useEffect(() => {
+    if (!applyTargetId) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (applyBusyRef.current) return;
+      cancelApply();
+      window.setTimeout(() => applyTriggerRefs.current.get(applyTargetId)?.focus({ preventScroll: true }), 0);
+    };
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => document.removeEventListener('keydown', onKeyDown, true);
+  }, [applyTargetId, cancelApply]);
+
+  // Close an orphaned confirmation when the change leaves the staged queue (applied, discarded or rolled back elsewhere).
+  useEffect(() => {
+    if (!applyTargetId || submitting || !state) return;
+    if (!state.staged.some((change) => change.id === applyTargetId)) cancelApply();
+  }, [applyTargetId, submitting, state, cancelApply]);
 
   const canDiscard = (change: ChangeRecord) => role === 'admin' || (role === 'operator' && change.actorId === user?.id);
+
+  const openApplyConfirm = (change: ChangeRecord) => {
+    if (applyBusyRef.current || pending) return;
+    setTab('staged');
+    requestApply(change);
+    setDrawerOpen(true);
+  };
+
+  const dismissApplyConfirm = () => {
+    if (applyBusyRef.current) return;
+    const id = applyTargetId;
+    cancelApply();
+    if (id) window.setTimeout(() => applyTriggerRefs.current.get(id)?.focus({ preventScroll: true }), 0);
+  };
+
+  const handleTabChange = (next: 'staged' | 'history') => {
+    if (applyBusyRef.current) return;
+    if (next !== 'staged') cancelApply();
+    setTab(next);
+  };
+
+  const handleDrawerClose = () => {
+    if (applyBusyRef.current) return;
+    cancelApply();
+    setDrawerOpen(false);
+  };
+
+  const openDiscardConfirm = (change: ChangeRecord) => {
+    if (applyBusyRef.current) return;
+    if (applyTargetId) cancelApply();
+    setDiscardTarget(change);
+  };
 
   const handleDiscard = async () => {
     if (!discardTarget) return;
@@ -341,7 +416,7 @@ export function ChangesOverlay() {
         createPortal(
           <Drawer
             open={drawerOpen}
-            onClose={() => setDrawerOpen(false)}
+            onClose={handleDrawerClose}
             title="变更中心"
             subtitle="更改先暂存，由管理员应用并在限时内确认保留"
             icon={<History size={19} />}
@@ -350,7 +425,7 @@ export function ChangesOverlay() {
               <Segmented
                 ariaLabel="变更列表视图"
                 value={tab}
-                onChange={setTab}
+                onChange={handleTabChange}
                 options={[
                   { value: 'staged', label: '待应用', count: staged.length },
                   { value: 'history', label: '历史记录', count: history.length },
@@ -388,8 +463,9 @@ export function ChangesOverlay() {
                 )}
                 {staged.map((change) => {
                   const busy = busyId === change.id;
+                  const confirming = applyTargetId === change.id;
                   return (
-                    <article key={change.id} className="change-card">
+                    <article key={change.id} className={cx('change-card', confirming && 'is-confirming')}>
                       <div className="change-card-head">
                         <div className="change-title-row">
                           <RiskBadge risk={change.risk} />
@@ -409,7 +485,7 @@ export function ChangesOverlay() {
                           <button
                             type="button"
                             className="btn btn-ghost btn-sm"
-                            onClick={() => setDiscardTarget(change)}
+                            onClick={() => openDiscardConfirm(change)}
                             disabled={busy || submitting}
                           >
                             放弃更改
@@ -419,10 +495,16 @@ export function ChangesOverlay() {
                         )}
                         {isAdmin ? (
                           <button
+                            ref={(node) => {
+                              if (node) applyTriggerRefs.current.set(change.id, node);
+                              else applyTriggerRefs.current.delete(change.id);
+                            }}
                             type="button"
                             className="btn btn-primary btn-sm"
-                            onClick={() => requestApply(change)}
+                            onClick={() => openApplyConfirm(change)}
                             disabled={Boolean(pending) || busy || submitting}
+                            aria-expanded={confirming}
+                            aria-controls={confirming ? 'change-inline-confirm' : undefined}
                             title={pending ? '请先确认当前生效中的更改' : undefined}
                           >
                             应用更改
@@ -431,6 +513,152 @@ export function ChangesOverlay() {
                           <span className="change-readonly-note">应用需管理员权限</span>
                         )}
                       </div>
+                      {confirming && (
+                        <div
+                          ref={inlineConfirmRef}
+                          id="change-inline-confirm"
+                          className="change-inline-confirm"
+                          role="region"
+                          aria-label={`确认应用：${change.title}`}
+                          tabIndex={-1}
+                        >
+                          <div className="change-inline-head">
+                            <span className="change-inline-icon" aria-hidden="true">
+                              {requiresMfa ? <LockKeyhole size={16} /> : <AlertTriangle size={16} />}
+                            </span>
+                            <div className="change-inline-heading">
+                              <strong>{requiresMfa ? '高风险操作 · 验证并应用' : '应用此变更？'}</strong>
+                              <p className="change-inline-note">
+                                <strong>{confirmSeconds} 秒提交确认保护</strong>：应用后立即生效，超时未确认将自动回滚。
+                              </p>
+                            </div>
+                          </div>
+                          {change.risk !== 'low' && (
+                            <div className="change-inline-risk">
+                              <Clock3 size={14} aria-hidden="true" />
+                              <span>该变更被标记为{RISK_META[change.risk].label}。如涉及远程管理链路，请确保仍保有可恢复的控制通道。</span>
+                            </div>
+                          )}
+                          {requiresMfa && (
+                            <form
+                              id="changes-mfa-form"
+                              className="changes-mfa"
+                              onSubmit={(event) => {
+                                event.preventDefault();
+                                void handleApply();
+                              }}
+                              noValidate
+                            >
+                              {!stepUpMethods.loaded ? (
+                                <div className="changes-mfa-loading" role="status">
+                                  <Spinner size={15} /> 正在检查可用的验证方式…
+                                </div>
+                              ) : (
+                                <>
+                                  {stepUpMethods.totp && (
+                                    <label className="field" htmlFor="changes-mfa-code">
+                                      <span className="field-label">身份验证器动态码</span>
+                                      <input
+                                        ref={mfaInputRef}
+                                        id="changes-mfa-code"
+                                        data-autofocus={stepUpMethods.totp ? true : undefined}
+                                        className="input mono changes-mfa-input"
+                                        type="text"
+                                        name="totpCode"
+                                        value={mfaCode}
+                                        onChange={(event) => {
+                                          setMfaCode(event.target.value.replace(/\D/g, '').slice(0, 6));
+                                          if (mfaError) setMfaError(null);
+                                        }}
+                                        placeholder="000000"
+                                        inputMode="numeric"
+                                        pattern="[0-9]*"
+                                        maxLength={6}
+                                        autoComplete="one-time-code"
+                                        aria-label="变更确认动态码"
+                                        aria-invalid={Boolean(mfaError)}
+                                        spellCheck={false}
+                                        autoCorrect="off"
+                                        disabled={submitting}
+                                      />
+                                    </label>
+                                  )}
+                                  {stepUpMethods.passkey && stepUpMethods.totp && (
+                                    <div className="changes-mfa-passkey-alt">
+                                      <button
+                                        id="changes-mfa-passkey-button"
+                                        type="button"
+                                        className="btn btn-secondary changes-mfa-passkey-button"
+                                        onClick={() => void handlePasskeyApply()}
+                                        disabled={submitting}
+                                      >
+                                        {submitting && activeMfaMethod === 'passkey' ? <Spinner size={15} /> : <Fingerprint size={15} />}
+                                        {submitting && activeMfaMethod === 'passkey' ? '正在验证通行密钥…' : '验证通行密钥并应用'}
+                                      </button>
+                                      <p className="changes-mfa-passkey-hint">或使用已注册的通行密钥完成验证；核验结果仅对本次应用生效。</p>
+                                    </div>
+                                  )}
+                                  {stepUpMethods.passkey && !stepUpMethods.totp && (
+                                    <div className="changes-mfa-passkey-note">
+                                      <Fingerprint size={16} aria-hidden="true" />
+                                      <span>将使用已注册的通行密钥验证身份。点击“验证通行密钥并应用”后，请按浏览器或系统提示完成验证。</span>
+                                    </div>
+                                  )}
+                                  {!stepUpMethods.totp && !stepUpMethods.passkey && (
+                                    <div className="changes-mfa-unavailable" role="note">
+                                      <ShieldAlert size={16} aria-hidden="true" />
+                                      <span>未找到可用的身份验证器或通行密钥。请先在“账户安全”中完成绑定；如刚更改过认证方式，请重新展开本确认区。</span>
+                                    </div>
+                                  )}
+                                </>
+                              )}
+                              {mfaError && (
+                                <div className="changes-mfa-error" role="alert">
+                                  {mfaError}
+                                </div>
+                              )}
+                            </form>
+                          )}
+                          <div className="change-inline-actions">
+                            <button type="button" className="btn btn-secondary btn-sm" onClick={dismissApplyConfirm} disabled={submitting}>
+                              取消
+                            </button>
+                            {requiresMfa ? (
+                              !stepUpMethods.loaded ? (
+                                <button type="button" className="btn btn-primary btn-sm" disabled>
+                                  <Spinner size={15} /> 正在检查验证方式…
+                                </button>
+                              ) : stepUpMethods.totp ? (
+                                <button type="submit" form="changes-mfa-form" className="btn btn-primary btn-sm" disabled={submitting}>
+                                  {submitting && activeMfaMethod === 'totp' ? <Spinner size={15} /> : <ShieldCheck size={15} />}
+                                  {submitting && activeMfaMethod === 'totp' ? '正在验证并应用…' : '验证并应用'}
+                                </button>
+                              ) : stepUpMethods.passkey ? (
+                                <button
+                                  ref={passkeyButtonRef}
+                                  id="changes-mfa-passkey-button"
+                                  type="button"
+                                  className="btn btn-primary btn-sm changes-mfa-passkey-button changes-mfa-passkey-submit"
+                                  onClick={() => void handlePasskeyApply()}
+                                  disabled={submitting}
+                                >
+                                  {submitting && activeMfaMethod === 'passkey' ? <Spinner size={15} /> : <Fingerprint size={15} />}
+                                  {submitting && activeMfaMethod === 'passkey' ? '正在验证并应用…' : '验证通行密钥并应用'}
+                                </button>
+                              ) : (
+                                <button type="button" className="btn btn-primary btn-sm" disabled>
+                                  <ShieldAlert size={15} /> 暂无可用验证方式
+                                </button>
+                              )
+                            ) : (
+                              <button type="button" className="btn btn-primary btn-sm" onClick={handleApply} disabled={submitting}>
+                                {submitting ? <Spinner size={15} /> : <ShieldAlert size={15} />}
+                                {submitting ? '正在应用…' : '确认应用'}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )}
                     </article>
                   );
                 })}
@@ -491,7 +719,7 @@ export function ChangesOverlay() {
               <button
                 type="button"
                 className="dock-btn dock-btn-accent"
-                onClick={() => requestApply(staged[0])}
+                onClick={() => openApplyConfirm(staged[0])}
                 disabled={Boolean(pending)}
                 title={pending ? '请先确认当前生效中的更改' : undefined}
               >
@@ -504,177 +732,6 @@ export function ChangesOverlay() {
           </div>
         </div>
       )}
-
-      <Modal
-        open={Boolean(applyTarget)}
-        onClose={cancelApply}
-        title={requiresMfa ? '高风险操作 · 验证并应用' : '应用此变更？'}
-        subtitle={requiresMfa ? '应用配置更改受双因素认证保护，请使用动态码或通行密钥完成验证' : '配置将在路由器上立即生效，请先确认差异内容'}
-        icon={requiresMfa ? <LockKeyhole size={20} /> : <AlertTriangle size={20} />}
-        closeDisabled={submitting}
-        size="md"
-        footer={
-          <>
-            <button type="button" className="btn btn-secondary" onClick={cancelApply} disabled={submitting}>
-              取消
-            </button>
-            {requiresMfa ? (
-              !stepUpMethods.loaded ? (
-                <button type="button" className="btn btn-primary" disabled>
-                  <Spinner size={15} /> 正在检查验证方式…
-                </button>
-              ) : stepUpMethods.totp ? (
-                <button type="submit" form="changes-mfa-form" className="btn btn-primary" disabled={submitting}>
-                  {submitting && activeMfaMethod === 'totp' ? <Spinner size={15} /> : <ShieldCheck size={15} />}
-                  {submitting && activeMfaMethod === 'totp' ? '正在验证并应用…' : '验证并应用'}
-                </button>
-              ) : stepUpMethods.passkey ? (
-                <button
-                  ref={passkeyButtonRef}
-                  id="changes-mfa-passkey-button"
-                  type="button"
-                  className="btn btn-primary changes-mfa-passkey-button changes-mfa-passkey-submit"
-                  onClick={() => void handlePasskeyApply()}
-                  disabled={submitting}
-                >
-                  {submitting && activeMfaMethod === 'passkey' ? <Spinner size={15} /> : <Fingerprint size={15} />}
-                  {submitting && activeMfaMethod === 'passkey' ? '正在验证并应用…' : '验证通行密钥并应用'}
-                </button>
-              ) : (
-                <button type="button" className="btn btn-primary" disabled>
-                  <ShieldAlert size={15} /> 暂无可用验证方式
-                </button>
-              )
-            ) : (
-              <button type="button" className="btn btn-primary" onClick={handleApply} disabled={submitting}>
-                {submitting ? <Spinner size={15} /> : <ShieldAlert size={15} />}
-                {submitting ? '正在应用…' : '确认应用'}
-              </button>
-            )}
-          </>
-        }
-      >
-        {applyTarget && (
-          <div className="apply-modal">
-            <div className="apply-summary">
-              <div className="change-title-row">
-                <RiskBadge risk={applyTarget.risk} />
-                <span className="change-time">{applyTarget.actorName} 暂存于 {formatDateTime(applyTarget.createdAt)}</span>
-              </div>
-              <h3>{applyTarget.title}</h3>
-              <p>{applyTarget.summary}</p>
-            </div>
-            <DiffBlock diff={applyTarget.diff} />
-            <Notice tone="warning" title={`${state?.confirmSeconds ?? 90} 秒提交确认保护`}>
-              应用后配置立即生效，并在 {state?.confirmSeconds ?? 90} 秒内等待你确认保留。若超时未确认，VyOS 会自动回滚到应用前的配置。
-              {mode === 'demo' && <span className="notice-extra">演示环境会在本地模拟相同的提交、确认与自动回滚流程。</span>}
-            </Notice>
-            {applyTarget.risk !== 'low' && (
-              <div className="apply-risk-hint">
-                <Clock3 size={14} />
-                <span>该变更被标记为{RISK_META[applyTarget.risk].label}。如果涉及远程管理链路，请确保仍保有可恢复的控制通道。</span>
-              </div>
-            )}
-            {requiresMfa && (
-              <form
-                id="changes-mfa-form"
-                className="changes-mfa"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  void handleApply();
-                }}
-                noValidate
-              >
-                <div className="changes-mfa-head">
-                  <span className="changes-mfa-icon" aria-hidden="true"><LockKeyhole size={17} /></span>
-                  <div>
-                    <strong>高风险操作 · 双因素验证</strong>
-                    <p>
-                      {!stepUpMethods.loaded
-                        ? '正在检查当前账号可用的验证方式…'
-                        : stepUpMethods.totp && stepUpMethods.passkey
-                          ? '当前账号已启用 MFA。请输入身份验证器中显示的 6 位动态码，或使用已注册的通行密钥完成验证；每次验证仅可使用一次。'
-                          : stepUpMethods.totp
-                            ? '当前账号已启用 MFA。应用此配置变更前，请输入身份验证器中显示的 6 位动态码；动态码一经提交即失效，不可重复使用。'
-                            : stepUpMethods.passkey
-                              ? '当前账号已绑定通行密钥。应用此配置变更前，请使用已注册的通行密钥完成验证；每次验证仅可使用一次。'
-                              : '当前账号没有检测到可用的验证方式，暂时无法应用更改。请先前往“账户安全”检查 MFA 绑定状态。'}
-                    </p>
-                  </div>
-                </div>
-                {!stepUpMethods.loaded ? (
-                  <div className="changes-mfa-loading" role="status">
-                    <Spinner size={15} /> 正在检查可用的验证方式…
-                  </div>
-                ) : (
-                  <>
-                    {stepUpMethods.totp && (
-                      <label className="field" htmlFor="changes-mfa-code">
-                        <span className="field-label">身份验证器动态码</span>
-                        <input
-                          ref={mfaInputRef}
-                          id="changes-mfa-code"
-                          data-autofocus={stepUpMethods.totp ? true : undefined}
-                          className="input mono changes-mfa-input"
-                          type="text"
-                          name="totpCode"
-                          value={mfaCode}
-                          onChange={(event) => {
-                            setMfaCode(event.target.value.replace(/\D/g, '').slice(0, 6));
-                            if (mfaError) setMfaError(null);
-                          }}
-                          placeholder="000000"
-                          inputMode="numeric"
-                          pattern="[0-9]*"
-                          maxLength={6}
-                          autoComplete="one-time-code"
-                          aria-label="变更确认动态码"
-                          aria-invalid={Boolean(mfaError)}
-                          spellCheck={false}
-                          autoCorrect="off"
-                          disabled={submitting}
-                        />
-                      </label>
-                    )}
-                    {stepUpMethods.passkey && stepUpMethods.totp && (
-                      <div className="changes-mfa-passkey-alt">
-                        <button
-                          id="changes-mfa-passkey-button"
-                          type="button"
-                          className="btn btn-secondary changes-mfa-passkey-button"
-                          onClick={() => void handlePasskeyApply()}
-                          disabled={submitting}
-                        >
-                          {submitting && activeMfaMethod === 'passkey' ? <Spinner size={15} /> : <Fingerprint size={15} />}
-                          {submitting && activeMfaMethod === 'passkey' ? '正在验证通行密钥…' : '验证通行密钥并应用'}
-                        </button>
-                        <p className="changes-mfa-passkey-hint">或使用已注册的通行密钥完成验证；核验结果仅对本次应用生效。</p>
-                      </div>
-                    )}
-                    {stepUpMethods.passkey && !stepUpMethods.totp && (
-                      <div className="changes-mfa-passkey-note">
-                        <Fingerprint size={16} aria-hidden="true" />
-                        <span>将使用已注册的通行密钥验证身份。点击“验证通行密钥并应用”后，请按浏览器或系统提示完成验证。</span>
-                      </div>
-                    )}
-                    {!stepUpMethods.totp && !stepUpMethods.passkey && (
-                      <div className="changes-mfa-unavailable" role="note">
-                        <ShieldAlert size={16} aria-hidden="true" />
-                        <span>未找到可用的身份验证器或通行密钥。请先在“账户安全”中完成绑定；如刚更改过认证方式，请重新打开本窗口。</span>
-                      </div>
-                    )}
-                  </>
-                )}
-                {mfaError && (
-                  <div className="changes-mfa-error" role="alert">
-                    {mfaError}
-                  </div>
-                )}
-              </form>
-            )}
-          </div>
-        )}
-      </Modal>
 
       <Modal
         open={Boolean(discardTarget)}

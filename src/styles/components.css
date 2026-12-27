@@ -920,47 +920,68 @@
 /* ── Toasts ────────────────────────────────────────────────────────────── */
 .toast-viewport {
   position: fixed;
-  top: 88px;
   right: 20px;
+  bottom: 20px;
   z-index: 200;
   display: flex;
   flex-direction: column;
-  gap: 9px;
-  width: min(392px, calc(100vw - 24px));
+  align-items: flex-end;
+  gap: 8px;
+  width: min(360px, calc(100vw - 40px));
   pointer-events: none;
 }
 
-/* Keep transient toasts clear of the commit-confirm banner's action button. */
-body:has(.confirm-banner) .toast-viewport {
-  top: 154px;
+/* Lift transient toasts clear of bottom-docked change actions. */
+body:has(.change-dock) .toast-viewport {
+  bottom: 88px;
 }
 
-/* On desktop, park toasts to the left of an open drawer so tabs and footer actions stay clickable. */
-@media (min-width: 1100px) {
+body:has(.confirm-banner) .toast-viewport {
+  bottom: 96px;
+}
+
+/* On desktop, park toasts to the left of an open drawer so its primary controls stay clickable. */
+@media (min-width: 940px) {
   body:has(.drawer-backdrop) .toast-viewport {
     right: 548px;
   }
 }
 
+/* On compact layouts overlays fill the work area, so transient toasts step aside until they close. */
+@media (max-width: 939px) {
+  body:has(.drawer-backdrop) .toast-viewport {
+    opacity: 0;
+    visibility: hidden;
+  }
+}
+
+@media (max-width: 1160px) {
+  body:has(.sidebar.is-open) .toast-viewport {
+    opacity: 0;
+    visibility: hidden;
+  }
+}
+
 .toast {
   display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  padding: 12px;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 8px 8px 10px;
   pointer-events: auto;
   background: var(--surface);
   border: 1px solid var(--line-strong);
-  border-radius: var(--radius-card);
-  animation: rise-in 0.2s ease both;
+  border-radius: var(--radius-popover);
+  animation: rise-in 0.18s ease both;
 }
 
 .toast-icon {
   display: grid;
   place-items: center;
-  width: 28px;
-  height: 28px;
+  width: 24px;
+  height: 24px;
   flex-shrink: 0;
-  border-radius: var(--radius-card);
+  border-radius: var(--radius-badge);
 }
 
 .toast-success .toast-icon { color: var(--tone-success-fg); background: var(--tone-success-bg); }
@@ -969,24 +990,30 @@ body:has(.confirm-banner) .toast-viewport {
 .toast-info .toast-icon { color: var(--tone-info-fg); background: var(--tone-info-bg); }
 
 .toast-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
   flex: 1;
   min-width: 0;
-  line-height: 1.55;
+  color: var(--ink-soft);
 }
 
-.toast-copy strong {
-  font-size: 13px;
+.toast-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.toast-text strong {
+  margin-right: 6px;
   font-weight: 650;
   color: var(--ink);
 }
 
-.toast-copy span {
-  font-size: 12px;
+.toast-text span {
   color: var(--ink-soft);
-  overflow-wrap: anywhere;
 }
 
 .toast-close {
@@ -1007,7 +1034,7 @@ body:has(.confirm-banner) .toast-viewport {
 /* ── Change workflow: banner, dock, diff, cards ────────────────────────── */
 .confirm-banner-wrap {
   position: sticky;
-  top: 72px;
+  top: var(--topbar-height);
   z-index: 30;
   padding: 12px 32px 0;
   background: var(--bg);
@@ -1583,7 +1610,7 @@ body:has(.confirm-banner) .toast-viewport {
 
 @media (max-width: 760px) {
   .confirm-banner-wrap {
-    top: 64px;
+    top: var(--topbar-height);
     padding: 9px 14px 0;
   }
 
@@ -1687,13 +1714,12 @@ body:has(.confirm-banner) .toast-viewport {
     padding: 13px 18px 16px;
   }
 
-  .toast-viewport {
-    top: 72px;
-    right: 12px;
+  body:has(.change-dock) .toast-viewport {
+    bottom: 76px;
   }
 
   body:has(.confirm-banner) .toast-viewport {
-    top: 212px;
+    bottom: 112px;
   }
 }
 

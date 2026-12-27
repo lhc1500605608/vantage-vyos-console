@@ -42,7 +42,7 @@
 | **账户安全 · TOTP / Passkeys / 恢复码** | `/account/security` 支持标准 TOTP（SHA1/6位/30秒）与 WebAuthn Passkeys（`@simplewebauthn`）。Passkey 可登记/重命名/密码确认移除，支持无密码 discoverable 登录及密码后的通行密钥第二步。启用 TOTP 或首个 Passkey 时一次性显示10枚高熵恢复码（只存哈希，可用于密码后挑战恢复）；高风险 Apply 支持 TOTP 动态码或 Passkey step-up 两分钟单次动作令牌，保留更改无需第二码。 |
 | **强制 MFA 与 OIDC SSO** | `MFA_ENFORCEMENT=optional\|admins\|privileged\|all`：未满足账号仍可登录但仅能访问账户安全自助绑定，其余 API 返回 `MFA_ENROLLMENT_REQUIRED`。通用 OIDC Authorization Code + PKCE S256，手动校验 RS/ES/EdDSA JWT、nonce/aud/iss/exp，可选自动供应与管理员邮箱/组初始映射，默认禁用。 |
 | **外部密钥与轮换** | `VANTAGE_KEY_PROVIDER=env\|file\|vault-kv` 启动获取主密钥（支持 HashiCorp Vault KV v2、私有 CA/namespace，失败关闭）；`npm run rotate-data-key` 在停服备份后事务重加密 Compose/Vault/TOTP 密文并清理旧明文页，错误整体回滚。 |
-| **严格中性色 UI** | 全站移除渐变（含 SVG 品牌/图表/登录）、毛玻璃、外发光/投影；暖米白/纯白+炭黑+细灰边界，单一低饱和森林绿强调，Lucide 图标，左对齐层级排版，按钮/输入5px、卡片≤8px。保留浅/暗主题与移动响应式。 |
+| **严格中性色 UI** | 全站移除渐变（含 SVG 品牌/图表/登录）、毛玻璃、外发光/投影；暖米白/纯白+炭黑+细灰边界，单一低饱和森林绿强调，Lucide 图标，左对齐层级排版，按钮/输入5px、卡片≤8px。信息架构按控制台规范重构：零英文装饰 Eyebrow、顶栏唯一环境状态、子页紧凑统计条或表格计数、最多一层主卡片、渐进披露表单、右下角最多2条 Toast、变更抽屉内联确认。保留浅/暗主题与移动响应式，详见 [UI 信息架构重构](docs/UI-REFACTOR.md)。 |
 | **远程接入 · WireGuard** | 管理已有 VyOS WireGuard 接口的客户端对等端：公钥、Allowed IPs（IPv4/IPv6 CIDR）、Endpoint、Keepalive、描述；新增/完整编辑/删除走变更中心。接口私钥仅用于派生公钥并以真实 X25519 校验，**不回显、不入库、不进 diff/审计**；已有 PSK 保持且不回显。实时握手/流量未采集时明确显示为空。 |
 | **远程接入 · Tailscale** | 只读专用面板：同机通过固定无 shell 命令 `tailscale status --json` 读取 backend 状态、tailnet/MagicDNS、本机与对等端在线、握手、收发流量、relay、路径与密钥到期时间；未安装/不可达明确报不可用，不提供危险的远程断开/登录操作，不保存 auth key。 |
 | **安全中心** | 安全态势评分、纵深防护控制项、威胁事件研判与处置建议、一键封禁来源 IP（同时写入转发与入站链）、活动封禁列表、解除封禁、事件已处理 / 待处理。 |
@@ -292,13 +292,23 @@ docs/                   实时部署说明与界面截图
 | --- | --- |
 | ![登录页](docs/screenshots/login.png) | ![深色概览](docs/screenshots/overview-dark.png) |
 
-| 防火墙规则模态 | 流量详情抽屉 |
+| 安全中心 · 浅色态势条 | Docker 商店 · 扁平应用列表 |
+| --- | --- |
+| ![安全中心](docs/screenshots/security.png) | ![Docker 商店](docs/screenshots/app-center.png) |
+
+| 防火墙规则模态 · 高级匹配默认折叠 | 流量详情抽屉 |
 | --- | --- |
 | ![防火墙](docs/screenshots/firewall.png) | ![流量详情](docs/screenshots/traffic-insights.png) |
 
 | 移动端概览 | 移动端导航 |
 | --- | --- |
 | ![移动端概览](docs/screenshots/mobile-overview.png) | ![移动端导航](docs/screenshots/mobile-menu.png) |
+
+### 实时模式实测（隔离的 Hyper-V VyOS 2026.11 测试机）
+
+未接入流遥测时首屏不再铺开空 KPI/空图表，直接显示可折叠接入指引、真实接口地址/MTU/状态、最近配置变更与防火墙/NAT/静态路由策略摘要。
+
+![实时模式概览：真实接口与配置摘要](docs/screenshots/live-overview.png)
 
 ### 防火墙对象库与网络诊断
 

@@ -4,10 +4,8 @@ import {
   Activity,
   ArrowDown,
   ArrowUp,
-  Ban,
   Cable,
   Clock3,
-  MonitorSmartphone,
   RefreshCw,
   Search,
   ShieldAlert,
@@ -47,6 +45,7 @@ import {
 } from '../lib/format';
 import { categoryIcon, deviceIcon } from '../lib/visual';
 import type { ClientData, ClientDevice, FlowPage } from '../../shared/types';
+import '../styles/secondary.css';
 
 function ClientCard({
   client,
@@ -187,9 +186,8 @@ export function ClientsPage() {
   return (
     <div className="page clients-page">
       <PageHeader
-        eyebrow={<><Users size={13} /> NETWORK · CLIENTS</>}
         title="终端设备"
-        description="识别接入网络的每一台设备，查看其地址、接入位置与流量画像；对可疑终端可一键暂存隔离策略，阻断其全部转发流量。"
+        description="查看接入终端与流量画像，隔离可疑设备。"
         actions={
           <button type="button" className="btn btn-secondary" onClick={refetch} disabled={refreshing}>
             <RefreshCw size={15} className={refreshing ? 'spin' : undefined} />
@@ -198,47 +196,29 @@ export function ClientsPage() {
         }
       />
 
-      {data?.notices?.map((notice) => <Notice key={notice} tone="info">{notice}</Notice>)}
       {loading && !data && <LoadingState label="正在发现网络中的终端…" rows={4} />}
       {error && !data && <ErrorState message={error} onRetry={refetch} />}
 
       {data && (
         <>
-          <section className="metric-strip" aria-label="终端汇总">
-            <div className="metric-tile">
-              <span className="metric-icon tone-green"><MonitorSmartphone size={17} /></span>
-              <div>
-                <span>在线终端</span>
-                <strong>{online}<small>/ {clients.length} 台</small></strong>
-                <em>{offline} 台离线或长时间未活跃</em>
-              </div>
-            </div>
-            <div className="metric-tile">
-              <span className="metric-icon tone-blue"><Wifi size={17} /></span>
-              <div>
-                <span>无线接入</span>
-                <strong>{wireless}<small>台</small></strong>
-                <em>办公 AP 与访客 SSID</em>
-              </div>
-            </div>
-            <div className="metric-tile">
-              <span className="metric-icon tone-violet"><Cable size={17} /></span>
-              <div>
-                <span>有线接入</span>
-                <strong>{clients.filter((client) => client.connection === 'wired' && client.online).length}<small>台</small></strong>
-                <em>办公 LAN 与 DMZ 服务器区</em>
-              </div>
-            </div>
-            <div className="metric-tile">
-              <span className={cx('metric-icon', quarantinedIds.length > 0 ? 'tone-red' : 'tone-green')}>
-                {quarantinedIds.length > 0 ? <Ban size={17} /> : <ShieldCheck size={17} />}
-              </span>
-              <div>
-                <span>隔离中的终端</span>
-                <strong>{quarantinedIds.length}<small>台</small></strong>
-                <em>{quarantinedIds.length > 0 ? '转发流量已被丢弃' : '当前没有终端被隔离'}</em>
-              </div>
-            </div>
+          <section className="sec-strip" aria-label="终端汇总">
+            <span className="sec-stat metric-tile">
+              <span>在线终端</span>
+              <strong>{online}<small> / {clients.length} 台</small></strong>
+              <em>{offline} 台离线</em>
+            </span>
+            <span className="sec-stat metric-tile">
+              <span>无线接入</span>
+              <strong>{wireless}<small> 台</small></strong>
+            </span>
+            <span className="sec-stat metric-tile">
+              <span>有线接入</span>
+              <strong>{clients.filter((client) => client.connection === 'wired' && client.online).length}<small> 台</small></strong>
+            </span>
+            <span className="sec-stat metric-tile">
+              <span>隔离中的终端</span>
+              <strong>{quarantinedIds.length}<small> 台</small></strong>
+            </span>
           </section>
 
           {clients.length === 0 ? (
@@ -246,7 +226,7 @@ export function ClientsPage() {
               <EmptyState
                 icon={Users}
                 title="暂无终端识别数据"
-                description={data.mode === 'live' ? '实时模式尚未接入 DHCP 租约或 ARP 终端识别数据源。接入后这里会展示真实终端，而不会用模拟设备填充。' : '当前网络中没有发现终端。'}
+                description={data.mode === 'live' ? '尚未接入 DHCP 租约或 ARP 终端数据源。' : '当前网络中没有发现终端。'}
               />
             </div>
           ) : (
@@ -272,7 +252,7 @@ export function ClientsPage() {
                   <EmptyState
                     icon={Search}
                     title="没有匹配的终端"
-                    description="尝试其他关键字，或清除筛选条件查看全部已登记设备。"
+                    description="尝试其他关键字，或清除筛选条件。"
                     action={<button type="button" className="btn btn-secondary" onClick={() => { setQuery(''); setFilter('all'); }}>清除筛选</button>}
                   />
                 </div>
@@ -328,7 +308,7 @@ export function ClientsPage() {
           <div className="client-drawer">
             {selectedQuarantined && (
               <Notice tone="danger" title="该终端已被隔离" compact>
-                转发过滤链中存在针对 <span className="mono">{selected.ip}</span> 的 drop 规则；该终端发往其他网段的流量会被丢弃（同网段二层流量不受影响）。
+                转发链中存在针对 <span className="mono">{selected.ip}</span> 的 drop 规则；该终端发往其他网段的流量会被丢弃（同网段二层流量不受影响）。
               </Notice>
             )}
             <div className="client-detail-badges">
@@ -405,10 +385,10 @@ export function ClientsPage() {
 
             <div className="client-drawer-tip">
               <ShieldAlert size={15} />
-              <span>隔离操作只会暂存一条转发链 <code>drop</code> 规则，不会立即执行。应用并确认后生效，超时未确认会自动回滚。</span>
+              <span>将暂存一条转发链 <code>drop</code> 规则，应用并确认后生效。</span>
             </div>
             <div className="client-detail-foot">
-              <span><Activity size={13} /> 流量画像来自已采集的流记录</span>
+              <span><Activity size={13} /> 流量画像取自已采集流记录</span>
               <span><Clock3 size={13} /> 最近观察于 {formatDuration(Date.now() - selected.lastSeen)}前</span>
             </div>
           </div>

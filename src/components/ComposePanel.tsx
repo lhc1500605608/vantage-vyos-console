@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import {
   Boxes,
@@ -10,21 +11,19 @@ import {
   Pencil,
   Play,
   Plus,
-  PowerOff,
   RefreshCw,
   RotateCw,
   ShieldCheck,
   Square,
   Terminal,
   Trash2,
-  TriangleAlert,
 } from 'lucide-react';
 import { Badge, ConfirmDialog, EmptyState, ErrorState, LoadingState, Modal, Notice, Spinner } from './ui';
 import { api, errorMessage } from '../api';
 import { useApi } from '../hooks/useApi';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
-import { cx, formatBytes, formatCount, formatDateTime } from '../lib/format';
+import { cx, formatBytes, formatDateTime } from '../lib/format';
 import { hasPermission } from '../../shared/permissions';
 import type {
   ComposeServiceStatus,
@@ -39,6 +38,7 @@ import type {
 
 export interface ComposePanelProps {
   onCountChange?: (count: number | null) => void;
+  actionSlot?: HTMLElement | null;
 }
 
 interface ComposeExample {
@@ -129,20 +129,18 @@ function stackNameError(name: string): string | null {
   return null;
 }
 
-export function ComposePanel({ onCountChange }: ComposePanelProps) {
+export function ComposePanel({ onCountChange, actionSlot }: ComposePanelProps) {
   const toast = useToast();
   const { user } = useAuth();
   const canOperate = hasPermission(user, 'containers.managed.operate');
   const canReadYaml = hasPermission(user, 'compose.yaml.read');
   const canDeploy = hasPermission(user, 'compose.deploy');
   const canEditExisting = canDeploy && canReadYaml;
-  const { data, error, loading, refreshing, refetch } = useApi<ComposeStackData>('/stacks', { refreshMs: 15000 });
+  const { data, error, loading, refetch } = useApi<ComposeStackData>('/stacks', { refreshMs: 15000 });
   const examplesApi = useApi<ComposeExamplesResponse>('/stacks/examples', { enabled: canDeploy });
   const stacks = data?.stacks ?? [];
   const examples = examplesApi.data?.examples ?? [];
-  const simulated = Boolean(data && (data.mode === 'demo' || data.engine.simulated || data.engine.engine === 'simulated'));
   const engineReady = Boolean(data?.engine.available);
-  const engineLabel = data?.engine.engine === 'docker' ? 'Docker 兼容引擎' : 'Podman 引擎';
 
   const onCountRef = useRef(onCountChange);
   onCountRef.current = onCountChange;
@@ -414,14 +412,23 @@ export function ComposePanel({ onCountChange }: ComposePanelProps) {
 
   return (
     <div className="compose-panel">
-      <Notice tone="info" compact title="原生 Compose 安全子集 · 不调用宿主命令、不经 Shell">
-        Vantage 在受控容器后端上直接解析并编排 Compose 定义，不调用宿主 docker / podman compose 命令，也不经过 shell。仅支持 services（image / ports / environment / volumes / restart / command / entrypoint / healthcheck / depends_on / networks / labels）、命名卷与 bridge 网络；禁止 privileged、host 网络、宿主目录绑定与设备映射。栈定义与环境变量会存入 Vantage SQLite，请视为敏感运维配置；environment 值可使用 {'${SECRET:名称}'} 引用密钥库，实际值仅在部署或重新部署时于内存中注入，不会写入 YAML。{simulated ? ' 当前为演示模式：部署、启停与下线只修改模拟状态，不操作真实容器。' : ''}
-      </Notice>
+      {actionSlot && canDeploy && createPortal(
+        <div className="compose-toolbar compose-tab-action">
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={openDeploy}
+            disabled={!engineReady || loading}
+            title={!engineReady ? '容器引擎不可用，暂时无法部署 Compose 栈' : '新建并部署 Compose 栈'}
+          >
+            <Plus size={15} /> 部署 Compose 栈
+          </button>
+        </div>,
+        actionSlot,
+      )}
 
       {!canReadYaml && (
-        <Notice tone="info" compact title="原始 Compose YAML 已隐藏">
-          当前账号未获“读取 Compose 原始 YAML”权限，服务端不会向浏览器下发原始定义（其中可能包含环境变量密钥）。下方仅展示服务、状态、端口、网络与命名卷摘要。
-        </Notice>
+        <p className="compose-permission-note">当前账号不可读取原始 YAML，仅显示栈摘要。</p>
       )}
 
       {loading && !data && <LoadingState label="正在读取 Compose 栈…" rows={3} />}
@@ -431,82 +438,34 @@ export function ComposePanel({ onCountChange }: ComposePanelProps) {
         <>
           {error && (
             <Notice tone="warning" compact title="刷新 Compose 栈失败">
-              {error} 当前显示的是上次读取的数据，可稍后点击“刷新”重试。
+              {error} 当前显示的是上次读取的数据。
             </Notice>
           )}
 
-          <section className="metric-strip compose-metrics" aria-label="Compose 栈概览">
-            <div className="metric-tile">
-              <span className="metric-icon tone-blue"><Boxes size={17} /></span>
-              <div>
-                <span>栈总数</span>
-                <strong>{formatCount(stacks.length)}<small>个</small></strong>
-                <em>Compose 栈声明</em>
-              </div>
-            </div>
-            <div className="metric-tile">
-              <span className="metric-icon tone-green"><Play size={17} /></span>
-              <div>
-                <span>运行中</span>
-                <strong>{formatCount(runningStacks)}<small>个</small></strong>
-                <em>全部服务在线</em>
-              </div>
-            </div>
-            <div className="metric-tile">
-              <span className="metric-icon tone-amber"><TriangleAlert size={17} /></span>
-              <div>
-                <span>部分异常</span>
-                <strong>{formatCount(abnormalStacks)}<small>个</small></strong>
-                <em>降级或失败的栈</em>
-              </div>
-            </div>
-            <div className="metric-tile">
-              <span className="metric-icon tone-slate"><PowerOff size={17} /></span>
-              <div>
-                <span>已停止</span>
-                <strong>{formatCount(stoppedStacks)}<small>个</small></strong>
-                <em>全部服务已停止</em>
-              </div>
-            </div>
-          </section>
-
-          <div className="compose-toolbar">
-            <div className="compose-toolbar-copy">
-              <h2><Boxes size={17} /> Compose 栈</h2>
-              <p>多容器服务的声明式编排与生命周期管理 · {simulated ? '模拟引擎' : engineLabel}</p>
-            </div>
-            <div className="compose-toolbar-actions">
-              <button type="button" className="btn btn-secondary btn-sm" onClick={refetch} disabled={refreshing || loading}>
-                <RefreshCw size={14} className={refreshing ? 'spin' : undefined} /> 刷新
-              </button>
-              {canDeploy && (
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
-                  onClick={openDeploy}
-                  disabled={!engineReady || loading}
-                  title={!engineReady ? '容器引擎不可用，暂时无法部署 Compose 栈' : '新建并部署 Compose 栈'}
-                >
-                  <Plus size={15} /> 部署 Compose 栈
-                </button>
-              )}
-            </div>
+          <div className="compose-list-head">
+            <h2><Boxes size={15} aria-hidden="true" /> Compose 栈</h2>
+            {stacks.length > 0 && (
+              <span className="compose-summary">
+                运行中 {runningStacks} · 异常 {abnormalStacks} · 已停止 {stoppedStacks}
+              </span>
+            )}
           </div>
 
           {stacks.length === 0 ? (
             <div className="card compose-empty">
               <EmptyState
+                compact
                 icon={Boxes}
                 title="还没有 Compose 栈"
                 description={canDeploy
-                  ? '从示例模板开始，部署一个由多个容器组成的服务栈。所有 Compose 定义由 Vantage 安全子集解析，不调用宿主 docker compose 命令。'
+                  ? '从示例模板开始，部署由多个容器组成的服务栈。'
                   : canOperate
-                    ? '当前还没有 Compose 栈。已获“托管容器操作与日志”权限的账号可启停、重启已有栈；新建、编辑与下线需要“部署 Compose 栈”权限。'
-                    : '当前还没有 Compose 栈。当前账号没有部署或操作 Compose 栈的权限。'}
+                    ? '已有栈可在此启停与查看日志；新建、编辑与下线需要部署权限。'
+                    : '当前账号没有部署或操作 Compose 栈的权限。'}
                 action={canDeploy ? (
                   <button
                     type="button"
-                    className="btn btn-primary"
+                    className="btn btn-primary btn-sm"
                     onClick={openDeploy}
                     disabled={!engineReady}
                     title={!engineReady ? '容器引擎不可用，暂时无法部署 Compose 栈' : '新建并部署 Compose 栈'}
@@ -527,16 +486,14 @@ export function ComposePanel({ onCountChange }: ComposePanelProps) {
                 const hasRunning = stack.services.some((service) => service.state === 'running');
                 const hasContainers = stack.services.some((service) => service.containerId !== null);
                 const actionTitle = (idleTitle: string) => busyKey ? '正在执行栈操作，请稍候…' : !engineReady ? '容器引擎不可用，暂时无法操作 Compose 栈' : idleTitle;
-                const stackSimulated = stack.simulated || simulated;
                 return (
                   <article className="card compose-card" key={stack.name} data-stack={stack.name}>
                     <header className="compose-card-head">
-                      <span className="compose-stack-icon"><Boxes size={19} /></span>
+                      <span className="compose-stack-icon"><Boxes size={17} /></span>
                       <div className="compose-card-title">
                         <div className="compose-name-row">
                           <h3>{stack.name}</h3>
                           <Badge tone={statusInfo.tone} dot>{statusInfo.label}</Badge>
-                          {stackSimulated && <span className="ctr-sim-tag compose-sim-tag" title="演示引擎生成的栈状态与资源数据">演示模拟</span>}
                         </div>
                         <p className={cx('compose-desc', !stack.description && 'is-empty')}>{stack.description || '未填写栈说明'}</p>
                         <div className="compose-meta-line">
@@ -556,45 +513,48 @@ export function ComposePanel({ onCountChange }: ComposePanelProps) {
                     {stack.services.length === 0 ? (
                       <div className="compose-no-services">无法从当前定义解析出服务，请编辑并重新部署该栈。</div>
                     ) : (
-                      <div className="compose-services" aria-label={`${stack.name} 的服务`}>
-                        {stack.services.map((service) => {
-                          const stateInfo = serviceStateMeta(service.state);
-                          const healthInfo = serviceHealthMeta(service.state, service.health);
-                          const portList = service.ports;
-                          return (
-                            <div className="compose-service" key={service.name} data-service={service.name}>
-                              <div className="compose-service-head">
-                                <div className="compose-svc-title">
-                                  <strong className="compose-svc-name">{service.name}</strong>
-                                  <Badge tone={stateInfo.tone} dot>{stateInfo.label}</Badge>
-                                  <span className="ctr-health-tip" title={healthInfo.title}><Badge tone={healthInfo.tone}>{healthInfo.label}</Badge></span>
-                                </div>
-                                <div className="compose-svc-end">
-                                  {service.statusText && <span className="compose-svc-status-text" title={service.statusText}>{service.statusText}</span>}
-                                  {canOperate && service.containerId && (
-                                    <button
-                                      type="button"
-                                      className="icon-btn"
-                                      aria-label={`查看服务 ${service.name} 的日志`}
-                                      title={`查看服务 ${service.name} 的日志`}
-                                      onClick={() => openServiceLogs(service)}
-                                    >
-                                      <FileText size={14} />
-                                    </button>
-                                  )}
-                                </div>
-                              </div>
-                              <div className="compose-svc-sub">
-                                <span className="compose-svc-container mono" title={service.containerName}>{service.containerName}</span>
-                              </div>
-                              <dl className="compose-svc-facts">
-                                <div className="compose-svc-fact">
-                                  <dt>镜像</dt>
-                                  <dd><span className="ctr-image-name mono" title={service.image}>{shortImage(service.image)}</span></dd>
-                                </div>
-                                <div className="compose-svc-fact">
-                                  <dt>端口映射</dt>
-                                  <dd>
+                      <div className="table-wrap compose-svc-wrap">
+                        <table className="data-table compose-svc-table" aria-label={`${stack.name} 的服务`}>
+                          <thead>
+                            <tr>
+                              <th>服务</th>
+                              <th>状态 / 健康</th>
+                              <th>镜像</th>
+                              <th>端口</th>
+                              <th className="compose-col-logs">日志</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {stack.services.map((service) => {
+                              const stateInfo = serviceStateMeta(service.state);
+                              const healthInfo = serviceHealthMeta(service.state, service.health);
+                              const portList = service.ports;
+                              const canViewLogs = canOperate && Boolean(service.containerId);
+                              return (
+                                <tr key={service.name} data-service={service.name}>
+                                  <td>
+                                    <div className="compose-svc-ident">
+                                      <strong className="compose-svc-name">{service.name}</strong>
+                                      <span className="compose-svc-container mono" title={service.containerName}>{service.containerName}</span>
+                                      {service.dependsOn.length > 0 && (
+                                        <span className="compose-svc-deps" title={`启动前需先启动：${service.dependsOn.join('、')}`}>
+                                          依赖 {service.dependsOn.map((dependency) => <code key={dependency} className="compose-dep-chip mono">{dependency}</code>)}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </td>
+                                  <td>
+                                    <div className="compose-svc-state">
+                                      <Badge tone={stateInfo.tone} dot>{stateInfo.label}</Badge>
+                                      <span className="ctr-health-tip" title={healthInfo.title}><Badge tone={healthInfo.tone}>{healthInfo.label}</Badge></span>
+                                    </div>
+                                    {service.statusText && <span className="compose-svc-status-text" title={service.statusText}>{service.statusText}</span>}
+                                  </td>
+                                  <td>
+                                    <span className="ctr-image-name mono" title={service.image}>{shortImage(service.image)}</span>
+                                    <span className="compose-svc-res">CPU {formatCpuPercent(service.cpuPercent)} · 内存 {formatBytes(service.memoryBytes)}</span>
+                                  </td>
+                                  <td>
                                     {portList.length > 0 ? (
                                       <div className="ctr-chips">
                                         {portList.map((port) => (
@@ -610,32 +570,27 @@ export function ComposePanel({ onCountChange }: ComposePanelProps) {
                                     ) : (
                                       <span className="ctr-muted">无端口映射</span>
                                     )}
-                                  </dd>
-                                </div>
-                                <div className="compose-svc-fact">
-                                  <dt>资源使用</dt>
-                                  <dd className="ctr-res-values">
-                                    <span><em>CPU</em><strong>{formatCpuPercent(service.cpuPercent)}</strong></span>
-                                    <span><em>内存</em><strong>{formatBytes(service.memoryBytes)}</strong></span>
-                                    {stackSimulated && <span className="ctr-sim-tag" title="模拟引擎生成的合成资源数据">模拟数据</span>}
-                                  </dd>
-                                </div>
-                                <div className="compose-svc-fact">
-                                  <dt>启动依赖</dt>
-                                  <dd>
-                                    {service.dependsOn.length > 0 ? (
-                                      <span className="compose-svc-deps" title={`启动前需先启动：${service.dependsOn.join('、')}`}>
-                                        {service.dependsOn.map((dependency) => <code key={dependency} className="compose-dep-chip mono">{dependency}</code>)}
-                                      </span>
+                                  </td>
+                                  <td className="compose-col-logs">
+                                    {canViewLogs ? (
+                                      <button
+                                        type="button"
+                                        className="icon-btn"
+                                        aria-label={`查看服务 ${service.name} 的日志`}
+                                        title={`查看服务 ${service.name} 的日志`}
+                                        onClick={() => openServiceLogs(service)}
+                                      >
+                                        <FileText size={14} />
+                                      </button>
                                     ) : (
-                                      <span className="ctr-muted">无</span>
+                                      <span className="ctr-muted">—</span>
                                     )}
-                                  </dd>
-                                </div>
-                              </dl>
-                            </div>
-                          );
-                        })}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
                       </div>
                     )}
 
@@ -659,10 +614,6 @@ export function ComposePanel({ onCountChange }: ComposePanelProps) {
                     </div>
 
                     <footer className="compose-card-foot">
-                      <span className="compose-foot-note">
-                        {stackSimulated ? '演示模拟 · 状态与资源为合成数据' : '状态来自引擎列举结果与健康检查'}
-                        {stack.volumes.length > 0 ? ' · 下线默认保留命名卷' : ''}
-                      </span>
                       <div className="compose-card-actions">
                         {canOperate && hasNonRunning && (
                           <button
@@ -768,10 +719,10 @@ export function ComposePanel({ onCountChange }: ComposePanelProps) {
         title={editTarget ? (readOnlyEditor ? `查看 Compose 原始 YAML · ${editTarget.name}` : `编辑 Compose 栈 · ${editTarget.name}`) : '部署 Compose 栈'}
         subtitle={
           readOnlyEditor
-            ? '只读视图：原始 YAML 可能包含环境变量密钥；编辑与重新部署需要“部署 Compose 栈”权限。'
+            ? '只读：原始 YAML 可能含密钥，编辑与重新部署需要权限。'
             : editTarget
-              ? '修改 YAML 与说明后重新部署；栈名称创建后不可修改。'
-              : '定义服务后先校验再部署；仅支持 Vantage 的 Compose 安全子集。'
+              ? '保存后重新部署；栈名称不可修改。'
+              : '校验通过后部署；仅支持 Compose 安全子集。'
         }
         icon={<Boxes size={20} />}
         size="lg"
@@ -799,7 +750,7 @@ export function ComposePanel({ onCountChange }: ComposePanelProps) {
           <div className="compose-examples">
             <div className="compose-examples-head">
               <span><Download size={13} aria-hidden="true" /> 加载示例模板</span>
-              <small>{editTarget ? '点击载入示例并替换编辑器内容（栈名保持不变）' : '点击载入示例并替换 YAML、栈名与说明'}</small>
+              <small>{editTarget ? '载入示例会替换编辑器内容（栈名不变）' : '载入示例会替换 YAML、栈名与说明'}</small>
             </div>
             {examplesApi.loading && examples.length === 0 ? (
               <div className="compose-examples-state"><Spinner size={15} /> 正在加载示例…</div>
@@ -832,13 +783,13 @@ export function ComposePanel({ onCountChange }: ComposePanelProps) {
 
           {editTarget && !readOnlyEditor && (
             <Notice tone="warning" compact title="重新部署会重建容器并短暂中断服务">
-              保存后将按新定义重建该栈的全部容器，期间服务会短暂中断；栈内命名卷会保留，但未出现在新 YAML 中的旧服务容器也会被移除。确认内容无误后可直接保存并重新部署。
+              保存后重建该栈全部容器；命名卷保留，未出现在新 YAML 中的旧服务容器会被移除。
             </Notice>
           )}
 
           {readOnlyEditor && (
-            <Notice tone="warning" compact title="只读查看 · 原始 YAML 含敏感配置">
-              当前账号仅可查看原始 Compose 定义，无法校验、修改或重新部署。原始 YAML 与环境变量可能包含密钥，请勿复制或传播到不受控位置。
+            <Notice tone="warning" compact title="只读查看">
+              当前账号无校验、修改或重新部署权限；原始 YAML 可能含密钥，请勿外传。
             </Notice>
           )}
 
@@ -858,7 +809,7 @@ export function ComposePanel({ onCountChange }: ComposePanelProps) {
                   spellCheck={false}
                   data-autofocus={editTarget ? undefined : true}
                 />
-                <span className="field-hint">小写字母开头，仅含小写字母、数字和短横线，长度 2–20，不能以短横线结尾；创建后不可修改。</span>
+                <span className="field-hint">小写字母开头，仅含小写字母、数字、短横线，长度 2–20；创建后不可修改。</span>
               </label>
               <label className="field">
                 <span className="field-label">栈说明（可选）</span>
@@ -871,7 +822,6 @@ export function ComposePanel({ onCountChange }: ComposePanelProps) {
                   disabled={editorBusy || readOnlyEditor}
                   autoComplete="off"
                 />
-                <span className="field-hint">可留空；用于在栈列表中快速识别用途，不参与 Compose 编排。</span>
               </label>
             </div>
 
@@ -903,14 +853,10 @@ export function ComposePanel({ onCountChange }: ComposePanelProps) {
               />
             </div>
 
-            {readOnlyEditor ? (
-              <Notice tone="info" compact title="只读模式">
-                当前以只读方式展示服务端返回的原始 YAML；校验、编辑、重新部署与下线按钮均不可用。
-              </Notice>
-            ) : (
-              <Notice tone="info" compact title="受支持的安全子集与敏感配置提示">
-                services 支持 image、ports、environment、volumes、restart、command、entrypoint、healthcheck、depends_on、networks、labels；仅支持命名卷与 bridge 网络。禁止 privileged、host 网络、宿主目录绑定、设备映射与 build。环境变量会存入 Vantage SQLite，请把栈定义视为敏感运维配置；示例中的数据库密码等为占位值，部署前请务必修改。
-              </Notice>
+            {!readOnlyEditor && (
+              <p className="compose-editor-note">
+                仅支持安全子集（services / 命名卷 / bridge 网络），禁止 privileged、host 网络、宿主绑定与 build；栈定义存入 Vantage SQLite，示例密码为占位值，敏感值请改用密钥引用。
+              </p>
             )}
 
             <div className="compose-secrets-help">
@@ -920,15 +866,15 @@ export function ComposePanel({ onCountChange }: ComposePanelProps) {
                 <code className="mono">{'${SECRET:name}'}</code>
               </div>
               <p>
-                仅在服务的 <code>environment</code> 值中支持 <code>{'${SECRET:db_password}'}</code> 形式的引用，例如 <code>{'POSTGRES_PASSWORD: ${SECRET:db_password}'}</code>。名称需以小写字母开头，仅含小写字母、数字、下划线，长度 2–64。部署或重新部署时由服务端在内存中解析引用并注入环境变量，栈 YAML 中只保存引用、不保存明文；轮换密钥后需重新部署对应栈才会生效。前端不会读取或解析密钥值。
+                在服务的 <code>environment</code> 值中写 <code>{'${SECRET:db_password}'}</code>（名称 2–64 位，小写字母开头，仅含小写字母、数字、下划线）。部署时由服务端注入实际值，YAML 只保存引用；轮换密钥后需重新部署。
               </p>
               <div className="compose-secrets-help-foot">
                 {user?.role === 'admin' ? (
                   <Link to="/admin/secrets" className="compose-secrets-link">
-                    <KeyRound size={13} aria-hidden="true" /> 前往密钥库创建、轮换或查看引用
+                    <KeyRound size={13} aria-hidden="true" /> 前往密钥库管理引用
                   </Link>
                 ) : (
-                  <span>如需创建或轮换密钥，请联系管理员在“密钥库”中操作。</span>
+                  <span>创建或轮换密钥请联系管理员。</span>
                 )}
               </div>
             </div>
@@ -980,7 +926,7 @@ export function ComposePanel({ onCountChange }: ComposePanelProps) {
                         <code key={ref} className="ctr-chip mono compose-secret-chip">{'${SECRET:' + ref + '}'}</code>
                       ))}
                     </div>
-                    <p>部署或重新部署时由服务端注入实际值；YAML 中只保存引用，此处不会显示密钥明文。</p>
+                    <p>仅显示引用；密钥值不会下发到浏览器。</p>
                   </div>
                 )}
                 {validation.warnings.length > 0 && (
@@ -1071,7 +1017,7 @@ export function ComposePanel({ onCountChange }: ComposePanelProps) {
             <div className="ctr-logs-toolbar">
               <div className="ctr-logs-meta">
                 <span className="ctr-logs-target mono" title={logTarget.containerId ?? undefined}>{logTarget.containerName}</span>
-                {logData && <Badge tone={logData.simulated ? 'info' : 'neutral'}>{logData.simulated ? '模拟日志' : '引擎日志'}</Badge>}
+                {logData && <Badge tone="neutral">引擎日志</Badge>}
                 {logData && (
                   <span>
                     {logData.truncated ? `显示最后 ${logData.lines.length} 行` : `共 ${logData.lines.length} 行`} · tail={logData.tail}
@@ -1079,11 +1025,6 @@ export function ComposePanel({ onCountChange }: ComposePanelProps) {
                 )}
               </div>
             </div>
-            {logData?.simulated && (
-              <Notice tone="info" compact title="演示模式 · 模拟日志">
-                以下内容由模拟引擎生成，不代表真实容器输出；不会拉取或执行任何日志中的指令。
-              </Notice>
-            )}
             {logData?.truncated && (
               <Notice tone="info" compact>日志超过 {logData.tail} 行上限，仅显示最后 {logData.lines.length} 行，更早的输出已省略。</Notice>
             )}

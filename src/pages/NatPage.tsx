@@ -2,10 +2,8 @@ import { useMemo, useState, type FormEvent } from 'react';
 import {
   ArrowLeftRight,
   ArrowRight,
-  Globe2,
   Plus,
   RefreshCw,
-  ShieldCheck,
   Trash2,
 } from 'lucide-react';
 import {
@@ -28,6 +26,7 @@ import { useDocumentTitle } from '../components/AppShell';
 import { errorMessage } from '../api';
 import { cx, formatBytes, formatCount, formatDateTime } from '../lib/format';
 import type { InterfaceInfo, NatData, NatRule } from '../../shared/types';
+import '../styles/secondary.css';
 
 export function NatPage() {
   useDocumentTitle('NAT 转发');
@@ -147,9 +146,8 @@ export function NatPage() {
   return (
     <div className="page nat-page">
       <PageHeader
-        eyebrow={<><ArrowLeftRight size={13} /> NETWORK · NAT</>}
         title="NAT 与端口转发"
-        description="管理目的 NAT（DNAT）端口映射与出站源地址转换。面向公网的端口映射会直接暴露内网服务，请尽量限制来源网段。"
+        description="管理端口映射、来源限制与出站地址转换。"
         actions={
           <>
             <button type="button" className="btn btn-secondary" onClick={refetch} disabled={refreshing}>
@@ -164,52 +162,37 @@ export function NatPage() {
         }
       />
 
-      {data?.notices?.map((notice) => <Notice key={notice} tone="info">{notice}</Notice>)}
       {loading && !data && <LoadingState label="正在读取 NAT 配置…" rows={4} />}
       {error && !data && <ErrorState message={error} onRetry={refetch} />}
 
       {data && (
         <>
-          <section className="metric-strip" aria-label="NAT 汇总">
-            <div className="metric-tile">
-              <span className="metric-icon tone-green"><ArrowLeftRight size={17} /></span>
-              <div>
-                <span>端口转发规则</span>
-                <strong>{stats.total}<small>条</small></strong>
-                <em>{stats.enabled} 条正在生效</em>
-              </div>
-            </div>
-            <div className="metric-tile">
-              <span className="metric-icon tone-blue"><Globe2 size={17} /></span>
-              <div>
-                <span>入站命中总量</span>
-                <strong>{stats.hits === null ? '—' : formatCount(stats.hits)}</strong>
-                <em>{stats.hits === null ? '命中计数未采集' : '来自当前运行的 DNAT 规则'}</em>
-              </div>
-            </div>
-            <div className="metric-tile">
-              <span className="metric-icon tone-violet"><ArrowRight size={17} /></span>
-              <div>
-                <span>出站 SNAT</span>
-                <strong>{data.masquerade.enabled ? 'MASQUERADE' : '未启用'}</strong>
-                <em>{data.masquerade.enabled ? (data.masquerade.interfaceName ? `出站接口 ${data.masquerade.interfaceName}` : '源地址伪装已配置') : '未发现源地址伪装规则'}</em>
-              </div>
-            </div>
-            <div className="metric-tile">
-              <span className="metric-icon tone-amber"><ShieldCheck size={17} /></span>
-              <div>
-                <span>来源受限规则</span>
-                <strong>{stats.restricted}<small>条</small></strong>
-                <em>{stats.restricted > 0 ? '仅允许指定网段访问' : '建议为敏感服务配置来源白名单'}</em>
-              </div>
-            </div>
+          <section className="sec-strip" aria-label="NAT 汇总">
+            <span className="sec-stat">
+              <span>端口转发</span>
+              <strong>{stats.total}<small> 条</small></strong>
+              <em>{stats.enabled} 条生效中</em>
+            </span>
+            <span className="sec-stat">
+              <span>入站命中</span>
+              <strong>{stats.hits === null ? '未采集' : formatCount(stats.hits)}</strong>
+            </span>
+            <span className="sec-stat">
+              <span>出站 SNAT</span>
+              <strong>{data.masquerade.enabled ? 'MASQUERADE' : '未启用'}</strong>
+              {data.masquerade.enabled && data.masquerade.interfaceName && <em>{data.masquerade.interfaceName}</em>}
+            </span>
+            <span className="sec-stat">
+              <span>来源受限</span>
+              <strong>{stats.restricted}<small> 条</small></strong>
+            </span>
           </section>
 
           <section className="card table-card">
             <div className="card-head">
               <div>
                 <div className="card-title"><ArrowLeftRight size={16} />目的 NAT 规则</div>
-                <div className="card-sub">外部请求命中入站接口与端口后，转发至内部主机；启停与删除都进入统一变更队列</div>
+                <div className="card-sub">启停与删除均进入变更队列</div>
               </div>
               <span className="table-count">{rules.length} 条记录</span>
             </div>
@@ -217,7 +200,7 @@ export function NatPage() {
               <EmptyState
                 icon={ArrowLeftRight}
                 title="尚未配置端口转发"
-                description="添加一条 DNAT 规则，把 WAN 侧端口安全地映射到内部主机或服务。"
+                description="将入站端口映射到内部主机或服务。"
                 action={editable ? <button type="button" className="btn btn-primary" onClick={openModal}><Plus size={15} />添加端口转发</button> : undefined}
               />
             ) : (
@@ -308,7 +291,7 @@ export function NatPage() {
               </div>
             )}
             <div className="table-footnote">
-              <span>写入 <code>nat destination rule</code>。修改端口映射前，请确认内部服务已监听目标端口且防火墙允许入站。</span>
+              <span>修改前请确认内部服务已监听目标端口，且防火墙已放行入站。</span>
             </div>
           </section>
         </>
@@ -318,7 +301,7 @@ export function NatPage() {
         open={modalOpen}
         onClose={() => { if (!saving) setModalOpen(false); }}
         title="添加端口转发"
-        subtitle="一条 DNAT 规则会将指定入站接口的外部端口映射到内部主机。"
+        subtitle="将入站接口的外部端口映射到内部主机。"
         icon={<ArrowLeftRight size={20} />}
         size="lg"
         closeDisabled={saving}
@@ -387,7 +370,7 @@ export function NatPage() {
           </div>
           {formError && <Notice tone="danger">{formError}</Notice>}
           <Notice tone="warning" compact>
-            端口转发会将内部服务暴露给匹配的外部来源。请确认目标服务具备强认证，并避免将管理端口直接映射到公网。
+            端口映射会暴露内部服务，请确认目标服务具备强认证，避免映射管理端口。
           </Notice>
         </form>
       </Modal>

@@ -10,6 +10,7 @@ import { useDocumentTitle } from '../components/AppShell';
 import { errorMessage } from '../api';
 import { formatCount } from '../lib/format';
 import type { FirewallAlias, FirewallAliasType, FirewallData } from '../../shared/types';
+import '../styles/secondary.css';
 
 const TYPE_META: Record<FirewallAliasType, { label: string; vyos: string; icon: typeof Globe2; tone: string; hint: string; placeholder: string }> = {
   address: {
@@ -17,7 +18,7 @@ const TYPE_META: Record<FirewallAliasType, { label: string; vyos: string; icon: 
     vyos: 'address-group',
     icon: Globe2,
     tone: 'green',
-    hint: '单个 IPv4 地址或起止范围；适合运维终端、服务器白名单。',
+    hint: '单个 IPv4 地址或起止范围。',
     placeholder: '10.10.10.50\n10.88.0.10-10.88.0.20',
   },
   network: {
@@ -25,7 +26,7 @@ const TYPE_META: Record<FirewallAliasType, { label: string; vyos: string; icon: 
     vyos: 'network-group',
     icon: Network,
     tone: 'blue',
-    hint: 'IPv4 CIDR 网段；适合办公网、访客网、VPN 地址池。',
+    hint: 'IPv4 CIDR 网段。',
     placeholder: '10.10.10.0/24\n10.20.30.0/24',
   },
   port: {
@@ -33,7 +34,7 @@ const TYPE_META: Record<FirewallAliasType, { label: string; vyos: string; icon: 
     vyos: 'port-group',
     icon: Hash,
     tone: 'amber',
-    hint: '单个端口或 start-end 范围，每行一个；一个对象可包含多个端口。',
+    hint: '单个端口或 start-end 范围。',
     placeholder: '80\n443\n8080-8443',
   },
   mac: {
@@ -41,7 +42,7 @@ const TYPE_META: Record<FirewallAliasType, { label: string; vyos: string; icon: 
     vyos: 'mac-group',
     icon: Fingerprint,
     tone: 'violet',
-    hint: '单播 MAC 地址；适合按设备网卡匹配，注意 MAC 可被伪造。',
+    hint: '单播 MAC 地址，按设备网卡匹配。',
     placeholder: 'A8:60:B6:1C:4E:21',
   },
 };
@@ -147,9 +148,8 @@ export function FirewallObjectsPage() {
   return (
     <div className="page objects-page">
       <PageHeader
-        eyebrow={<><Boxes size={13} /> FIREWALL · OBJECT LIBRARY</>}
         title="防火墙对象库"
-        description="把重复出现的地址、网段、端口和 MAC 维护为可复用对象（VyOS firewall groups），在过滤规则中按名称引用。更新成员会影响所有引用规则，删除前必须先解除引用。"
+        description="管理可复用的地址、端口与 MAC 对象。"
         actions={
           <>
             <Link to="/firewall" className="btn btn-secondary"><ArrowLeft size={15} /> 返回过滤规则</Link>
@@ -162,21 +162,6 @@ export function FirewallObjectsPage() {
       {error && !data && <ErrorState message={error} onRetry={refetch} />}
       {data && (
         <>
-          <Notice tone="info" compact>
-            {data.mode === 'live' ? '对象来自 VyOS running config 的 firewall group 节点；引用统计仅覆盖本控制台可表示的 IPv4 过滤规则。' : '当前为演示模式：对象及规则只修改合成路由器状态。可新建一条过滤规则并引用下方对象体验完整流程。'}
-          </Notice>
-          <section className="metric-strip" aria-label="防火墙对象汇总">
-            {TYPE_ORDER.map((item) => {
-              const itemMeta = TYPE_META[item];
-              const Icon = itemMeta.icon;
-              return (
-                <button key={item} type="button" className={`metric-tile object-metric ${typeFilter === item ? 'is-active' : ''}`} onClick={() => setTypeFilter(typeFilter === item ? 'all' : item)} aria-label={`筛选${itemMeta.label}`}>
-                  <span className={`metric-icon tone-${itemMeta.tone}`}><Icon size={17} /></span>
-                  <div><span>{itemMeta.label}</span><strong>{counts[item]}<small>个</small></strong><em>{itemMeta.vyos}</em></div>
-                </button>
-              );
-            })}
-          </section>
           <section className="card objects-card">
             <div className="objects-toolbar">
               <Segmented ariaLabel="对象类型" value={typeFilter} onChange={setTypeFilter} options={[
@@ -216,14 +201,14 @@ export function FirewallObjectsPage() {
               </div>
             )}
             <div className="fw-foot">
-              <div className="fw-foot-note"><ShieldCheck size={14} /><span>对象新增、成员更新、描述修改和删除均走暂存 → 管理员应用 → 限时确认流程；不会直接写入运行配置。</span></div>
+              <div className="fw-foot-note"><ShieldCheck size={14} /><span>所有对象变更均需暂存、管理员应用并限时确认。</span></div>
               <Link to="/firewall" className="btn btn-secondary btn-sm"><ShieldCheck size={14} /> 去规则页引用对象</Link>
             </div>
           </section>
         </>
       )}
 
-      <Modal open={modalOpen} onClose={() => { if (!saving) setModalOpen(false); }} title={editing ? `编辑对象 ${editing.name}` : '新建防火墙对象'} subtitle="对象名称在规则中作为引用标识。创建后不可修改名称或类型；可随时更新描述与成员。" icon={<Boxes size={20} />} size="lg" closeDisabled={saving} footer={
+      <Modal open={modalOpen} onClose={() => { if (!saving) setModalOpen(false); }} title={editing ? `编辑对象 ${editing.name}` : '新建防火墙对象'} subtitle="对象创建后名称与类型不可更改。" icon={<Boxes size={20} />} size="lg" closeDisabled={saving} footer={
         <>
           <button type="button" className="btn btn-secondary" onClick={() => setModalOpen(false)} disabled={saving}>取消</button>
           <button type="submit" form="firewall-object-form" className="btn btn-primary" disabled={saving}>{saving ? <Spinner size={15} /> : editing ? <Pencil size={15} /> : <Plus size={15} />}{editing ? '暂存更新' : '暂存新建'}</button>
@@ -234,14 +219,14 @@ export function FirewallObjectsPage() {
             <label className="field">
               <span className="field-label">对象名称 <em>*</em></span>
               <input className="input mono" value={name} onChange={(event) => setName(event.target.value)} disabled={saving || Boolean(editing)} placeholder="例如 OFFICE_NETS" maxLength={40} data-autofocus />
-              <span className="field-hint">字母开头，可含字母、数字、下划线、连字符和点；最多 40 字符</span>
+              <span className="field-hint">字母开头，可含字母、数字、下划线、连字符和点，最多 40 字符</span>
             </label>
             <label className="field">
               <span className="field-label">对象类型 <em>*</em></span>
               <select className="select" value={type} onChange={(event) => setType(event.target.value as FirewallAliasType)} disabled={saving || Boolean(editing)}>
                 {TYPE_ORDER.map((item) => <option key={item} value={item}>{TYPE_META[item].label}（{TYPE_META[item].vyos}）</option>)}
               </select>
-              <span className="field-hint">类型映射到 VyOS 对应 group 节点，创建后不可更改</span>
+              <span className="field-hint">对应 VyOS group 节点，创建后不可更改</span>
             </label>
           </div>
           <label className="field">
@@ -251,11 +236,11 @@ export function FirewallObjectsPage() {
           <label className="field">
             <span className="field-label">成员列表 <em>*</em></span>
             <textarea className="input mono object-members-input" rows={8} value={membersText} onChange={(event) => setMembersText(event.target.value)} placeholder={meta.placeholder} disabled={saving} spellCheck={false} />
-            <span className="field-hint">{meta.hint} 每行一个成员，也可用逗号分隔；自动去重、校验并规范化。</span>
+            <span className="field-hint">{meta.hint} 每行一个或逗号分隔，自动去重并规范化。</span>
           </label>
-          {editing && editing.usedBy > 0 && <Notice tone="warning" compact>该对象正被 {editing.usedBy} 条规则引用。删除成员或更换地址后，相关规则会在管理员应用并确认后按新成员集合生效。</Notice>}
+          {editing && editing.usedBy > 0 && <Notice tone="warning" compact>该对象正被 {editing.usedBy} 条规则引用，成员变更需经管理员应用并确认后生效。</Notice>}
           {formError && <Notice tone="danger">{formError}</Notice>}
-          <Notice tone="info" compact>新建或更新对象本身不会改变过滤行为，直到某条规则引用它并由管理员应用确认。</Notice>
+          <Notice tone="info" compact>对象需被规则引用并由管理员应用后生效。</Notice>
         </form>
       </Modal>
 

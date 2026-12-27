@@ -75,7 +75,7 @@ if (!executablePath) throw new Error('未找到本机 Chrome/Chromium，请通�
 let browser = null;
 try {
 browser = await chromium.launch({ executablePath, headless: true, args: ['--no-sandbox', '--disable-gpu'] });
-const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, deviceScaleFactor: 1, locale: 'zh-CN', acceptDownloads: true });
+const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1, locale: 'zh-CN', acceptDownloads: true });
 const page = await context.newPage();
 const issues = [];
 const passed = [];
@@ -110,7 +110,20 @@ const step = async (name, fn) => {
     await page.getByTestId('demo-login-admin').click();
     await page.waitForURL((url) => url.pathname === '/');
     await page.waitForSelector('.stat-card');
-    assert.match(await page.locator('.page-title').innerText(), /陈默/);
+    assert.equal(await page.locator('.page-title').innerText(), 'edge-gw-01', 'overview title is the device hostname, not a consumer greeting');
+    assert.equal(/早上好|下午好|晚上好/.test(await page.locator('.page-head').innerText()), false);
+    assert.equal(await page.locator('.env-card').count(), 0, 'no duplicate sidebar environment card');
+    assert.equal(await page.locator('.mode-pill').count(), 1, 'environment mode appears once in the top bar');
+    assert.equal(await page.locator('.eyebrow').count(), 0, 'decorative English eyebrows are removed');
+    const desktopShell = await page.evaluate(() => {
+      const sidebar = document.querySelector('.sidebar');
+      const links = [...document.querySelectorAll('.sidebar a')].map((node) => node.getBoundingClientRect().bottom);
+      const logout = document.querySelector('.profile-logout')?.getBoundingClientRect().bottom ?? Infinity;
+      return { items: links.length, last: Math.max(...links), logout, height: window.innerHeight, scrollOverflow: sidebar ? sidebar.scrollHeight - sidebar.clientHeight : 0 };
+    });
+    assert.equal(desktopShell.items, 19, 'all desktop navigation entries are present');
+    assert.ok(desktopShell.last <= desktopShell.height && desktopShell.logout <= desktopShell.height, `sidebar links and logout fit fully at 1440x900: ${JSON.stringify(desktopShell)}`);
+    assert.ok(desktopShell.scrollOverflow <= 1, 'desktop sidebar does not hide bottom entries behind internal scrolling');
     assert.match(await page.title(), /概览/);
     const sessionCookies = await context.cookies(`${base}/api`);
     const sessionCookie = sessionCookies.find((cookie) => cookie.name === 'vantage_session');
@@ -184,14 +197,17 @@ const step = async (name, fn) => {
     await shot('smoke-change-drawer.png');
 
     await stagedCard.getByRole('button', { name: '应用更改' }).click();
-    const applyModal = page.locator('.modal', { hasText: '应用此变更？' });
-    await applyModal.waitFor();
-    assert.match(await applyModal.locator('.diff-block').innerText(), /rule 70/);
-    assert.match(await applyModal.innerText(), /90 秒提交确认保护/);
+    const inlineConfirm = stagedCard.locator('#change-inline-confirm');
+    await inlineConfirm.waitFor();
+    assert.equal(await page.locator('.modal').count(), 0, 'inline apply must not stack a secondary modal above the drawer');
+    assert.equal(await stagedCard.locator('.diff-block').count(), 1, 'the diff is shown once in its change card, not repeated in a confirmation modal');
+    assert.match(await stagedCard.locator('.diff-block').innerText(), /rule 70/);
+    assert.match(await inlineConfirm.innerText(), /应用此变更？/);
+    assert.match(await inlineConfirm.innerText(), /90 秒提交确认保护/);
     await page.waitForTimeout(280);
     await shot('smoke-apply-modal.png');
-    await applyModal.getByRole('button', { name: '确认应用' }).click();
-    await applyModal.waitFor({ state: 'detached' });
+    await inlineConfirm.getByRole('button', { name: '确认应用' }).click();
+    await page.locator('.drawer').waitFor({ state: 'detached' });
 
     const banner = page.locator('.confirm-banner');
     await banner.waitFor();
@@ -224,10 +240,12 @@ const step = async (name, fn) => {
   const applyAndKeep = async () => {
     await page.locator('.change-dock').waitFor();
     await page.locator('.change-dock').getByRole('button', { name: '应用更改' }).click();
-    const modal = page.locator('.modal', { hasText: '应用此变更？' });
-    await modal.waitFor();
-    await modal.getByRole('button', { name: '确认应用' }).click();
-    await modal.waitFor({ state: 'detached' });
+    const inline = page.locator('#change-inline-confirm');
+    await inline.waitFor();
+    assert.equal(await page.locator('.modal').count(), 0, 'dock apply opens the drawer with inline confirmation only');
+    assert.match(await inline.innerText(), /应用此变更？/);
+    await inline.getByRole('button', { name: '确认应用' }).click();
+    await inline.waitFor({ state: 'detached' });
     const banner = page.locator('.confirm-banner');
     await banner.waitFor();
     await banner.getByRole('button', { name: '保留更改' }).click();
@@ -445,6 +463,9 @@ const step = async (name, fn) => {
     await page.goto(`${base}/firewall`, { waitUntil: 'networkidle' });
     await page.getByRole('button', { name: '新建规则', exact: true }).click();
     await page.locator('#firewall-add-form').waitFor();
+    assert.equal(await page.locator('.fw-advanced').evaluate((element) => element.hasAttribute('open')), false, 'advanced matching fields start collapsed for a new rule');
+    await page.locator('.fw-advanced-toggle').click();
+    assert.equal(await page.locator('.fw-advanced').evaluate((element) => element.hasAttribute('open')), true);
     await page.getByPlaceholder('例如：禁止访客访问办公网管理端口').fill('E2E 对象引用规则');
     const objectRuleSelects = page.locator('#firewall-add-form select');
     await objectRuleSelects.nth(2).selectOption('tcp_udp');
@@ -487,7 +508,8 @@ const step = async (name, fn) => {
     await page.getByRole('button', { name: '开始 Ping' }).click();
     await page.locator('[data-diag-result="ok"]').waitFor();
     assert.match(await page.locator('[data-diag-result="ok"]').innerText(), /平均 RTT/);
-    assert.match(await page.locator('.diag-output').innerText(), /演示模拟/);
+    assert.match(await page.locator('.diag-output').innerText(), /icmp_seq=1/);
+  assert.equal(/演示模拟|演示模式|模拟数据/.test(await page.locator('.diag-output').innerText()), false, 'probe output does not repeat the global environment mode');
     await page.locator('.diag-tool-card', { hasText: 'DNS 记录解析' }).click();
     await page.getByLabel('诊断目标').fill('nas.finance.example');
     await page.getByRole('button', { name: '查询 DNS' }).click();
@@ -501,7 +523,8 @@ const step = async (name, fn) => {
     await page.getByLabel('唤醒目标 MAC').fill('A8:60:B6:1C:4E:21');
     await page.getByRole('button', { name: '发送魔术包' }).click();
     await page.locator('.diag-wol-result').waitFor();
-    assert.match(await page.locator('.diag-wol-result').innerText(), /演示模拟/);
+    assert.match(await page.locator('.diag-wol-result').innerText(), /已生成发往 .* 的 102 字节魔术包/);
+  assert.equal(/演示模拟|演示模式|模拟数据/.test(await page.locator('.diag-wol-result').innerText()), false);
     assert.match(await page.locator('.diag-wol-result').innerText(), /A8:60:B6:1C:4E:21/);
     await page.locator('.diag-wol-result').scrollIntoViewIfNeeded();
     await shot('smoke-diagnostics.png');
@@ -519,7 +542,11 @@ const step = async (name, fn) => {
     const fileTemplate = page.locator('[data-template="filebrowser"]');
     await fileTemplate.waitFor();
     assert.equal(await page.locator('[data-template="tailscale"]').count(), 1);
-    assert.match(await page.locator('.apps-page').innerText(), /兼容模拟引擎/);
+    assert.equal(await page.locator('.apps-page .apps-metrics').count(), 0, 'store has no large KPI cards');
+    assert.equal(await page.locator('.apps-page .apps-facts-note').count(), 0, 'no repeated per-card simulated-data disclaimers');
+    assert.ok(await page.locator('.apps-page .store-app-meta').count() >= 3, 'image/CPU/memory appear as compact inline metadata');
+    const storeWorkspaceText = await page.locator('.apps-page').innerText();
+    assert.equal(/演示模式|模拟数据|模拟引擎/.test(storeWorkspaceText), false, 'environment mode is shown only once in the top bar');
     await fileTemplate.getByRole('button', { name: /安装|再装一个/ }).click();
     await page.locator('#app-install-form').waitFor();
     assert.equal(await page.locator('#app-bind-ip-preset').inputValue(), '127.0.0.1', 'new installs default to loopback-only publishing');
@@ -550,22 +577,26 @@ const step = async (name, fn) => {
     await page.waitForSelector('.ctr-item');
     const containerText = await page.locator('.ctr-page').innerText();
     assert.match(containerText, /Podman 管理/);
-    assert.match(containerText, /Podman 兼容模拟引擎/);
+    assert.match(containerText, /Podman 兼容引擎/);
     assert.match(containerText, /vantage-adguard/);
-    await page.waitForSelector('.ctr-usage-card');
+    assert.equal(/演示模式|模拟数据|模拟引擎|模拟占用/.test(containerText), false, 'Podman workspace does not repeat the global environment indicator');
+    assert.equal(await page.locator('.ctr-usage-card').isVisible(), false, 'storage breakdown starts collapsed so tables remain in the first screen');
+    await page.locator('.ctr-storage-toggle').click();
+    await page.locator('.ctr-usage-card').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('.ctr-storage-toggle').getAttribute('aria-expanded'), 'true');
     const usageText = await page.locator('.ctr-usage-card').innerText();
     assert.match(usageText, /存储占用/);
     assert.match(usageText, /已知占用合计/);
-    assert.match(usageText, /模拟占用/);
-    assert.match(usageText, /镜像占用/);
-    assert.match(usageText, /容器可写层/);
+    assert.match(usageText, /引擎估算/);
+    assert.match(usageText, /镜像/);
+    assert.match(usageText, /可写层/);
     assert.match(usageText, /存储卷/);
     assert.match(await page.locator('[data-container="vantage-adguard"]').innerText(), /健康/);
     await page.getByRole('button', { name: '查看容器 vantage-adguard 的日志' }).click();
     const logPre = page.locator('[aria-label="容器日志内容"]');
     await logPre.waitFor();
     assert.match(await logPre.innerText(), /vantage-demo/);
-    assert.match(await page.locator('.ctr-logs').innerText(), /模拟日志/);
+    assert.match(await page.locator('.ctr-logs').innerText(), /引擎日志/);
     await page.locator('.modal').getByRole('button', { name: '关闭', exact: true }).click();
     await page.locator('.modal').waitFor({ state: 'detached' });
 
@@ -609,7 +640,7 @@ const step = async (name, fn) => {
     await pullResult.waitFor({ timeout: 10000 });
     assert.match(await pullResult.innerText(), /镜像已下载到本机镜像库/);
     assert.match(await page.locator('.modal .pull-progress').innerText(), /已完成/);
-    assert.match(await page.locator('.modal .pull-progress').innerText(), /模拟拉取/);
+    assert.match(await page.locator('.modal .pull-progress').innerText(), /镜像拉取/);
     await page.waitForFunction(() => /redis:7-alpine/.test(document.querySelector('.ctr-table-card[aria-label="镜像列表"]')?.textContent ?? ''));
     await shot('smoke-image-pull-done.png');
     await page.locator('.modal').getByRole('button', { name: '关闭', exact: true }).click();
@@ -642,7 +673,9 @@ const step = async (name, fn) => {
       '  cache_data: {}',
     ].join('\n');
     await page.goto(`${base}/containers`, { waitUntil: 'networkidle' });
-    await page.waitForSelector('.ctr-usage-card');
+    await page.waitForSelector('.ctr-engine-strip');
+    assert.equal(await page.locator('.compose-metrics').count(), 0, 'Compose overview uses a compact count line instead of large KPI cards');
+    assert.equal(await page.locator('.ctr-usage-card').isVisible(), false, 'Compose list is directly reachable without scrolling past storage cards');
     const tabs = page.locator('.ctr-tabs-row');
     await tabs.getByText('Compose 栈', { exact: true }).click();
     await page.waitForSelector('.compose-panel');
@@ -746,7 +779,8 @@ const step = async (name, fn) => {
     assert.match(tsText, /已连接 · 运行中/);
     assert.match(tsText, /lab-vantage\.ts\.net/);
     assert.match(tsText, /laptop-chen/);
-    assert.match(await page.locator('.vpn-page').innerText(), /演示模式/);
+    assert.equal(await page.locator('.vpn-page').innerText().then((text) => text.includes('演示模式') || text.includes('模拟数据')), false, 'environment state is shown once in the global top bar, not repeated inside the VPN workspace');
+    assert.equal(await page.locator('.mode-pill').count(), 1);
     assert.equal(await page.locator('.vpn-page').getByRole('button', { name: /退出|断开|登录 Tailscale/ }).count(), 0, 'Tailscale integration is intentionally read-only');
     await shot('smoke-vpn-tailscale.png');
   });
@@ -847,12 +881,14 @@ const step = async (name, fn) => {
     const dock = page.locator('.change-dock');
     await dock.waitFor({ timeout: 10000 });
     await dock.getByRole('button', { name: '应用更改' }).click();
-    const mfaModal = page.locator('.modal', { hasText: '高风险操作 · 验证并应用' });
+    const mfaModal = page.locator('#change-inline-confirm');
     await mfaModal.waitFor();
+    assert.equal(await page.locator('.modal').count(), 0, 'MFA apply uses inline confirmation without a duplicate modal');
+    assert.match(await mfaModal.innerText(), /高风险操作 · 验证并应用/);
     assert.match(await mfaModal.innerText(), /身份验证器动态码/);
     await mfaModal.locator('#changes-mfa-code').fill(totpCode(totpSecret, Date.now() + 30_000));
     await mfaModal.getByRole('button', { name: '验证并应用', exact: true }).click();
-    await mfaModal.waitFor({ state: 'detached', timeout: 10000 });
+    await page.locator('.drawer').waitFor({ state: 'detached', timeout: 10000 });
     const mfaBanner = page.locator('.confirm-banner');
     await mfaBanner.waitFor({ timeout: 10000 });
     assert.match(await mfaBanner.innerText(), /更改已生效，等待确认保留/);
@@ -941,13 +977,15 @@ const step = async (name, fn) => {
     const pkDock = pkPage.locator('.change-dock');
     await pkDock.waitFor({ timeout: 10000 });
     await pkDock.getByRole('button', { name: '应用更改' }).click();
-    const pkModal = pkPage.locator('.modal', { hasText: '高风险操作 · 验证并应用' });
+    const pkModal = pkPage.locator('#change-inline-confirm');
     await pkModal.waitFor();
+    assert.equal(await pkPage.locator('.modal').count(), 0, 'passkey step-up confirmation stays inline in the change drawer');
+    assert.match(await pkModal.innerText(), /高风险操作 · 验证并应用/);
     assert.equal(await pkModal.locator('#changes-mfa-code').count(), 0, 'passkey-only account is not forced into TOTP input');
     const pkButton = pkModal.locator('#changes-mfa-passkey-button');
     await pkButton.waitFor();
     await pkButton.click();
-    await pkModal.waitFor({ state: 'detached', timeout: 20000 });
+    await pkPage.locator('.drawer').waitFor({ state: 'detached', timeout: 20000 });
     const pkBanner = pkPage.locator('.confirm-banner');
     await pkBanner.waitFor({ timeout: 10000 });
     await pkBanner.getByRole('button', { name: '保留更改' }).click();
@@ -1080,13 +1118,27 @@ const step = async (name, fn) => {
       ['/admin/secrets', '.secrets-denied'],
     ];
     const overflow = [];
+    const copyViolations = [];
     for (const [route, selector] of mobileRoutes) {
       await page.goto(`${base}${route}`, { waitUntil: 'networkidle' });
       await page.waitForSelector(selector);
-      const metrics = await page.evaluate(() => ({ scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth }));
+      const metrics = await page.evaluate(() => {
+        const text = document.querySelector('.main-content')?.innerText ?? document.body.innerText;
+        const modeWords = text.match(/演示模式|演示模拟|模拟数据|模拟引擎|模拟占用|模拟日志|模拟拉取|模拟结果/g) ?? [];
+        const eyebrows = [...document.querySelectorAll('.eyebrow')].filter((node) => { const rect = node.getBoundingClientRect(); return rect.width > 0 && rect.height > 0; }).length;
+        const main = document.querySelector('.main-content') ?? document.body;
+        const desc = main.querySelector('.page-desc');
+        const descText = desc?.textContent?.trim() ?? '';
+        const cjk = (descText.match(/[\u3400-\u9fff]/g) ?? []).length;
+        return { scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth, modeWords, eyebrows, cjk };
+      });
       if (metrics.scrollWidth > metrics.clientWidth + 1) overflow.push(`${route}:${metrics.scrollWidth}>${metrics.clientWidth}`);
+      if (metrics.modeWords.length > 1) copyViolations.push(`${route}: repeated environment wording ${metrics.modeWords.join(',')}`);
+      if (metrics.eyebrows > 0) copyViolations.push(`${route}: visible decorative eyebrow`);
+      if (metrics.cjk > 20) copyViolations.push(`${route}: overlong page description (${metrics.cjk} CJK characters)`);
     }
     assert.deepEqual(overflow, [], `mobile horizontal overflow on ${overflow.join(', ')}`);
+    assert.deepEqual(copyViolations, [], `UI copy guardrails: ${copyViolations.join('; ')}`);
     await page.goto(`${base}/`, { waitUntil: 'networkidle' });
     await page.waitForSelector('.stat-card');
     await shot('smoke-mobile-overview.png');

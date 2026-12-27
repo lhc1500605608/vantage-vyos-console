@@ -1,15 +1,11 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { Fragment, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
-  ArrowRightToLine,
   Boxes,
   CheckCircle2,
+  ChevronRight,
   Copy,
   FileText,
-  Filter,
-  Info,
-  LogIn,
-  LogOut,
   Pencil,
   Plus,
   RefreshCw,
@@ -46,25 +42,10 @@ import {
 } from '../lib/format';
 import type { FirewallAction, FirewallAlias, FirewallAliasRef, FirewallChain, FirewallData, FirewallRule } from '../../shared/types';
 
-const CHAIN_META: Record<FirewallChain, { label: string; short: string; description: string; icon: typeof ShieldCheck }> = {
-  forward: {
-    label: '转发过滤',
-    short: 'FORWARD',
-    description: '匹配穿越路由器的流量，在连接跟踪与路由决策之后决定是否允许源区域访问目的区域。',
-    icon: ArrowRightToLine,
-  },
-  input: {
-    label: '管理面入站',
-    short: 'INPUT',
-    description: '匹配发往路由器本机的流量，保护 SSH、HTTPS API、DNS 与 DHCP 等本地服务。',
-    icon: LogIn,
-  },
-  output: {
-    label: '路由器出站',
-    short: 'OUTPUT',
-    description: '匹配由路由器主动发起的流量，例如系统更新、时间同步与上游 DNS 查询。',
-    icon: LogOut,
-  },
+const CHAIN_META: Record<FirewallChain, { label: string; short: string; summary: string }> = {
+  forward: { label: '转发过滤', short: 'FORWARD', summary: '转发' },
+  input: { label: '管理面入站', short: 'INPUT', summary: '入站' },
+  output: { label: '路由器出站', short: 'OUTPUT', summary: '出站' },
 };
 
 const CHAINS: FirewallChain[] = ['forward', 'input', 'output'];
@@ -101,12 +82,22 @@ const EMPTY_DRAFT: RuleDraftState = {
   log: false,
 };
 
+const ADVANCED_FIELDS = ['sourceGroup', 'destinationGroup', 'sourcePort', 'sourcePortGroup', 'destinationPortGroup'] as const;
+
+function advancedFieldCount(draft: RuleDraftState): number {
+  return ADVANCED_FIELDS.filter((key) => Boolean(draft[key])).length;
+}
+
 function defaultActionTone(value: string): string {
   return value === 'drop' ? 'danger' : value === 'reject' ? 'warning' : 'success';
 }
 
 function defaultActionLabel(value: string): string {
   return value === 'drop' ? '默认丢弃' : value === 'reject' ? '默认拒绝' : value === 'accept' ? '默认允许' : value;
+}
+
+function defaultActionShort(value: string): string {
+  return value === 'drop' ? '丢弃' : value === 'reject' ? '拒绝' : value === 'accept' ? '允许' : value;
 }
 
 function MatchConditions({ rule }: { rule: FirewallRule }) {
@@ -154,6 +145,7 @@ export function FirewallPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [draft, setDraft] = useState<RuleDraftState>(EMPTY_DRAFT);
   const [editTarget, setEditTarget] = useState<{ chain: FirewallChain; id: number; description: string } | null>(null);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [toggling, setToggling] = useState<string | null>(null);
@@ -178,18 +170,15 @@ export function FirewallPage() {
 
   const totals = useMemo(() => {
     const chains = data?.chains;
-    if (!chains) return { rules: 0, enabled: 0, logRules: 0 };
-    let rules = 0;
-    let enabled = 0;
     let logRules = 0;
-    for (const chain of CHAINS) {
-      for (const rule of chains[chain].rules) {
-        rules += 1;
-        if (rule.enabled) enabled += 1;
-        if (rule.enabled && rule.log) logRules += 1;
+    if (chains) {
+      for (const chainName of CHAINS) {
+        for (const rule of chains[chainName].rules) {
+          if (rule.enabled && rule.log) logRules += 1;
+        }
       }
     }
-    return { rules, enabled, logRules };
+    return { logRules };
   }, [data]);
 
   const aliases = data?.aliases ?? [];
@@ -199,13 +188,14 @@ export function FirewallPage() {
   const openModal = () => {
     setEditTarget(null);
     setDraft({ ...EMPTY_DRAFT, chain: activeChain });
+    setAdvancedOpen(false);
     setFormError(null);
     setModalOpen(true);
   };
 
   const openFromRule = (rule: FirewallRule, editing: boolean) => {
     setEditTarget(editing ? { chain: activeChain, id: rule.id, description: rule.description } : null);
-    setDraft({
+    const nextDraft: RuleDraftState = {
       chain: activeChain,
       description: editing ? rule.description : `${rule.description}（副本）`.slice(0, 60),
       action: rule.action,
@@ -219,7 +209,10 @@ export function FirewallPage() {
       sourcePortGroup: rule.sourcePortGroup?.name ?? '',
       destinationPortGroup: rule.destinationPortGroup?.name ?? '',
       log: rule.log,
-    });
+    };
+    setDraft(nextDraft);
+    // Only existing rules auto-expand; populated copies start collapsed but show the set-field count.
+    setAdvancedOpen(editing && advancedFieldCount(nextDraft) > 0);
     setFormError(null);
     setModalOpen(true);
   };
@@ -238,6 +231,7 @@ export function FirewallPage() {
   };
 
   const portEnabled = draft.protocol === 'tcp' || draft.protocol === 'udp' || draft.protocol === 'tcp_udp';
+  const advancedCount = advancedFieldCount(draft);
 
   const resolveAlias = (name: string, allowed: FirewallAlias['type'][]): FirewallAliasRef | null => {
     if (!name) return null;
@@ -329,9 +323,8 @@ export function FirewallPage() {
   return (
     <div className="page firewall-page">
       <PageHeader
-        eyebrow={<><ShieldCheck size={13} /> SECURITY · FIREWALL</>}
         title="防火墙"
-        description="以可视化规则链管理 VyOS 的转发、入站与出站过滤。每条规则的启停、新增与删除都先暂存，由管理员应用并限时确认。"
+        description="管理转发、入站与出站过滤规则"
         actions={
           <>
             <Link to="/firewall/objects" className="btn btn-secondary">
@@ -355,39 +348,27 @@ export function FirewallPage() {
 
       {data && (
         <>
-          <section className="metric-strip" aria-label="防火墙汇总">
-            <div className="metric-tile">
-              <span className="metric-icon tone-green"><ShieldCheck size={17} /></span>
-              <div>
-                <span>过滤规则</span>
-                <strong>{totals.rules}<small>条</small></strong>
-                <em>{totals.enabled} 条启用 · {totals.rules - totals.enabled} 条停用</em>
-              </div>
-            </div>
-            <div className="metric-tile">
-              <span className="metric-icon tone-red"><ShieldBan size={17} /></span>
-              <div>
-                <span>今日拦截</span>
-                <strong>{data.blockedToday === null ? '—' : formatCount(data.blockedToday)}<small>次</small></strong>
-                <em>{data.blockedToday === null ? '拦截计数未采集' : '丢弃与拒绝动作的命中总和'}</em>
-              </div>
-            </div>
-            <div className="metric-tile">
-              <span className="metric-icon tone-blue"><Filter size={17} /></span>
-              <div>
-                <span>规则命中总量</span>
-                <strong>{data.totalHits === null ? '—' : formatCount(data.totalHits)}</strong>
-                <em>{data.totalHits === null ? '实时模式未采集命中计数' : '含历史与当前运行周期'}</em>
-              </div>
-            </div>
-            <div className="metric-tile">
-              <span className="metric-icon tone-amber"><FileText size={17} /></span>
-              <div>
-                <span>日志记录规则</span>
-                <strong>{totals.logRules}<small>条</small></strong>
-                <em>{data.mode === 'live' ? '启用 log 的规则将写入系统日志' : '命中时记录到系统日志与审计'}</em>
-              </div>
-            </div>
+          <section className="fw-summary" aria-label="防火墙汇总">
+            {CHAINS.map((item) => (
+              <Fragment key={`count-${item}`}>
+                <span className="fw-summary-item">
+                  <span>{CHAIN_META[item].summary}</span>
+                  <strong>{formatCount(data.chains[item].rules.length)}</strong>
+                </span>
+                <span className="fw-summary-sep" aria-hidden="true">·</span>
+              </Fragment>
+            ))}
+            <span className="fw-summary-item">
+              <span>日志规则</span>
+              <strong>{formatCount(totals.logRules)}</strong>
+            </span>
+            <span className="fw-summary-sep" aria-hidden="true">·</span>
+            <span className="fw-summary-item">
+              <span>默认动作</span>
+              <span className="fw-summary-defaults">
+                {CHAINS.map((item) => `${CHAIN_META[item].summary}${defaultActionShort(data.chains[item].defaultAction)}`).join(' / ')}
+              </span>
+            </span>
           </section>
 
           <section className="card firewall-card">
@@ -417,24 +398,23 @@ export function FirewallPage() {
               </div>
             </div>
 
-            <div className="fw-chain-info">
-              <span className="fw-chain-marker">{CHAIN_META[activeChain].short}</span>
-              <p>{CHAIN_META[activeChain].description}</p>
-              {data.stateful && (
+            {data.stateful && (
+              <div className="fw-chain-info">
                 <div className="fw-stateful">
                   <span>连接跟踪</span>
                   <em>已建立 <strong>{formatCount(data.stateful.established)}</strong></em>
                   <em>相关 <strong>{formatCount(data.stateful.related)}</strong></em>
                   <em>无效 <strong>{formatCount(data.stateful.invalid)}</strong></em>
                 </div>
-              )}
-            </div>
+              </div>
+            )}
 
             {rules.length === 0 ? (
               <EmptyState
+                compact
                 icon={ShieldCheck}
                 title={`${CHAIN_META[activeChain].label}链暂无规则`}
-                description={`当前链会直接应用默认动作「${defaultActionLabel(chain?.defaultAction ?? 'accept')}」。可以添加一条规则来精确控制流量。`}
+                description={`未命中任何规则时执行「${defaultActionLabel(chain?.defaultAction ?? 'accept')}」。`}
                 action={editable ? <button type="button" className="btn btn-primary" onClick={openModal}><Plus size={15} />新建第一条规则</button> : undefined}
               />
             ) : (
@@ -547,13 +527,6 @@ export function FirewallPage() {
               </div>
             )}
 
-            <div className="fw-foot">
-              <div className="fw-foot-note">
-                <Info size={14} />
-                <span>规则按编号升序评估，命中后执行动作并停止继续匹配；未命中任何规则时执行默认动作。规则变更在确认保留后写入启动配置。</span>
-              </div>
-              <Badge tone={chain?.defaultAction === 'drop' ? 'danger' : 'success'}>{CHAIN_META[activeChain].short} · {defaultActionLabel(chain?.defaultAction ?? 'accept')}</Badge>
-            </div>
           </section>
         </>
       )}
@@ -562,7 +535,6 @@ export function FirewallPage() {
         open={modalOpen}
         onClose={() => { if (!saving) setModalOpen(false); }}
         title={editTarget ? `编辑防火墙规则 #${editTarget.id}` : '新建防火墙规则'}
-        subtitle={editTarget ? '保存时在同一原子批次内替换该规则编号下的全部匹配条件，启停状态与统计保持不变。' : '规则按链与编号顺序生效。可直接填写条件，也可引用可复用地址、网段、端口和 MAC 对象。'}
         icon={editTarget ? <Pencil size={20} /> : <ShieldCheck size={20} />}
         size="lg"
         closeDisabled={saving}
@@ -576,16 +548,16 @@ export function FirewallPage() {
           </>
         }
       >
-        <form id="firewall-add-form" className="form-stack" onSubmit={handleAdd}>
+        <form id="firewall-add-form" className="form-stack fw-rule-form" onSubmit={handleAdd}>
           <div className="form-grid form-grid-3">
             <label className="field">
-              <span className="field-label">所属规则链 <em>*</em></span>
+              <span className="field-label">所属链 <em>*</em></span>
               <select className="select" value={draft.chain} onChange={(event) => updateDraft('chain', event.target.value as FirewallChain)} disabled={saving || Boolean(editTarget)}>
                 {CHAINS.map((item) => <option key={item} value={item}>{CHAIN_META[item].label}（{CHAIN_META[item].short}）</option>)}
               </select>
             </label>
             <label className="field">
-              <span className="field-label">执行动作 <em>*</em></span>
+              <span className="field-label">动作 <em>*</em></span>
               <select className="select" value={draft.action} onChange={(event) => updateDraft('action', event.target.value as FirewallAction)} disabled={saving}>
                 <option value="accept">允许（accept）</option>
                 <option value="drop">丢弃（drop，不回复）</option>
@@ -607,83 +579,79 @@ export function FirewallPage() {
           <label className="field">
             <span className="field-label">规则名称 <em>*</em></span>
             <input className="input" value={draft.description} onChange={(event) => updateDraft('description', event.target.value)} placeholder="例如：禁止访客访问办公网管理端口" maxLength={60} data-autofocus disabled={saving} />
-            <span className="field-hint">建议写清业务目的，便于审计与回溯；最多 60 个字符</span>
           </label>
 
-          <div className="form-section-label">匹配条件 <span>留空表示不限制</span></div>
           <div className="form-grid">
             <label className="field">
               <span className="field-label">源地址</span>
               <input className="input mono" value={draft.source} onChange={(event) => updateDraft('source', event.target.value)} placeholder="10.20.30.0/24 或 203.0.113.10" spellCheck={false} disabled={saving} />
-              <span className="field-hint">IPv4 地址或 CIDR 网段</span>
             </label>
             <label className="field">
               <span className="field-label">目的地址</span>
               <input className="input mono" value={draft.destination} onChange={(event) => updateDraft('destination', event.target.value)} placeholder="10.10.10.0/24 或 172.16.30.10" spellCheck={false} disabled={saving} />
-              <span className="field-hint">IPv4 地址或 CIDR 网段</span>
             </label>
           </div>
+
           <div className="form-grid">
             <label className="field">
-              <span className="field-label">来源对象（地址 / 网段 / MAC）</span>
-              <select className="select" value={draft.sourceGroup} onChange={(event) => updateDraft('sourceGroup', event.target.value)} disabled={saving}>
-                <option value="">不引用来源对象</option>
-                {hostAliases.map((alias) => <option key={alias.name} value={alias.name}>@{alias.name} · {alias.description || alias.type}</option>)}
-              </select>
-              <span className="field-hint">与上方直接源地址可同时使用（AND 匹配）</span>
-            </label>
-            <label className="field">
-              <span className="field-label">目的对象（地址 / 网段 / MAC）</span>
-              <select className="select" value={draft.destinationGroup} onChange={(event) => updateDraft('destinationGroup', event.target.value)} disabled={saving}>
-                <option value="">不引用目的对象</option>
-                {hostAliases.map((alias) => <option key={alias.name} value={alias.name}>@{alias.name} · {alias.description || alias.type}</option>)}
-              </select>
-              <span className="field-hint">适合多台服务器或整个网段的复用策略</span>
-            </label>
-          </div>
-          <div className="form-grid">
-            <label className="field">
-              <span className="field-label">目的端口 / 范围 / 列表</span>
+              <span className="field-label">目的端口</span>
               <input className="input mono" value={draft.destinationPort} onChange={(event) => updateDraft('destinationPort', event.target.value)} placeholder={portEnabled ? '例如 443 或 80,443,8000-8080' : '仅 TCP / UDP 支持端口'} spellCheck={false} disabled={!portEnabled || saving} />
-              <span className="field-hint">支持单端口、start-end 范围及逗号列表（最多 16 项）；{portEnabled ? '可选' : '当前协议不支持端口匹配'}</span>
             </label>
-            <label className="field">
-              <span className="field-label">源端口 / 范围 / 列表</span>
-              <input className="input mono" value={draft.sourcePort} onChange={(event) => updateDraft('sourcePort', event.target.value)} placeholder={portEnabled ? '通常留空' : '仅 TCP / UDP 支持端口'} spellCheck={false} disabled={!portEnabled || saving} />
-              <span className="field-hint">通常无需限制客户端源端口</span>
-            </label>
-          </div>
-          <div className="form-grid">
-            <label className="field">
-              <span className="field-label">目的端口对象</span>
-              <select className="select" value={draft.destinationPortGroup} onChange={(event) => updateDraft('destinationPortGroup', event.target.value)} disabled={!portEnabled || saving}>
-                <option value="">不引用端口对象</option>
-                {portAliases.map((alias) => <option key={alias.name} value={alias.name}>@{alias.name} · {alias.members.join(', ').slice(0, 46)}</option>)}
-              </select>
-              <span className="field-hint">从“对象库”维护可复用服务端口集合</span>
-            </label>
-            <label className="field">
-              <span className="field-label">源端口对象</span>
-              <select className="select" value={draft.sourcePortGroup} onChange={(event) => updateDraft('sourcePortGroup', event.target.value)} disabled={!portEnabled || saving}>
-                <option value="">不引用源端口对象</option>
-                {portAliases.map((alias) => <option key={alias.name} value={alias.name}>@{alias.name} · {alias.description || '端口对象'}</option>)}
-              </select>
-              <span className="field-hint">高级场景：按客户端源端口集合匹配</span>
-            </label>
-          </div>
-
-          <div className="switch-row">
-            <div>
-              <strong>记录命中日志</strong>
-              <p>开启后，命中该规则的流量会写入系统日志，用于审计与故障排查，可能增加日志量。</p>
+            <div className="fw-log-field">
+              <div className="fw-log-toggle">
+                <span className="field-label">记录日志</span>
+                <Switch checked={draft.log} onChange={(next) => updateDraft('log', next)} disabled={saving} label="记录规则命中日志" />
+              </div>
             </div>
-            <Switch checked={draft.log} onChange={(next) => updateDraft('log', next)} disabled={saving} label="记录规则命中日志" />
           </div>
 
-          {formError && <Notice tone="danger">{formError}</Notice>}
-          <Notice tone="info" compact>
-            {editTarget ? `将原地替换规则 #${editTarget.id} 的全部匹配条件，启停状态保持不变；应用仍需管理员确认。` : `新规则会追加到${CHAIN_META[draft.chain].label}链的可用编号。`}{draft.action !== 'accept' ? ' 丢弃或拒绝规则可能在应用后立即中断匹配流量，请仔细核对源、目的地址、对象与端口。' : ' 允许规则只对匹配的流量放行，不会改变当前链的默认动作。'} {draft.sourceGroup || draft.destinationGroup || draft.sourcePortGroup || draft.destinationPortGroup ? '所选对象当前成员可在对象库查看；修改对象成员会影响所有引用它的规则。' : ''}
-          </Notice>
+          {formError && <Notice tone="danger" compact>{formError}</Notice>}
+
+          <details
+            className="fw-advanced"
+            open={advancedOpen}
+            onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}
+          >
+            <summary className="fw-advanced-toggle">
+              <ChevronRight size={14} className="fw-advanced-chevron" aria-hidden="true" />
+              <span>高级匹配与对象引用</span>
+              {advancedCount > 0 && <span className="fw-advanced-count">已设 {advancedCount} 项</span>}
+            </summary>
+            <div className="fw-advanced-grid">
+              <label className="field fw-adv-src">
+                <span className="field-label">来源对象</span>
+                <select className="select" value={draft.sourceGroup} onChange={(event) => updateDraft('sourceGroup', event.target.value)} disabled={saving}>
+                  <option value="">不引用来源对象</option>
+                  {hostAliases.map((alias) => <option key={alias.name} value={alias.name}>@{alias.name} · {alias.description || alias.type}</option>)}
+                </select>
+              </label>
+              <label className="field fw-adv-dst">
+                <span className="field-label">目的对象</span>
+                <select className="select" value={draft.destinationGroup} onChange={(event) => updateDraft('destinationGroup', event.target.value)} disabled={saving}>
+                  <option value="">不引用目的对象</option>
+                  {hostAliases.map((alias) => <option key={alias.name} value={alias.name}>@{alias.name} · {alias.description || alias.type}</option>)}
+                </select>
+              </label>
+              <label className="field fw-adv-dportobj">
+                <span className="field-label">目的端口对象</span>
+                <select className="select" value={draft.destinationPortGroup} onChange={(event) => updateDraft('destinationPortGroup', event.target.value)} disabled={!portEnabled || saving}>
+                  <option value="">不引用端口对象</option>
+                  {portAliases.map((alias) => <option key={alias.name} value={alias.name}>@{alias.name} · {alias.members.join(', ').slice(0, 46)}</option>)}
+                </select>
+              </label>
+              <label className="field fw-adv-sportobj">
+                <span className="field-label">源端口对象</span>
+                <select className="select" value={draft.sourcePortGroup} onChange={(event) => updateDraft('sourcePortGroup', event.target.value)} disabled={!portEnabled || saving}>
+                  <option value="">不引用源端口对象</option>
+                  {portAliases.map((alias) => <option key={alias.name} value={alias.name}>@{alias.name} · {alias.description || '端口对象'}</option>)}
+                </select>
+              </label>
+              <label className="field fw-adv-sport">
+                <span className="field-label">源端口</span>
+                <input className="input mono" value={draft.sourcePort} onChange={(event) => updateDraft('sourcePort', event.target.value)} placeholder={portEnabled ? '通常留空' : '仅 TCP / UDP 支持端口'} spellCheck={false} disabled={!portEnabled || saving} />
+              </label>
+            </div>
+          </details>
         </form>
       </Modal>
 

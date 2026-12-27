@@ -6,12 +6,12 @@ import {
   Eye,
   EyeOff,
   Fingerprint,
-  FlaskConical,
   KeyRound,
   LifeBuoy,
   LoaderCircle,
   LockKeyhole,
   Moon,
+  Route,
   ShieldCheck,
   Smartphone,
   Sun,
@@ -358,69 +358,23 @@ export function LoginPage() {
   const mfaBusy = totpSubmitting || recoverySubmitting || passkeySubmitting;
   const totpRemaining = challenge ? Math.max(0, challenge.expiresAt - now) : 0;
   const challengeExpired = Boolean(challenge && totpRemaining <= 0);
-  const challengeDescription = !challenge
-    ? ''
-    : mfaStage === 'totp'
-      ? '该账号已启用双因素认证。请输入身份验证器中显示的 6 位动态码，或选择其他可用的验证方式。'
-      : mfaStage === 'recovery'
-        ? '请输入一枚尚未使用的恢复码。每枚恢复码仅可使用一次，成功登录后立即失效。'
-        : '该账号要求使用已注册的通行密钥完成验证。点击“使用通行密钥验证”，并按浏览器或系统提示操作。';
-  const loginMethods = ['本地账号', webauthnEnabled ? '通行密钥' : null, oidc ? oidc.label : null].filter(Boolean).join(' · ');
+  const modeLabel = meta ? (meta.mode === 'live' ? '实时模式' : '演示模式') : '正在连接';
 
   return (
     <div className="login-page identity-login">
-      <aside className="identity-login-rail" aria-label="访问说明">
-        <div className="identity-login-brand">
-          <span className="identity-brand-mark" aria-hidden="true"><ShieldCheck size={20} strokeWidth={2.1} /></span>
-          <div>
-            <strong>Vantage</strong>
-            <span className="identity-login-brand-caption">VYOS NETWORK CONSOLE</span>
-          </div>
-        </div>
-
-        <div className="identity-login-rail-copy">
-          <span className="identity-kicker">SECURE ACCESS · 受控访问</span>
-          <h1>VyOS 网络控制台</h1>
-          <p>面向网络运营的受控管理入口。完成身份验证后，方可访问设备状态、策略配置与操作审计。</p>
-        </div>
-
-        <dl className="identity-login-facts">
-          <div>
-            <dt>访问模式</dt>
-            <dd>{meta ? (meta.mode === 'live' ? '实时设备模式' : '演示环境') : '正在检测…'}</dd>
-          </div>
-          <div>
-            <dt>可用登录方式</dt>
-            <dd>{loginMethods}</dd>
-          </div>
-          <div>
-            <dt>会话保护</dt>
-            <dd>HttpOnly Cookie · CSRF 校验 · 操作审计</dd>
-          </div>
-        </dl>
-
-        <p className="identity-login-rail-foot">Vantage · edge-gw-01</p>
-      </aside>
+      <button type="button" className="identity-theme-toggle" onClick={toggleTheme} aria-label="切换外观主题" title="切换外观主题">
+        {theme === 'dark' ? <Sun size={17} aria-hidden="true" /> : <Moon size={17} aria-hidden="true" />}
+      </button>
 
       <main className="identity-login-main">
-        <div className="identity-login-topbar">
-          <span className="identity-login-context"><LockKeyhole size={14} aria-hidden="true" /> 身份验证</span>
-          <button type="button" className="identity-theme-toggle" onClick={toggleTheme} aria-label="切换外观主题" title="切换外观主题">
-            {theme === 'dark' ? <Sun size={17} aria-hidden="true" /> : <Moon size={17} aria-hidden="true" />}
-          </button>
-        </div>
-
         <div className="login-box identity-auth-card">
           <div className="login-heading">
-            <div className="eyebrow">{challenge ? 'TWO-FACTOR VERIFICATION · MFA' : 'SECURE ACCESS'}</div>
+            <div className="login-brand">
+              <span className="identity-brand-mark" aria-hidden="true"><Route size={17} strokeWidth={2.2} /></span>
+              <strong className="login-brand-name">Vantage</strong>
+              <span className="login-context">VyOS 控制台 · {modeLabel}</span>
+            </div>
             <h2>{challenge ? '双因素验证' : '登录控制台'}</h2>
-            <p>
-              {challenge
-                ? challengeDescription
-                : meta?.mode === 'live'
-                  ? '当前为实时设备模式。请使用部署时配置的管理员账号登录。'
-                  : '进入 edge-gw-01 的网络运营工作台。'}
-            </p>
             {challenge && (
               <div className="identity-mfa-methods" aria-label="可用验证方式">
                 <span className="identity-mfa-methods-label">可用方式</span>
@@ -436,7 +390,7 @@ export function LoginPage() {
           {loading && (
             <div className="identity-login-loading" role="status">
               <LoaderCircle size={18} className="identity-spin" aria-hidden="true" />
-              <span>正在准备工作台…</span>
+              <span>正在连接控制台…</span>
             </div>
           )}
 
@@ -523,7 +477,7 @@ export function LoginPage() {
 
               {(webauthnEnabled || oidc) && (
                 <div className="identity-login-alt">
-                  <div className="identity-login-alt-label">其他验证方式</div>
+                  <div className="identity-login-alt-label">其他登录方式</div>
                   <div className="identity-login-alt-buttons">
                     {webauthnEnabled && (
                       <button
@@ -553,9 +507,7 @@ export function LoginPage() {
 
               {meta?.mode === 'demo' && meta.demoAccounts && (
                 <div className="demo-login">
-                  <div className="demo-divider">
-                    <span>演示环境 · 快捷登录</span>
-                  </div>
+                  <div className="demo-login-label">快捷登录</div>
                   <div className="demo-accounts">
                     {meta.demoAccounts.map((account) => (
                       <button
@@ -575,10 +527,6 @@ export function LoginPage() {
                       </button>
                     ))}
                   </div>
-                  <p className="demo-login-hint">
-                    <FlaskConical size={13} aria-hidden="true" />
-                    演示账号仅用于本地体验，所有数据均为模拟；不会连接真实网络设备。
-                  </p>
                 </div>
               )}
             </>
@@ -598,7 +546,7 @@ export function LoginPage() {
                     <span className="identity-mfa-intro-icon" aria-hidden="true"><Smartphone size={18} /></span>
                     <div>
                       <strong>身份验证器动态码</strong>
-                      <p>打开 Google Authenticator、Microsoft Authenticator 等身份验证器应用，输入为 Vantage 账号生成的 6 位动态码。动态码每 30 秒刷新一次，每个动态码仅可使用一次。</p>
+                      <p>打开身份验证器应用，输入 Vantage 账号当前的 6 位动态码。</p>
                     </div>
                   </div>
                   <div className="id-field">
@@ -636,7 +584,7 @@ export function LoginPage() {
                     {challengeExpired ? (
                       <>验证窗口已过期，请返回登录重新输入用户名和密码。</>
                     ) : (
-                      <>验证窗口剩余 <strong className="id-mono">{formatCountdown(totpRemaining)}</strong>；动态码或绑定密钥请勿透露给任何人。</>
+                      <>验证窗口剩余 <strong className="id-mono">{formatCountdown(totpRemaining)}</strong>；动态码每 30 秒刷新，请勿透露给任何人。</>
                     )}
                   </p>
                   {totpError && !challengeExpired && (
@@ -656,7 +604,7 @@ export function LoginPage() {
                     <span className="identity-mfa-intro-icon" aria-hidden="true"><LifeBuoy size={18} /></span>
                     <div>
                       <strong>一次性恢复码</strong>
-                      <p>恢复码用于在无法使用身份验证器或通行密钥时登录。每枚恢复码仅可使用一次，成功登录后立即失效。</p>
+                      <p>输入一枚尚未使用的 12 位恢复码，格式为 XXXX-XXXX-XXXX。</p>
                     </div>
                   </div>
                   <div className="id-field">
@@ -690,7 +638,7 @@ export function LoginPage() {
                       />
                     </span>
                   </div>
-                  <p className="login-mfa-hint" id="login-recovery-hint">输入保存的 12 位恢复码，格式为 XXXX-XXXX-XXXX；每枚仅可登录一次，成功使用后立即失效。</p>
+                  <p className="login-mfa-hint" id="login-recovery-hint">每枚恢复码仅可使用一次，成功登录后立即失效。</p>
                   {recoveryError && !challengeExpired && (
                     <div className="login-error" role="alert">{recoveryError}</div>
                   )}
@@ -708,7 +656,7 @@ export function LoginPage() {
                     <span className="identity-mfa-intro-icon" aria-hidden="true"><Fingerprint size={18} /></span>
                     <div>
                       <strong>通行密钥验证</strong>
-                      <p>该账号使用已注册的通行密钥完成第二步验证。点击下方按钮后，按照浏览器或系统提示使用设备生物识别、系统 PIN 或硬件安全密钥。</p>
+                      <p>该账号要求使用已注册的通行密钥完成第二步验证，请按浏览器或系统提示操作。</p>
                     </div>
                   </div>
                   <button

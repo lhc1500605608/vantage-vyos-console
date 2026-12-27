@@ -4,7 +4,6 @@ import {
   CheckCircle2,
   Clock3,
   Copy,
-  Database,
   Download,
   FileText,
   Globe2,
@@ -37,6 +36,7 @@ import { useToast } from '../context/ToastContext';
 import { useDocumentTitle } from '../components/AppShell';
 import { cx, formatCount, formatDateTime, formatTime, formatUptime, roleLabel } from '../lib/format';
 import type { AuditLogEntry, SystemData } from '../../shared/types';
+import '../styles/secondary.css';
 
 interface AuditLogPage {
   items: AuditLogEntry[];
@@ -139,9 +139,8 @@ export function SystemPage() {
   return (
     <div className="page system-page">
       <PageHeader
-        eyebrow={<><Server size={13} /> SYSTEM · CONFIGURATION & AUDIT</>}
         title="系统与变更"
-        description="查看设备信息、服务状态与存储策略，审计每一次管理操作，并在需要时导出只读运行配置快照。"
+        description="查看设备、服务、存储与操作审计。"
         actions={
           <>
             <button type="button" className="btn btn-secondary" onClick={() => changes.setDrawerOpen(true)}>
@@ -157,7 +156,6 @@ export function SystemPage() {
         }
       />
 
-      {data?.notices?.map((notice) => <Notice key={notice} tone="info">{notice}</Notice>)}
       {system.loading && !data && <LoadingState label="正在读取系统信息…" rows={5} />}
       {system.error && !data && <ErrorState message={system.error} onRetry={system.refetch} />}
 
@@ -168,9 +166,8 @@ export function SystemPage() {
               <div className="card-head">
                 <div>
                   <div className="card-title"><Server size={16} />设备信息</div>
-                  <div className="card-sub">控制台当前连接的路由器与运行环境</div>
+                  <div className="card-sub">路由器与运行环境</div>
                 </div>
-                <Badge tone={mode === 'live' ? 'success' : 'warning'} dot>{mode === 'live' ? '实时设备' : '演示设备'}</Badge>
               </div>
               <div className="card-body device-body">
                 <div className="device-identity">
@@ -184,7 +181,7 @@ export function SystemPage() {
                   <div><dt>VyOS 版本</dt><dd>{data.router.version}</dd></div>
                   <div><dt>运行时长</dt><dd>{formatUptime(data.router.uptimeSeconds)}</dd></div>
                   <div><dt>系统时区</dt><dd>{data.router.timezone}</dd></div>
-                  <div><dt>管理接口</dt><dd className="mono">{data.storage.apiEndpoint ?? '本地演示适配器'}</dd></div>
+                  <div><dt>管理接口</dt><dd className="mono">{data.storage.apiEndpoint ?? '未提供'}</dd></div>
                 </dl>
                 <div className="device-health">
                   <h4>资源使用率</h4>
@@ -208,7 +205,7 @@ export function SystemPage() {
               <div className="card-head">
                 <div>
                   <div className="card-title"><Activity size={16} />服务状态</div>
-                  <div className="card-sub">当前模式下可观测的组件与服务</div>
+                  <div className="card-sub">可观测的组件与服务</div>
                 </div>
                 <span className="table-count">{data.services.filter((service) => service.status === 'running').length} / {data.services.length} 运行中</span>
               </div>
@@ -231,39 +228,23 @@ export function SystemPage() {
             </section>
           </div>
 
-          <section className="metric-strip" aria-label="系统策略汇总">
-            <div className="metric-tile">
-              <span className="metric-icon tone-green"><Database size={17} /></span>
-              <div>
-                <span>流记录条数</span>
-                <strong>{formatCount(data.storage.flowRecords)}<small>条</small></strong>
-                <em>本地 SQLite 审计库</em>
-              </div>
-            </div>
-            <div className="metric-tile">
-              <span className="metric-icon tone-blue"><FileText size={17} /></span>
-              <div>
-                <span>操作审计条目</span>
-                <strong>{formatCount(data.storage.auditLogs)}<small>条</small></strong>
-                <em>只追加写入，不记录密码与密钥</em>
-              </div>
-            </div>
-            <div className="metric-tile">
-              <span className="metric-icon tone-violet"><Clock3 size={17} /></span>
-              <div>
-                <span>日志保留策略</span>
-                <strong>{data.storage.retentionDays}<small>天</small></strong>
-                <em>可在流量审计 → 审计策略中调整</em>
-              </div>
-            </div>
-            <div className="metric-tile">
-              <span className="metric-icon tone-amber"><ShieldCheck size={17} /></span>
-              <div>
-                <span>提交确认保护</span>
-                <strong>{data.storage.confirmSeconds}<small>秒</small></strong>
-                <em>未确认的配置变更自动回滚</em>
-              </div>
-            </div>
+          <section className="sec-strip" aria-label="系统策略汇总">
+            <span className="sec-stat">
+              <span>流记录</span>
+              <strong>{formatCount(data.storage.flowRecords)}<small> 条</small></strong>
+            </span>
+            <span className="sec-stat">
+              <span>操作审计条目</span>
+              <strong>{formatCount(data.storage.auditLogs)}<small> 条</small></strong>
+            </span>
+            <span className="sec-stat">
+              <span>日志保留</span>
+              <strong>{data.storage.retentionDays}<small> 天</small></strong>
+            </span>
+            <span className="sec-stat">
+              <span>提交确认保护</span>
+              <strong>{data.storage.confirmSeconds}<small> 秒</small></strong>
+            </span>
           </section>
 
           <section className="card system-log-card">
@@ -271,7 +252,7 @@ export function SystemPage() {
               <div>
                 <div className="card-title">{tab === 'audit' ? <FileText size={16} /> : <Terminal size={16} />}{tab === 'audit' ? '操作审计日志' : '运行配置快照'}</div>
                 <div className="card-sub">
-                  {!isAdmin ? '仅管理员可查看操作审计与运行配置' : tab === 'audit' ? '记录登录、配置变更、封禁处置与审计数据导出的完整链路' : mode === 'demo' ? '由当前演示运行状态生成的 VyOS 风格配置预览，不代表真实设备配置' : '通过 VyOS API show configuration commands 读取的脱敏只读快照'}
+                  {!isAdmin ? '仅管理员可查看操作审计与运行配置' : tab === 'audit' ? '登录、变更、处置与导出记录' : mode === 'demo' ? '根据当前运行状态生成的只读预览' : '经 VyOS API 读取的脱敏只读快照'}
                 </div>
               </div>
               {isAdmin && (
@@ -289,7 +270,7 @@ export function SystemPage() {
 
             {!isAdmin && (
               <div className="card-pad">
-                <Notice tone="info">操作审计日志与运行配置快照仅对管理员开放。当前角色可查看设备状态、服务与存储统计。</Notice>
+                <Notice tone="info">操作审计与运行配置仅对管理员开放。</Notice>
               </div>
             )}
 
@@ -378,11 +359,6 @@ export function SystemPage() {
                         </button>
                       </div>
                     </div>
-                    {mode === 'demo' && (
-                      <Notice tone="warning" compact>
-                        这是演示状态生成的配置预览。真实模式会通过 VyOS API 获取设备上的运行配置，且 Any 写操作仍需经过应用确认流程。
-                      </Notice>
-                    )}
                     <div className="config-viewer" role="region" aria-label="运行配置内容">
                       <div className="config-gutter" aria-hidden="true">
                         {configLines.map((_, index) => <span key={index}>{index + 1}</span>)}
@@ -391,7 +367,7 @@ export function SystemPage() {
                     </div>
                     <div className="config-footnote">
                       <TriangleAlert size={13} />
-                      密码、API Key、预共享密钥与容器环境变量等敏感值已自动隐藏；快照仍包含网络拓扑、地址与路由信息，请妥善保管，不要公开分享。
+                      敏感值已隐藏；快照仍含拓扑与地址，请妥善保管。
                     </div>
                   </>
                 )}

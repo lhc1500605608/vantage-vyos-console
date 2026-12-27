@@ -1,8 +1,8 @@
 import { useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  Activity,
   Boxes,
+  ChevronDown,
   Clock3,
   Container,
   Download,
@@ -11,9 +11,7 @@ import {
   Network,
   Play,
   Plus,
-  PowerOff,
   RefreshCw,
-  RotateCcw,
   RotateCw,
   Square,
   Terminal,
@@ -232,6 +230,8 @@ export function ContainersPage() {
   const { data, error, loading, refreshing, refetch } = useApi<DockerData>('/containers', { refreshMs: 12000 });
   const [tab, setTab] = useState<TabKey>('containers');
   const [stackCount, setStackCount] = useState<number | null>(null);
+  const [composeActionSlot, setComposeActionSlot] = useState<HTMLSpanElement | null>(null);
+  const [storageOpen, setStorageOpen] = useState(false);
   const [pullOpen, setPullOpen] = useState(false);
   const [pullReference, setPullReference] = useState('');
 
@@ -274,16 +274,14 @@ export function ContainersPage() {
   const runningCount = containers.filter((item) => item.state === 'running').length;
   const stoppedCount = containers.length - runningCount;
   const danglingCount = images.filter((item) => item.dangling).length;
-  const customNetworkCount = networks.filter((item) => !item.builtin).length;
   const usedVolumeCount = volumes.filter((item) => item.inUse).length;
   const engineTitle = simulated
-    ? 'Podman 兼容模拟引擎'
+    ? 'Podman 兼容引擎'
     : engine?.engine === 'docker'
       ? 'Docker 兼容引擎'
       : engine?.engine === 'podman'
         ? 'Podman 容器引擎'
         : 'Podman 兼容容器引擎';
-  const osArch = [engine?.os, engine?.architecture].filter(Boolean).join(' / ') || '—';
   const usage = data?.usage ?? null;
   const usageTotal = usage?.totalBytes ?? 0;
   const usagePartial = Boolean(usage && (!usage.volumesSizeKnown || !usage.containersWritableKnown));
@@ -305,18 +303,18 @@ export function ContainersPage() {
   };
 
   const grantedCapabilities: string[] = [];
-  if (canManagedOperate) grantedCapabilities.push('启停/重启托管容器与 Compose 栈并查看其日志');
+  if (canManagedOperate) grantedCapabilities.push('托管容器与 Compose 操作');
   if (canUnmanagedRead) grantedCapabilities.push('查看非托管容器');
-  if (canUnmanagedLogs) grantedCapabilities.push('查看非托管容器日志');
-  if (canUnmanagedOperate) grantedCapabilities.push('启停/重启非托管容器');
-  if (canUnmanagedAdmin) grantedCapabilities.push('删除非托管容器并管理镜像、网络与存储卷');
-  if (canReadComposeYaml) grantedCapabilities.push('查看 Compose 原始 YAML');
+  if (canUnmanagedLogs) grantedCapabilities.push('非托管容器日志');
+  if (canUnmanagedOperate) grantedCapabilities.push('启停非托管容器');
+  if (canUnmanagedAdmin) grantedCapabilities.push('管理非托管容器、镜像、网络与卷');
+  if (canReadComposeYaml) grantedCapabilities.push('查看 Compose YAML');
   if (canDeployCompose) grantedCapabilities.push('部署、重部署与下线 Compose 栈');
   const accessSummary = admin
     ? null
     : grantedCapabilities.length > 0
-      ? `当前账号为${user ? roleLabel(user.role) : '访客'}，已获授权：${grantedCapabilities.join('；')}。未列出的操作不可用。`
-      : '当前账号未获容器操作授权：仅可浏览只读状态，敏感字段由服务端脱敏；启停、日志、删除与 Compose 操作均需管理员在“用户与权限”中单独授权。';
+      ? `当前账号（${user ? roleLabel(user.role) : '访客'}）已授权：${grantedCapabilities.join('、')}；其余操作不可用。`
+      : '当前账号为只读访问：未授权容器操作，敏感字段由服务端脱敏。';
 
   const runContainerAction = async (container: DockerContainer, action: ContainerAction) => {
     if (!containerCapabilities(container).operate || !engineReady || actionBusyRef.current.has(container.id)) return;
@@ -536,7 +534,7 @@ export function ContainersPage() {
     refetch();
     if (job.status === 'done') {
       const sizeText = job.sizeBytes !== null ? `（${formatBytes(job.sizeBytes)}）` : '';
-      toast.success(job.simulated ? `模拟拉取完成：“${job.reference}”已加入模拟镜像库${sizeText}。` : `“${job.reference}”已拉取到本机镜像库${sizeText}。`, '镜像已就绪');
+      toast.success(job.simulated ? `镜像拉取完成：“${job.reference}”已加入本地镜像库${sizeText}。` : `“${job.reference}”已拉取到本机镜像库${sizeText}。`, '镜像已就绪');
     } else {
       toast.error(job.error ?? '镜像拉取失败。', '拉取镜像失败');
     }
@@ -545,9 +543,8 @@ export function ContainersPage() {
   return (
     <div className="page ctr-page">
       <PageHeader
-        eyebrow={<><Container size={13} /> PODMAN · CONTAINER SERVICE</>}
         title="Podman 管理"
-        description="面向 Podman 的容器管理服务台，兼容 Docker Engine API。统一运维容器、镜像、网络、存储卷、Compose 栈与存储占用，集中查看健康状态、实时日志与镜像拉取进度。"
+        description="容器、镜像、网络与 Compose 编排"
         actions={
           <>
             <Link to="/apps" className="btn btn-secondary"><Boxes size={15} /> Docker 商店</Link>
@@ -563,222 +560,156 @@ export function ContainersPage() {
 
       {data && (
         <>
-          {simulated ? (
-            <Notice tone="info" title="演示模式 · Podman 兼容模拟引擎">
-              以下容器、镜像、网络、存储卷与占用数据均由本地模拟器生成；启停、删除、清理、创建、拉取镜像与 Compose 编排只修改演示状态，不会操作真实容器、镜像或端口。
-            </Notice>
-          ) : !engineReady ? (
-            <Notice tone="warning" title="容器引擎当前不可用">
-              <div>{engine?.error ?? '未能连接本机容器引擎。'} 页面保留只读视图，启停、删除、创建、清理、拉取镜像与 Compose 操作已暂时禁用。</div>
-              <div className="apps-socket-hint">
-                实时模式通过本机 Podman 兼容 socket 连接：请确认 Podman 已安装并启动 API 服务，例如用户级 <code>systemctl --user enable --now podman.socket</code>，或临时运行 <code>podman system service --time=0</code>；随后刷新本页。
+          {!simulated && !engineReady && (
+            <Notice tone="warning" compact title="容器引擎当前不可用">
+              <div>
+                {engine?.error ?? '未能连接本机容器引擎。'} 已保留只读视图并暂停写操作。
+                <span className="ctr-engine-hint"> 实时模式经本机 Podman 兼容 socket 连接，请确认 API 服务已启动（例如 <code>systemctl --user enable --now podman.socket</code>）后刷新。</span>
               </div>
             </Notice>
-          ) : null}
+          )}
 
           {error && (
             <Notice tone="warning" compact title="刷新容器引擎数据失败">
-              {error} 当前显示的是上次读取的数据，可稍后点击“刷新”重试。
+              {error} 当前显示的是上次读取的数据。
             </Notice>
           )}
 
-          {accessSummary && (
-            <Notice tone="info" compact title="基于权限的访问范围">
-              {accessSummary}
-            </Notice>
-          )}
+          {accessSummary && <p className="ctr-access-note">{accessSummary}</p>}
 
           <section
-            className={cx('card ctr-engine', simulated && 'is-simulated', !engineReady && 'is-unavailable')}
+            className={cx('ctr-engine-strip', simulated && 'is-simulated', !engineReady && 'is-unavailable')}
             aria-label="容器引擎信息"
           >
-            <div className="ctr-engine-main">
-              <span className="ctr-engine-mark"><Container size={24} strokeWidth={1.8} /></span>
-              <div className="ctr-engine-copy">
-                <div className="ctr-engine-title-row">
-                  <span className={cx('ctr-engine-led', simulated ? 'is-sim' : engineReady ? 'is-ok' : 'is-off')} aria-hidden="true" />
-                  <h2>{engineTitle}</h2>
-                  <Badge tone={simulated ? 'info' : engineReady ? 'success' : 'danger'} dot>
-                    {simulated ? '演示模拟' : engineReady ? '已连接' : '不可用'}
-                  </Badge>
-                  {!simulated && engine?.engine === 'docker' && <Badge tone="neutral">Docker 兼容 API</Badge>}
-                </div>
-                <div className="ctr-engine-endpoint">
-                  <span>端点</span>
-                  <code className="mono" title={displayEndpoint(engine?.endpoint)}>{displayEndpoint(engine?.endpoint)}</code>
-                </div>
-                <div className="ctr-engine-facts">
-                  <span className="ctr-engine-fact"><span>版本</span><strong className="mono">{engine?.version ?? '—'}</strong></span>
-                  <span className="ctr-engine-fact"><span>API</span><strong className="mono">{engine?.apiVersion ?? '—'}</strong></span>
-                  <span className="ctr-engine-fact"><span>系统</span><strong>{osArch}</strong></span>
-                  <span className="ctr-engine-fact"><span>CPU</span><strong>{engine?.cpus !== null && engine?.cpus !== undefined ? `${engine.cpus} 核` : '—'}</strong></span>
-                  <span className="ctr-engine-fact"><span>内存</span><strong>{formatBytes(engine?.memoryBytes)}</strong></span>
-                  {engine?.storageDriver && <span className="ctr-engine-fact"><span>存储驱动</span><strong>{engine.storageDriver}</strong></span>}
-                </div>
-              </div>
+            <div className="ctr-engine-summary">
+              <span className={cx('ctr-engine-led', simulated ? 'is-sim' : engineReady ? 'is-ok' : 'is-off')} aria-hidden="true" />
+              <span className="ctr-engine-name" title={`端点 ${displayEndpoint(engine?.endpoint)}`}>{engineTitle}</span>
+              {engine?.version && (
+                <span className="ctr-engine-ver mono">
+                  {engine.version.replace(/-simulated$/i, '')}{engine.apiVersion ? ` (API ${engine.apiVersion})` : ''}
+                </span>
+              )}
+              {!engineReady && <span className="ctr-engine-state">不可用</span>}
             </div>
-            <dl className="ctr-engine-stats">
-              <div><dt>运行中</dt><dd>{formatCount(engine?.containersRunning ?? runningCount)}</dd></div>
-              <div><dt>已停止</dt><dd>{formatCount(engine?.containersStopped ?? stoppedCount)}</dd></div>
-              <div><dt>镜像</dt><dd>{formatCount(engine?.images ?? images.length)}</dd></div>
-            </dl>
+            {engineReady && (
+              <div className="ctr-engine-stats-inline">
+                <span className="ctr-engine-sep" aria-hidden="true">·</span>
+                <span>运行 <strong>{formatCount(engine?.containersRunning ?? runningCount)}</strong> / 停止 <strong>{formatCount(engine?.containersStopped ?? stoppedCount)}</strong></span>
+                {usage && (
+                  <>
+                    <span className="ctr-engine-sep" aria-hidden="true">·</span>
+                    <span>已知占用 <strong>{formatBytes(usageTotal)}</strong></span>
+                  </>
+                )}
+              </div>
+            )}
+            {usage && engineReady && (
+              <button
+                type="button"
+                className="ctr-storage-toggle"
+                aria-expanded={storageOpen}
+                aria-controls="ctr-storage-details"
+                onClick={() => setStorageOpen((open) => !open)}
+              >
+                {storageOpen ? '收起存储详情' : '展开存储详情'}
+                <ChevronDown size={14} aria-hidden="true" className={storageOpen ? 'is-open' : undefined} />
+              </button>
+            )}
           </section>
 
-          <section className="metric-strip ctr-metrics" aria-label="容器引擎概览">
-            <div className="metric-tile">
-              <span className="metric-icon tone-green"><Activity size={17} /></span>
-              <div>
-                <span>运行中容器</span>
-                <strong>{formatCount(runningCount)}<small>个</small></strong>
-                <em>{simulated ? '模拟运行状态' : '当前正在运行'}</em>
-              </div>
-            </div>
-            <div className="metric-tile">
-              <span className="metric-icon tone-slate"><PowerOff size={17} /></span>
-              <div>
-                <span>已停止容器</span>
-                <strong>{formatCount(stoppedCount)}<small>个</small></strong>
-                <em>未运行 / 已退出 / 暂停</em>
-              </div>
-            </div>
-            <div className="metric-tile">
-              <span className="metric-icon tone-violet"><Boxes size={17} /></span>
-              <div>
-                <span>本地镜像</span>
-                <strong>{formatCount(images.length)}<small>个</small></strong>
-                <em>{danglingCount > 0 ? `${danglingCount} 个悬空镜像可清理` : '暂无悬空镜像'}</em>
-              </div>
-            </div>
-            <div className="metric-tile">
-              <span className="metric-icon tone-blue"><Network size={17} /></span>
-              <div>
-                <span>网络</span>
-                <strong>{formatCount(networks.length)}<small>个</small></strong>
-                <em>自定义 {customNetworkCount} · 内置 {networks.length - customNetworkCount}</em>
-              </div>
-            </div>
-            <div className="metric-tile">
-              <span className="metric-icon tone-amber"><HardDrive size={17} /></span>
-              <div>
-                <span>存储卷</span>
-                <strong>{formatCount(volumes.length)}<small>个</small></strong>
-                <em>使用中 {usedVolumeCount} 个</em>
-              </div>
-            </div>
-          </section>
-
-          {usage && (
-            <section className="card ctr-usage-card" aria-labelledby="ctr-usage-title">
+          {usage && engineReady && (
+            <section
+              id="ctr-storage-details"
+              className="card ctr-usage-card ctr-storage-details"
+              aria-labelledby="ctr-usage-title"
+              hidden={!storageOpen}
+            >
               <div className="ctr-usage-head">
                 <div className="ctr-usage-title-row">
-                  <span className="ctr-usage-icon"><HardDrive size={17} /></span>
-                  <div>
-                    <h2 id="ctr-usage-title">存储占用</h2>
-                    <p>已知占用合计仅统计引擎已上报的镜像、可写层与卷大小，不代表宿主磁盘总容量。</p>
-                  </div>
+                  <h2 id="ctr-usage-title">存储占用</h2>
+                  <Badge tone={simulated ? 'info' : 'success'} dot>{simulated ? '引擎估算' : '引擎上报'}</Badge>
                 </div>
-                <Badge tone={simulated ? 'info' : engineReady ? 'success' : 'neutral'} dot>{simulated ? '模拟占用' : engineReady ? '引擎上报' : '引擎不可用'}</Badge>
+                <span className="ctr-usage-note">
+                  已上报项目合计{usagePartial ? '；部分项目未报告' : ''}。
+                </span>
               </div>
-              {engineReady ? (
-                <>
-                  <div className="ctr-usage-top">
-                    <div className="ctr-usage-total">
-                      <span className="ctr-usage-total-label">已知占用合计</span>
-                      <strong>{formatBytes(usageTotal)}</strong>
-                      <span className="ctr-usage-total-note">
-                        {simulated ? '模拟引擎生成的合成占用，不代表真实磁盘使用量。' : '镜像 + 已报告的可写层 + 已报告的卷大小，不等于磁盘容量。'}
-                        {usagePartial ? ' 部分项目未被引擎报告，实际占用可能更高。' : ''}
-                      </span>
-                    </div>
-                    <div className="ctr-usage-breakdown">
-                      <div
-                        className={cx('ctr-usage-bar', usageTotal <= 0 && 'is-empty')}
-                        role="img"
-                        aria-label={`占用构成：镜像 ${formatBytes(usage.imagesBytes)}，容器可写层 ${usage.containersWritableKnown ? formatBytes(usage.containersWritableBytes) : '引擎未报告'}，存储卷 ${usage.volumesSizeKnown ? formatBytes(usage.volumesBytes) : '引擎未报告'}`}
-                      >
-                        {usageTotal > 0 ? (
-                          <>
-                            {usage.imagesBytes > 0 && <span className="ctr-usage-seg is-images" style={{ width: usageBarWidth(usage.imagesBytes, usageTotal) }} />}
-                            {usage.containersWritableBytes > 0 && <span className="ctr-usage-seg is-writable" style={{ width: usageBarWidth(usage.containersWritableBytes, usageTotal) }} />}
-                            {usage.volumesBytes > 0 && <span className="ctr-usage-seg is-volumes" style={{ width: usageBarWidth(usage.volumesBytes, usageTotal) }} />}
-                          </>
-                        ) : (
-                          <span className="ctr-usage-bar-empty">暂无可统计的占用数据</span>
-                        )}
-                      </div>
-                      <div className="ctr-usage-legend">
-                        <span>
-                          <i className="is-images" aria-hidden="true" />镜像 {formatBytes(usage.imagesBytes)}
-                          <em>{formatShare(usage.imagesBytes, usageTotal)}</em>
-                        </span>
-                        <span>
-                          <i className="is-writable" aria-hidden="true" />可写层{' '}
-                          {usage.containersWritableKnown ? (
-                            <>{formatBytes(usage.containersWritableBytes)}<em>{formatShare(usage.containersWritableBytes, usageTotal)}</em></>
-                          ) : (
-                            <em>引擎未报告</em>
-                          )}
-                        </span>
-                        <span>
-                          <i className="is-volumes" aria-hidden="true" />存储卷{' '}
-                          {usage.volumesSizeKnown ? (
-                            <>{formatBytes(usage.volumesBytes)}<em>{formatShare(usage.volumesBytes, usageTotal)}</em></>
-                          ) : (
-                            <em>引擎未报告</em>
-                          )}
-                        </span>
-                      </div>
-                      {usagePartial && (
-                        <div className="ctr-usage-warn">
-                          <TriangleAlert size={12} aria-hidden="true" /> 部分项目未被引擎报告：进度条与占比仅反映已上报数值，合计可能偏低。
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                  <div className="ctr-usage-details">
-                    <div className="ctr-usage-item is-images">
-                      <span className="ctr-usage-item-icon"><Boxes size={15} /></span>
-                      <div className="ctr-usage-item-copy">
-                        <span className="ctr-usage-item-label">镜像占用</span>
-                        <strong>{formatBytes(usage.imagesBytes)}</strong>
-                        <em>可回收 {formatBytes(usage.reclaimableImagesBytes)}（未使用镜像）</em>
-                      </div>
-                    </div>
-                    <div className="ctr-usage-item is-writable">
-                      <span className="ctr-usage-item-icon"><Container size={15} /></span>
-                      <div className="ctr-usage-item-copy">
-                        <span className="ctr-usage-item-label">容器可写层</span>
-                        {usage.containersWritableKnown
-                          ? <strong>{formatBytes(usage.containersWritableBytes)}</strong>
-                          : <strong className="is-unknown">引擎未报告</strong>}
-                        <em>{usage.containersWritableKnown ? '容器可写层合计，不含镜像与卷' : '大小未知，合计仅包含已报告部分'}</em>
-                      </div>
-                    </div>
-                    <div className="ctr-usage-item is-volumes">
-                      <span className="ctr-usage-item-icon"><HardDrive size={15} /></span>
-                      <div className="ctr-usage-item-copy">
-                        <span className="ctr-usage-item-label">存储卷</span>
-                        {usage.volumesSizeKnown
-                          ? <strong>{formatBytes(usage.volumesBytes)}</strong>
-                          : <strong className="is-unknown">引擎未报告</strong>}
-                        <em>{usage.volumesSizeKnown ? `可回收 ${formatBytes(usage.reclaimableVolumesBytes)}（未使用卷）` : '引擎未报告卷大小，不以 0 B 代替'}</em>
-                      </div>
-                    </div>
-                    <div className="ctr-usage-item is-reclaim">
-                      <span className="ctr-usage-item-icon"><RotateCcw size={15} /></span>
-                      <div className="ctr-usage-item-copy">
-                        <span className="ctr-usage-item-label">可回收空间（估算）</span>
-                        <strong>{formatBytes(reclaimableTotal)}</strong>
-                        <em>未使用镜像 {formatBytes(usage.reclaimableImagesBytes)} + 未使用卷 {formatBytes(usage.reclaimableVolumesBytes)}{!usage.volumesSizeKnown ? '（卷大小可能不完整）' : ''}</em>
-                      </div>
-                    </div>
-                  </div>
-                </>
-              ) : (
-                <div className="ctr-usage-unavailable">
-                  <TriangleAlert size={15} aria-hidden="true" /> 容器引擎当前不可用，暂时无法读取存储占用。
+              <div className="ctr-usage-top">
+                <div className="ctr-usage-total">
+                  <span className="ctr-usage-total-label">已知占用合计</span>
+                  <strong>{formatBytes(usageTotal)}</strong>
+                  <span className="ctr-usage-total-note">镜像 + 容器可写层 + 存储卷</span>
                 </div>
-              )}
+                <div className="ctr-usage-breakdown">
+                  <div
+                    className={cx('ctr-usage-bar', usageTotal <= 0 && 'is-empty')}
+                    role="img"
+                    aria-label={`占用构成：镜像 ${formatBytes(usage.imagesBytes)}，容器可写层 ${usage.containersWritableKnown ? formatBytes(usage.containersWritableBytes) : '引擎未报告'}，存储卷 ${usage.volumesSizeKnown ? formatBytes(usage.volumesBytes) : '引擎未报告'}`}
+                  >
+                    {usageTotal > 0 ? (
+                      <>
+                        {usage.imagesBytes > 0 && <span className="ctr-usage-seg is-images" style={{ width: usageBarWidth(usage.imagesBytes, usageTotal) }} />}
+                        {usage.containersWritableBytes > 0 && <span className="ctr-usage-seg is-writable" style={{ width: usageBarWidth(usage.containersWritableBytes, usageTotal) }} />}
+                        {usage.volumesBytes > 0 && <span className="ctr-usage-seg is-volumes" style={{ width: usageBarWidth(usage.volumesBytes, usageTotal) }} />}
+                      </>
+                    ) : (
+                      <span className="ctr-usage-bar-empty">暂无可统计的占用数据</span>
+                    )}
+                  </div>
+                  <div className="ctr-usage-legend">
+                    <span>
+                      <i className="is-images" aria-hidden="true" />镜像 {formatBytes(usage.imagesBytes)}
+                      <em>{formatShare(usage.imagesBytes, usageTotal)}</em>
+                    </span>
+                    <span>
+                      <i className="is-writable" aria-hidden="true" />可写层{' '}
+                      {usage.containersWritableKnown ? (
+                        <>{formatBytes(usage.containersWritableBytes)}<em>{formatShare(usage.containersWritableBytes, usageTotal)}</em></>
+                      ) : (
+                        <em>引擎未报告</em>
+                      )}
+                    </span>
+                    <span>
+                      <i className="is-volumes" aria-hidden="true" />存储卷{' '}
+                      {usage.volumesSizeKnown ? (
+                        <>{formatBytes(usage.volumesBytes)}<em>{formatShare(usage.volumesBytes, usageTotal)}</em></>
+                      ) : (
+                        <em>引擎未报告</em>
+                      )}
+                    </span>
+                  </div>
+                  {usagePartial && (
+                    <div className="ctr-usage-warn">
+                      <TriangleAlert size={12} aria-hidden="true" /> 部分项目未被引擎报告：进度条与占比仅反映已上报数值，合计可能偏低。
+                    </div>
+                  )}
+                </div>
+              </div>
+              <div className="ctr-usage-details">
+                <div className="ctr-usage-item is-images">
+                  <span className="ctr-usage-item-label">镜像占用</span>
+                  <strong>{formatBytes(usage.imagesBytes)}</strong>
+                  <em>可回收 {formatBytes(usage.reclaimableImagesBytes)}（未使用镜像）</em>
+                </div>
+                <div className="ctr-usage-item is-writable">
+                  <span className="ctr-usage-item-label">容器可写层</span>
+                  {usage.containersWritableKnown
+                    ? <strong>{formatBytes(usage.containersWritableBytes)}</strong>
+                    : <strong className="is-unknown">引擎未报告</strong>}
+                  <em>{usage.containersWritableKnown ? '不含镜像与存储卷' : '大小未知，仅统计已上报部分'}</em>
+                </div>
+                <div className="ctr-usage-item is-volumes">
+                  <span className="ctr-usage-item-label">存储卷</span>
+                  {usage.volumesSizeKnown
+                    ? <strong>{formatBytes(usage.volumesBytes)}</strong>
+                    : <strong className="is-unknown">引擎未报告</strong>}
+                  <em>{usage.volumesSizeKnown ? `可回收 ${formatBytes(usage.reclaimableVolumesBytes)}（未使用卷）` : '引擎未报告卷大小，不以 0 B 代替'}</em>
+                </div>
+                <div className="ctr-usage-item is-reclaim">
+                  <span className="ctr-usage-item-label">可回收空间（估算）</span>
+                  <strong>{formatBytes(reclaimableTotal)}</strong>
+                  <em>未使用镜像 {formatBytes(usage.reclaimableImagesBytes)} + 未使用卷 {formatBytes(usage.reclaimableVolumesBytes)}{!usage.volumesSizeKnown ? '（卷大小可能不完整）' : ''}</em>
+                </div>
+              </div>
             </section>
           )}
 
@@ -797,56 +728,57 @@ export function ContainersPage() {
                   : []),
               ]}
             />
-            {manageEngine && (
-              <div className="ctr-tabs-actions">
-                {tab === 'images' && (
-                  <>
-                    {admin && (
-                      <button
-                        type="button"
-                        className="btn btn-primary btn-sm"
-                        onClick={() => openPull('')}
-                        disabled={!engineReady}
-                        title={!engineReady ? '容器引擎不可用，暂时无法拉取镜像' : '从镜像仓库拉取公开镜像到本机引擎'}
-                      >
-                        <Download size={15} /> 拉取镜像
-                      </button>
-                    )}
+            <div className="ctr-tabs-actions">
+              {manageEngine && tab === 'images' && (
+                <>
+                  {admin && (
                     <button
                       type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => openConfirm({ kind: 'prune' })}
+                      className="btn btn-primary btn-sm"
+                      onClick={() => openPull('')}
                       disabled={!engineReady}
-                      title={!engineReady ? '容器引擎不可用，暂时无法清理镜像' : '清理无标签且未被任何容器使用的悬空镜像'}
+                      title={!engineReady ? '容器引擎不可用，暂时无法拉取镜像' : '从镜像仓库拉取公开镜像到本机引擎'}
                     >
-                      <Trash2 size={14} /> 清理悬空镜像
+                      <Download size={15} /> 拉取镜像
                     </button>
-                  </>
-                )}
-                {tab === 'networks' && (
+                  )}
                   <button
                     type="button"
-                    className="btn btn-primary btn-sm"
-                    onClick={openNetworkModal}
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => openConfirm({ kind: 'prune' })}
                     disabled={!engineReady}
-                    title={!engineReady ? '容器引擎不可用，暂时无法创建网络' : '创建自定义桥接网络'}
+                    title={!engineReady ? '容器引擎不可用，暂时无法清理镜像' : '清理无标签且未被任何容器使用的悬空镜像'}
                   >
-                    <Plus size={15} /> 新建网络
+                    <Trash2 size={14} /> 清理悬空镜像
                   </button>
-                )}
-                {tab === 'volumes' && (
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    onClick={openVolumeModal}
-                    disabled={!engineReady}
-                    title={!engineReady ? '容器引擎不可用，暂时无法创建存储卷' : '创建命名存储卷'}
-                  >
-                    <Plus size={15} /> 新建卷
-                  </button>
-                )}
-              </div>
-            )}
+                </>
+              )}
+              {manageEngine && tab === 'networks' && (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={openNetworkModal}
+                  disabled={!engineReady}
+                  title={!engineReady ? '容器引擎不可用，暂时无法创建网络' : '创建自定义桥接网络'}
+                >
+                  <Plus size={15} /> 新建网络
+                </button>
+              )}
+              {manageEngine && tab === 'volumes' && (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={openVolumeModal}
+                  disabled={!engineReady}
+                  title={!engineReady ? '容器引擎不可用，暂时无法创建存储卷' : '创建命名存储卷'}
+                >
+                  <Plus size={15} /> 新建卷
+                </button>
+              )}
+              {tab === 'compose' && canViewCompose && canDeployCompose && (
+                <span ref={setComposeActionSlot} className="ctr-compose-action-slot" />
+              )}
+            </div>
           </div>
 
           <div className="ctr-tab-body" role="tabpanel" aria-label={tab === 'compose' ? 'Compose 栈' : `${TAB_LABELS[tab]}列表`}>
@@ -858,10 +790,10 @@ export function ContainersPage() {
                     title="还没有容器"
                     description={
                       !engineReady
-                        ? '容器引擎当前不可用，暂时无法读取容器列表。恢复引擎连接后点击“刷新”重试。'
+                        ? '容器引擎不可用，恢复连接后重试。'
                         : simulated
-                          ? '模拟引擎中还没有容器。可在 Docker 商店安装声明式应用，模拟引擎会自动创建对应容器。'
-                          : '容器引擎已连接，但当前没有任何容器。可在 Docker 商店安装声明式应用，或使用 Podman 创建容器后刷新本页。'
+                          ? '当前引擎中没有容器，可在 Docker 商店安装声明式应用。'
+                          : '当前没有容器，可在 Docker 商店安装应用或使用 Podman 创建。'
                     }
                     action={<Link to="/apps" className="btn btn-primary btn-sm"><Boxes size={14} /> 前往 Docker 商店</Link>}
                   />
@@ -1005,7 +937,6 @@ export function ContainersPage() {
                                 <em>内存</em>
                                 <strong title={container.memoryLimitBytes ? `容器内存上限 ${formatBytes(container.memoryLimitBytes)}` : undefined}>{formatBytes(container.memoryBytes)}</strong>
                               </span>
-                              {simulated && <span className="ctr-sim-tag" title="模拟引擎生成的合成资源数据">模拟数据</span>}
                             </dd>
                           </div>
                           <div className="ctr-fact">
@@ -1030,7 +961,7 @@ export function ContainersPage() {
                   <EmptyState
                     icon={Boxes}
                     title="暂无本地镜像"
-                    description={engineReady ? '当前引擎中没有任何本地镜像。可在 Docker 商店安装应用，或在本页拉取镜像；下载完成的镜像会显示在这里。' : '容器引擎当前不可用，暂时无法读取镜像列表。'}
+                    description={engineReady ? '当前没有本地镜像，可从 Docker 商店安装应用或拉取镜像。' : '容器引擎不可用，暂时无法读取镜像列表。'}
                     action={<Link to="/apps" className="btn btn-secondary btn-sm"><Boxes size={14} /> 前往 Docker 商店</Link>}
                   />
                 </div>
@@ -1117,7 +1048,7 @@ export function ContainersPage() {
                   <EmptyState
                     icon={Network}
                     title="暂无网络"
-                    description={engineReady ? '当前引擎没有返回任何网络。创建自定义网络后会显示在这里。' : '容器引擎当前不可用，暂时无法读取网络列表。'}
+                    description={engineReady ? '当前没有网络，创建自定义网络后会显示在这里。' : '容器引擎不可用，暂时无法读取网络列表。'}
                     action={manageEngine && engineReady ? <button type="button" className="btn btn-primary btn-sm" onClick={openNetworkModal}><Plus size={15} /> 新建网络</button> : undefined}
                   />
                 </div>
@@ -1183,7 +1114,7 @@ export function ContainersPage() {
                   <EmptyState
                     icon={HardDrive}
                     title="还没有存储卷"
-                    description={engineReady ? '当前引擎中没有任何存储卷。创建命名卷后可在容器或应用模板中使用。' : '容器引擎当前不可用，暂时无法读取存储卷列表。'}
+                    description={engineReady ? '当前没有存储卷，创建后可在容器或应用模板中使用。' : '容器引擎不可用，暂时无法读取存储卷列表。'}
                     action={manageEngine && engineReady ? <button type="button" className="btn btn-primary btn-sm" onClick={openVolumeModal}><Plus size={15} /> 新建卷</button> : undefined}
                   />
                 </div>
@@ -1260,7 +1191,7 @@ export function ContainersPage() {
 
             {canViewCompose && (
               <div className="compose-host" hidden={tab !== 'compose'}>
-                <ComposePanel onCountChange={setStackCount} />
+                <ComposePanel onCountChange={setStackCount} actionSlot={composeActionSlot} />
               </div>
             )}
 
@@ -1301,7 +1232,7 @@ export function ContainersPage() {
                 <div className="ctr-logs-toolbar">
                   <div className="ctr-logs-meta">
                     <span className="ctr-logs-target mono" title={logsTarget.id}>{logsTarget.name}</span>
-                    {logsData && <Badge tone={logsData.simulated ? 'info' : 'neutral'}>{logsData.simulated ? '模拟日志' : '引擎日志'}</Badge>}
+                    {logsData && <Badge tone="neutral">引擎日志</Badge>}
                     {logsData && (
                       <span>
                         {logsData.truncated ? `显示最后 ${logsData.lines.length} 行` : `共 ${logsData.lines.length} 行`} · tail={logsData.tail}
@@ -1309,11 +1240,6 @@ export function ContainersPage() {
                     )}
                   </div>
                 </div>
-                {logsData?.simulated && (
-                  <Notice tone="info" compact title="演示模式 · 模拟日志">
-                    以下内容由模拟引擎生成，不代表真实容器输出；不会拉取或执行任何日志中的指令。
-                  </Notice>
-                )}
                 {logsData?.truncated && (
                   <Notice tone="info" compact>
                     日志超过 {logsData.tail} 行上限，仅显示最后 {logsData.lines.length} 行，更早的输出已省略。
@@ -1461,9 +1387,6 @@ export function ContainersPage() {
                 <Switch checked={netInternal} onChange={setNetInternal} disabled={netSaving} label="内部网络" />
               </div>
               {netError && <Notice tone="danger" compact>{netError}</Notice>}
-              <Notice tone="info" compact>
-                填写网关时必须同时填写子网，且网关地址需在子网范围内；留空子网与网关时由引擎自动分配。内置网络由引擎维护，不能删除或通过此表单修改。
-              </Notice>
             </form>
           </Modal>
 
@@ -1502,9 +1425,6 @@ export function ContainersPage() {
                 <span className="field-hint">字母或数字开头，可含字母、数字、下划线、点和短横线，最长 63 个字符；名称需在引擎内唯一，创建后不可重命名。</span>
               </label>
               {volumeError && <Notice tone="danger" compact>{volumeError}</Notice>}
-              <Notice tone="info" compact>
-                新建的命名卷初始为空，不会自动挂载到任何容器。应用模板的专属命名卷在安装应用时自动创建，无需手动新建。
-              </Notice>
             </form>
           </Modal>
         </>

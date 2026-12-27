@@ -1,6 +1,7 @@
 import { useRef, useState, type FormEvent } from 'react';
 import {
   Activity,
+  AlertTriangle,
   Box,
   Boxes,
   Database,
@@ -15,12 +16,10 @@ import {
   MemoryStick,
   Network,
   Play,
-  PowerOff,
   RefreshCw,
   RefreshCcw,
   RotateCw,
   Route,
-  ScanLine,
   Search,
   Server,
   ShieldCheck,
@@ -47,6 +46,7 @@ import { isAdmin as isAdminRole, useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { useDocumentTitle } from '../components/AppShell';
 import { ContainerPullDialog } from '../components/ContainerPullDialog';
+import '../styles/store.css';
 import { useApi } from '../hooks/useApi';
 import { cx, formatBytes, formatCount } from '../lib/format';
 import { isLoopbackHost, toBrowserUrl } from '../lib/containerUrls';
@@ -169,11 +169,6 @@ function formatMemoryMb(mb: number): string {
   return `${mb} MB`;
 }
 
-function displayEndpoint(endpoint: string | null | undefined): string {
-  if (!endpoint) return '已脱敏或未提供';
-  return endpoint.replace(/^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/@]*@)/, '$1').replace(/[?#].*$/, '');
-}
-
 type BindIpPreset = '127.0.0.1' | '0.0.0.0' | 'custom';
 
 const LOOPBACK_BIND = '127.0.0.1';
@@ -271,13 +266,9 @@ export function AppCenterPage() {
   const consoleHostname = typeof window === 'undefined' ? null : window.location.hostname;
   const loopbackFallback = isLoopbackHost(consoleHostname);
   const bindIp = bindPreset === 'custom' ? bindCustom.trim() : bindPreset;
-  const simulated = Boolean(data && (data.mode === 'demo' || engine?.simulated || engine?.engine === 'simulated'));
   const engineReady = Boolean(engine?.available);
-  const engineName = engine?.engine === 'docker' ? 'Docker' : 'Podman';
   const installed = data?.installed ?? [];
   const catalog = data?.catalog ?? [];
-  const runningCount = installed.filter((app) => app.status === 'running').length;
-  const stoppedCount = installed.length - runningCount;
   const healthKinds = installed.map((app) => appHealthInfo(app.status, app.health).kind);
   const healthyCount = healthKinds.filter((kind) => kind === 'healthy').length;
   const unhealthyCount = healthKinds.filter((kind) => kind === 'unhealthy').length;
@@ -525,7 +516,7 @@ export function AppCenterPage() {
   const handlePullDone = (job: ImagePullJob) => {
     refetch();
     if (job.status === 'done') {
-      toast.success(job.simulated ? `模拟拉取完成：“${job.reference}”已加入模拟镜像库。` : `“${job.reference}”已拉取到本机镜像库。`, '镜像已就绪');
+      toast.success(job.simulated ? `镜像拉取完成：“${job.reference}”已加入本地镜像库。` : `“${job.reference}”已拉取到本机镜像库。`, '镜像已就绪');
     } else {
       toast.error(job.error ?? '镜像拉取失败。', '拉取镜像失败');
     }
@@ -534,9 +525,8 @@ export function AppCenterPage() {
   return (
     <div className="page apps-page">
       <PageHeader
-        eyebrow={<><ScanLine size={13} /> DOCKER STORE · PODMAN READY</>}
         title="Docker 商店"
-        description="面向 Podman 引擎的容器应用商店，按 Docker 镜像分发，一键安装常见路由、NAS 与家庭服务。每个应用都是 Vantage 声明式的 Podman 容器模板：固定镜像、命名卷与桥接端口，不执行 ipk / apk、LuCI 插件或宿主脚本。"
+        description="基于 Podman 的声明式容器应用模板"
         actions={
           <>
             {admin && (
@@ -575,33 +565,30 @@ export function AppCenterPage() {
 
       {data && (
         <>
-          {simulated ? (
-            <Notice tone="info" title="演示模式 · Podman 兼容模拟引擎，不会拉取镜像或占用真实端口">
-              安装、拉取镜像、启动、停止、重启、卸载与重新扫描都可放心体验；所有变更只写入本地演示状态。
-            </Notice>
-          ) : engineReady ? (
-            <Notice tone="success" compact>
-              已连接 <b className="apps-engine-name">{engineName === 'Docker' ? 'Docker 兼容引擎' : 'Podman 引擎'}</b> {engine?.version ?? '版本未知'}
-              {engine?.apiVersion ? ` · API ${engine.apiVersion}` : ''} · 端点 <code className="mono">{displayEndpoint(engine?.endpoint)}</code>
-            </Notice>
-          ) : (
-            <Notice tone="warning" title="容器引擎不可用">
-              <div>{engine?.error ?? '未能连接本机容器引擎。'} 安装、启动、停止、重启与卸载已暂时禁用。</div>
-              <div className="apps-socket-hint">
-                实时模式通过本机 Podman 兼容 socket 连接：请确认 Podman 已安装并启动 API 服务，例如用户级 <code>systemctl --user enable --now podman.socket</code>，或临时运行 <code>podman system service --time=0</code>；随后刷新本页。
+          {!engineReady && (
+            <div className="store-engine-alert" role="alert">
+              <AlertTriangle size={16} aria-hidden="true" />
+              <div className="store-engine-alert-copy">
+                <strong>容器引擎不可用</strong>
+                <span>
+                  {engine?.error ?? '未能连接本机容器引擎。'} 安装与实例操作已暂时禁用。确认 Podman API 服务已启动（例如 <code>systemctl --user enable --now podman.socket</code>）后重试。
+                </span>
               </div>
-            </Notice>
+              <button type="button" className="btn btn-secondary btn-sm store-engine-retry" onClick={refetch} disabled={refreshing}>
+                <RefreshCw size={14} className={refreshing ? 'spin' : undefined} /> 重试
+              </button>
+            </div>
           )}
 
           {error && (
             <Notice tone="warning" compact title="刷新应用状态失败">
-              {error} 当前显示的是上次读取的数据，可稍后点击“刷新”重试。
+              {error}，当前显示上次读取的数据。
             </Notice>
           )}
 
           {data.pluginErrors.length > 0 && (
-            <Notice tone="warning" title={`发现 ${data.pluginErrors.length} 个无效的本地插件清单`}>
-              <ul className="apps-plugin-errors">
+            <Notice tone="warning" compact title={`发现 ${data.pluginErrors.length} 个无效的本地插件清单`}>
+              <ul className="store-plugin-errors">
                 {data.pluginErrors.map((item, index) => (
                   <li key={`${item.file}-${index}`}><code className="mono">{item.file}</code><span>{item.message}</span></li>
                 ))}
@@ -610,81 +597,31 @@ export function AppCenterPage() {
           )}
 
           {!publicHost && (
-            <Notice
-              tone={loopbackFallback ? 'info' : 'warning'}
-              compact
-              title={loopbackFallback ? '容器访问地址与 Cookie 隔离建议' : '尚未配置容器访问主机名'}
-            >
-              <div>
-                {loopbackFallback
-                  ? '尚未设置 CONTAINER_PUBLIC_HOST：当前通过本机回环地址访问控制台，“打开界面”会回退使用当前回环主机名，仅适合单机调试。'
-                  : '尚未设置 CONTAINER_PUBLIC_HOST，且当前并非通过本机回环地址访问控制台：为避免生成错误或不可达的链接，“打开界面”已停用。请在服务端设置 CONTAINER_PUBLIC_HOST 后刷新。'}
-              </div>
-              <div>建议为控制台配置独立域名与 HTTPS，或设置 CONTAINER_PUBLIC_HOST，避免在同主机多端口间共享 Cookie 作用域。</div>
+            <Notice tone={loopbackFallback ? 'info' : 'warning'} compact>
+              {loopbackFallback
+                ? '未设置 CONTAINER_PUBLIC_HOST，“打开界面”将沿用当前回环主机名，仅适合单机调试。'
+                : '未设置 CONTAINER_PUBLIC_HOST，“打开界面”已停用；请配置访问主机名后刷新。'}
             </Notice>
           )}
 
           {!admin && (
             <Notice tone="info" compact>
               {canOperate
-                ? '当前账号已获“托管容器操作与日志”权限：可以启动、停止和重启已安装应用；安装、拉取镜像、卸载与重新扫描插件仍仅限管理员。'
-                : '当前账号未获“托管容器操作与日志”权限：Docker 商店为只读视图，可浏览模板与实例，但不能变更应用状态；安装、拉取镜像、卸载与重新扫描插件仅限管理员。'}
+                ? '当前账号可启动、停止和重启已安装应用；安装、拉取镜像、卸载与插件扫描仅限管理员。'
+                : '只读视图：启动、停止和重启需“托管容器操作与日志”权限；安装、卸载与拉取镜像仅限管理员。'}
             </Notice>
           )}
 
-          <section className="metric-strip apps-metrics" aria-label="Docker 商店概览">
-            <div className="metric-tile">
-              <span className="metric-icon tone-blue"><Boxes size={17} /></span>
-              <div>
-                <span>已安装应用</span>
-                <strong>{formatCount(installed.length)}<small>个</small></strong>
-                <em>{simulated ? '演示实例 · 声明式托管' : '由声明式模板托管'}</em>
-              </div>
-            </div>
-            <div className="metric-tile">
-              <span className="metric-icon tone-green"><Activity size={17} /></span>
-              <div>
-                <span>运行中</span>
-                <strong>{formatCount(runningCount)}<small>个</small></strong>
-                <em>{simulated ? '模拟运行状态' : '当前正在运行'}</em>
-              </div>
-            </div>
-            <div className="metric-tile">
-              <span className="metric-icon tone-slate"><PowerOff size={17} /></span>
-              <div>
-                <span>已停止</span>
-                <strong>{formatCount(stoppedCount)}<small>个</small></strong>
-                <em>未运行的应用实例</em>
-              </div>
-            </div>
-            <div className="metric-tile">
-              <span className="metric-icon tone-violet"><ScanLine size={17} /></span>
-              <div>
-                <span>可用模板</span>
-                <strong>{formatCount(catalog.length)}<small>个</small></strong>
-                <em>{localCount > 0 ? `内置 ${builtinCount} · 本地插件 ${localCount}` : `内置 ${builtinCount} 个`}</em>
-              </div>
-            </div>
-          </section>
-
-          <section className="card apps-installed" aria-labelledby="apps-installed-title">
-            <header className="apps-panel-head">
-              <div>
-                <div className="apps-panel-title">
-                  <Boxes size={16} />
-                  <h2 id="apps-installed-title">已安装应用</h2>
-                  <span className="table-count">{installed.length} 个实例</span>
-                </div>
-                <p className="apps-panel-sub">由声明式模板创建的实例；状态、健康与资源数据来自{simulated ? '模拟引擎' : engineName === 'Docker' ? ' Docker 兼容引擎' : ' Podman 引擎'}。</p>
-              </div>
+          <section className="apps-installed store-installed" aria-labelledby="apps-installed-title">
+            <header className="store-section-head">
+              <h2 className="store-section-title" id="apps-installed-title">已安装应用 ({installed.length})</h2>
               {installed.length > 0 && (
-                <div className="apps-health-summary" aria-label="应用健康概览">
-                  {healthyCount > 0 && <span className="apps-health-pill is-ok"><i aria-hidden="true" />健康 {healthyCount}</span>}
-                  {unhealthyCount > 0 && <span className="apps-health-pill is-bad"><i aria-hidden="true" />异常 {unhealthyCount}</span>}
-                  {startingCount > 0 && <span className="apps-health-pill is-info"><i aria-hidden="true" />检查中 {startingCount}</span>}
-                  {onlineUncheckedCount > 0 && <span className="apps-health-pill is-online" title="在线运行，但未配置健康检查或引擎未报告健康状态"><i aria-hidden="true" />在线 {onlineUncheckedCount}</span>}
-                  {offlineCount > 0 && <span className="apps-health-pill is-offline"><i aria-hidden="true" />离线 {offlineCount}</span>}
-                  {simulated && <span className="apps-health-pill is-sim">模拟数据</span>}
+                <div className="store-health-summary" aria-label="应用健康概览">
+                  {healthyCount > 0 && <span className="store-health-chip is-healthy"><i aria-hidden="true" />健康 {healthyCount}</span>}
+                  {unhealthyCount > 0 && <span className="store-health-chip is-unhealthy"><i aria-hidden="true" />异常 {unhealthyCount}</span>}
+                  {startingCount > 0 && <span className="store-health-chip is-starting"><i aria-hidden="true" />检查中 {startingCount}</span>}
+                  {onlineUncheckedCount > 0 && <span className="store-health-chip is-online" title="在线运行，未配置健康检查或引擎未报告健康状态"><i aria-hidden="true" />在线 {onlineUncheckedCount}</span>}
+                  {offlineCount > 0 && <span className="store-health-chip is-offline"><i aria-hidden="true" />离线 {offlineCount}</span>}
                 </div>
               )}
             </header>
@@ -695,12 +632,12 @@ export function AppCenterPage() {
                 title="还没有安装应用"
                 description={
                   !engineReady && admin
-                    ? '容器引擎当前不可用，恢复引擎连接并刷新后，即可从模板商店安装应用。'
+                    ? '容器引擎恢复后即可从模板商店安装应用。'
                     : admin
-                      ? '从下方模板商店选择常用路由服务，一键部署为声明式 Podman 容器。也可以先重新扫描插件，加载本机模板。'
+                      ? '从模板商店选择应用，一键部署为容器实例。'
                       : canOperate
-                        ? '当前还没有已安装实例。安装应用需要管理员账号；已获“托管容器操作与日志”权限的账号可对已安装应用执行启动、停止与重启。'
-                        : '当前还没有已安装实例。请管理员从模板商店选择常用路由服务并一键部署；启停应用需要“托管容器操作与日志”权限。'
+                        ? '暂无已安装实例，安装应用需要管理员账号。'
+                        : '暂无已安装实例，请联系管理员安装。'
                 }
                 action={admin && engineReady ? (
                   <button type="button" className="btn btn-primary" onClick={() => catalogRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>
@@ -709,189 +646,177 @@ export function AppCenterPage() {
                 ) : undefined}
               />
             ) : (
-              <div className="apps-installed-body">
-                <div className="apps-installed-grid">
-                  {installed.map((app) => {
-                    const meta = statusMeta(app.status);
-                    const health = appHealthInfo(app.status, app.health);
-                    const busy = actionBusy[app.id];
-                    const openUrl = toBrowserUrl(app.webUrl, publicHost);
-                    const hasWebUi = Boolean(app.webUrl);
-                    const disabledReason = !engineReady
-                      ? '容器引擎不可用，暂时无法操作应用'
-                      : !canOperate
-                        ? '当前账号未获“托管容器操作与日志”权限，无法启停应用'
-                        : null;
-                    const canStart = app.status === 'exited' || app.status === 'stopped' || app.status === 'created';
-                    const canStop = app.status === 'running' || app.status === 'restarting';
-                    const canRestart = app.status !== 'removing';
-                    const actionTitle = (allowed: boolean, stateHint: string, idleTitle: string) => (
-                      busy ? '正在处理该应用，请稍候…' : disabledReason ?? (allowed ? idleTitle : stateHint)
-                    );
-                    const actionDisabled = (allowed: boolean) => Boolean(busy) || Boolean(disabledReason) || !allowed;
-                    return (
-                      <article className="apps-installed-card" key={app.id} data-app={app.id}>
-                        <div className="apps-installed-head">
-                          <span className={cx('apps-icon', `apps-tone-${app.category}`)}><AppGlyph icon={app.icon} size={21} /></span>
-                          <div className="apps-installed-title">
-                            <div className="apps-installed-name-row">
-                              <h3>{app.name}</h3>
-                              <div className="apps-installed-badges">
-                                <Badge tone={meta.tone} dot>{meta.label}</Badge>
-                                <span className="apps-health-tip" title={health.title}><Badge tone={health.tone}>{health.label}</Badge></span>
-                              </div>
-                            </div>
-                            <div className="apps-installed-sub">
-                              <code title={`实例标识 @${app.id}`}>@{app.id}</code>
-                              <span>v{app.version}</span>
-                              <span className="apps-installed-status" title={app.statusText || meta.label}>{app.statusText || meta.label}</span>
+              <div className="store-installed-grid">
+                {installed.map((app) => {
+                  const meta = statusMeta(app.status);
+                  const health = appHealthInfo(app.status, app.health);
+                  const busy = actionBusy[app.id];
+                  const openUrl = toBrowserUrl(app.webUrl, publicHost);
+                  const hasWebUi = Boolean(app.webUrl);
+                  const disabledReason = !engineReady
+                    ? '容器引擎不可用，暂时无法操作应用'
+                    : !canOperate
+                      ? '当前账号未获“托管容器操作与日志”权限，无法启停应用'
+                      : null;
+                  const canStart = app.status === 'exited' || app.status === 'stopped' || app.status === 'created';
+                  const canStop = app.status === 'running' || app.status === 'restarting';
+                  const canRestart = app.status !== 'removing';
+                  const actionTitle = (allowed: boolean, stateHint: string, idleTitle: string) => (
+                    busy ? '正在处理该应用，请稍候…' : disabledReason ?? (allowed ? idleTitle : stateHint)
+                  );
+                  const actionDisabled = (allowed: boolean) => Boolean(busy) || Boolean(disabledReason) || !allowed;
+                  return (
+                    <article className="apps-installed-card" key={app.id} data-app={app.id}>
+                      <header className="store-app-head">
+                        <span className="store-icon"><AppGlyph icon={app.icon} size={19} /></span>
+                        <div className="store-app-title">
+                          <div className="store-app-name-row">
+                            <h3>{app.name}</h3>
+                            <div className="store-app-badges">
+                              <Badge tone={meta.tone} dot>{meta.label}</Badge>
+                              <span className="store-health-tip" title={health.title}><Badge tone={health.tone}>{health.label}</Badge></span>
                             </div>
                           </div>
-                        </div>
-
-                        <p className="apps-installed-desc" title={app.description}>{app.description}</p>
-
-                        <div className="apps-installed-facts">
-                          <div className="apps-fact apps-fact-image">
-                            <span>镜像</span>
-                            <code title={app.image}>{shortImage(app.image)}</code>
-                          </div>
-                          <div className="apps-fact">
-                            <span>CPU</span>
-                            <strong>{formatCpuPercent(app.cpuPercent)}</strong>
-                          </div>
-                          <div className="apps-fact">
-                            <span>内存</span>
-                            <strong>{formatBytes(app.memoryBytes)}</strong>
+                          <div className="store-app-sub">
+                            <code title={`实例标识 @${app.id}`}>@{app.id}</code>
+                            <span>v{app.version}</span>
+                            <span className="apps-installed-status" title={app.statusText || meta.label}>{app.statusText || meta.label}</span>
                           </div>
                         </div>
-                        {app.simulated && (
-                          <div className="apps-facts-note"><Info size={12} aria-hidden="true" /> CPU 与内存为模拟数据，由模拟引擎生成，不代表真实资源占用。</div>
+                      </header>
+
+                      <p className="store-app-desc" title={app.description}>{app.description}</p>
+
+                      <dl className="store-app-meta" aria-label="镜像与资源占用">
+                        <div className="store-meta-item store-meta-image">
+                          <dt>镜像</dt>
+                          <dd><code title={app.image}>{shortImage(app.image)}</code></dd>
+                        </div>
+                        <div className="store-meta-item">
+                          <dt>CPU</dt>
+                          <dd>{formatCpuPercent(app.cpuPercent)}</dd>
+                        </div>
+                        <div className="store-meta-item">
+                          <dt>内存</dt>
+                          <dd>{formatBytes(app.memoryBytes)}</dd>
+                        </div>
+                      </dl>
+
+                      <div className="store-app-ports">
+                        <span className="store-ports-label">端口</span>
+                        {app.ports.length > 0 ? (
+                          <div className="store-port-chips">
+                            {app.ports.map((port) => {
+                              const hostIp = port.hostIp && port.hostIp !== '0.0.0.0' && port.hostIp !== '::' ? `${port.hostIp}:` : '';
+                              return (
+                                <code
+                                  className="store-port-chip"
+                                  key={`${port.name}-${port.hostPort}-${port.containerPort}-${port.protocol}`}
+                                  title={`主机 ${port.hostIp || '0.0.0.0'}:${port.hostPort} → 容器 ${port.containerPort}/${port.protocol}（${port.name}）`}
+                                >
+                                  {hostIp}{port.hostPort} <span className="store-port-arrow" aria-hidden="true">→</span> {port.containerPort}/{port.protocol}
+                                </code>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <span className="store-muted">无主机端口映射</span>
                         )}
+                      </div>
 
-                        <div className="apps-installed-ports">
-                          <span className="apps-ports-label">端口</span>
-                          {app.ports.length > 0 ? (
-                            <div className="apps-port-chips">
-                              {app.ports.map((port) => {
-                                const hostIp = port.hostIp && port.hostIp !== '0.0.0.0' && port.hostIp !== '::' ? `${port.hostIp}:` : '';
-                                return (
-                                  <code
-                                    className="apps-port-chip"
-                                    key={`${port.name}-${port.hostPort}-${port.containerPort}-${port.protocol}`}
-                                    title={`主机 ${port.hostIp || '0.0.0.0'}:${port.hostPort} → 容器 ${port.containerPort}/${port.protocol}（${port.name}）`}
-                                  >
-                                    {hostIp}{port.hostPort} <span className="apps-port-arrow" aria-hidden="true">→</span> {port.containerPort}/{port.protocol}
-                                  </code>
-                                );
-                              })}
-                            </div>
-                          ) : (
-                            <span className="apps-muted-note">无主机端口映射</span>
+                      <footer className="store-app-foot">
+                        {openUrl ? (
+                          <a
+                            className="btn btn-secondary btn-sm store-open-btn"
+                            href={openUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title={!engineReady ? '容器引擎不可用，应用界面可能无法访问' : app.status === 'running' ? `在新标签页打开 ${openUrl}` : '应用当前未运行，界面可能无法访问'}
+                          >
+                            <ExternalLink size={14} /> 打开界面
+                          </a>
+                        ) : hasWebUi ? (
+                          <span
+                            className="store-host-note"
+                            title={
+                              publicHost
+                                ? `服务端配置的容器访问主机名（CONTAINER_PUBLIC_HOST）无效：${publicHost}`
+                                : '请设置 CONTAINER_PUBLIC_HOST，或通过本机回环地址访问控制台进行单机调试'
+                            }
+                          >
+                            <Globe size={12} aria-hidden="true" /> 待配置访问主机（CONTAINER_PUBLIC_HOST）
+                          </span>
+                        ) : (
+                          <span className="store-host-note">未提供 Web 界面</span>
+                        )}
+                        <div className="store-actions">
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-xs store-action apps-control-start"
+                            onClick={() => void runAction(app, 'start')}
+                            disabled={actionDisabled(canStart)}
+                            title={actionTitle(canStart, app.status === 'removing' ? '应用正在移除，无法启动' : app.status === 'paused' ? '应用已暂停，请使用重启恢复' : '应用已在运行或正在重启', '启动应用')}
+                          >
+                            {busy === 'start' ? <Spinner size={13} /> : <Play size={13} />} 启动
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-xs store-action"
+                            onClick={() => void runAction(app, 'stop')}
+                            disabled={actionDisabled(canStop)}
+                            title={actionTitle(canStop, '应用未在运行，无需停止', '停止应用')}
+                          >
+                            {busy === 'stop' ? <Spinner size={13} /> : <Square size={13} />} 停止
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-xs store-action"
+                            onClick={() => void runAction(app, 'restart')}
+                            disabled={actionDisabled(canRestart)}
+                            title={actionTitle(canRestart, '应用正在移除，无法重启', '重启应用')}
+                          >
+                            {busy === 'restart' ? <Spinner size={13} /> : <RotateCw size={13} />} 重启
+                          </button>
+                          {admin && (
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-xs store-action store-action-danger"
+                              onClick={() => openUninstall(app)}
+                              disabled={Boolean(busy) || !engineReady}
+                              title={!engineReady ? '容器引擎不可用，暂时无法卸载' : busy ? '正在处理该应用，请稍候…' : `卸载应用 ${app.name}`}
+                            >
+                              <Trash2 size={13} /> 卸载
+                            </button>
                           )}
                         </div>
-
-                        <footer className="apps-installed-foot">
-                          {openUrl ? (
-                            <a
-                              className="btn btn-secondary btn-sm apps-open-btn"
-                              href={openUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              title={!engineReady ? '容器引擎不可用，应用界面可能无法访问' : app.status === 'running' ? `在新标签页打开 ${openUrl}` : '应用当前未运行，界面可能无法访问'}
-                            >
-                              <ExternalLink size={14} /> 打开界面
-                            </a>
-                          ) : hasWebUi ? (
-                            <span
-                              className="apps-muted-note apps-host-unconfigured"
-                              title={
-                                publicHost
-                                  ? `服务端配置的容器访问主机名（CONTAINER_PUBLIC_HOST）无效：${publicHost}`
-                                  : '请设置 CONTAINER_PUBLIC_HOST，或通过本机回环地址访问控制台进行单机调试'
-                              }
-                            >
-                              <Globe size={12} aria-hidden="true" /> 待配置访问主机（CONTAINER_PUBLIC_HOST）
-                            </span>
-                          ) : (
-                            <span className="apps-muted-note">未提供 Web 界面</span>
-                          )}
-                          <div className="apps-installed-actions">
-                            <button
-                              type="button"
-                              className="btn btn-ghost btn-xs apps-control-btn apps-control-start"
-                              onClick={() => void runAction(app, 'start')}
-                              disabled={actionDisabled(canStart)}
-                              title={actionTitle(canStart, app.status === 'removing' ? '应用正在移除，无法启动' : app.status === 'paused' ? '应用已暂停，请使用重启恢复' : '应用已在运行或正在重启', '启动应用')}
-                            >
-                              {busy === 'start' ? <Spinner size={13} /> : <Play size={13} />} 启动
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-ghost btn-xs apps-control-btn"
-                              onClick={() => void runAction(app, 'stop')}
-                              disabled={actionDisabled(canStop)}
-                              title={actionTitle(canStop, '应用未在运行，无需停止', '停止应用')}
-                            >
-                              {busy === 'stop' ? <Spinner size={13} /> : <Square size={13} />} 停止
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-ghost btn-xs apps-control-btn"
-                              onClick={() => void runAction(app, 'restart')}
-                              disabled={actionDisabled(canRestart)}
-                              title={actionTitle(canRestart, '应用正在移除，无法重启', '重启应用')}
-                            >
-                              {busy === 'restart' ? <Spinner size={13} /> : <RotateCw size={13} />} 重启
-                            </button>
-                            {admin && (
-                              <button
-                                type="button"
-                                className="btn btn-ghost btn-xs apps-uninstall-btn"
-                                onClick={() => openUninstall(app)}
-                                disabled={Boolean(busy) || !engineReady}
-                                title={!engineReady ? '容器引擎不可用，暂时无法卸载' : busy ? '正在处理该应用，请稍候…' : `卸载应用 ${app.name}`}
-                              >
-                                <Trash2 size={13} /> 卸载
-                              </button>
-                            )}
-                          </div>
-                        </footer>
-                      </article>
-                    );
-                  })}
-                </div>
+                      </footer>
+                    </article>
+                  );
+                })}
               </div>
             )}
           </section>
 
-          <section className="card apps-catalog" ref={catalogRef} aria-labelledby="apps-catalog-title">
-            <header className="apps-panel-head apps-catalog-head">
-              <div>
-                <div className="apps-panel-title">
-                  <LayoutGrid size={16} />
-                  <h2 id="apps-catalog-title">模板商店</h2>
-                  <span className="table-count">{catalog.length} 个模板</span>
-                </div>
-                <p className="apps-panel-sub">按 Docker 镜像分发的声明式模板：固定镜像、命名卷与桥接端口；来自 Vantage 内置目录或本机插件目录。</p>
-              </div>
-              <div className="apps-catalog-tags">
-                <Badge tone="neutral">内置 {formatCount(builtinCount)}</Badge>
-                <Badge tone={localCount > 0 ? 'info' : 'neutral'}>本地插件 {formatCount(localCount)}</Badge>
+          <section className="store-catalog" ref={catalogRef} aria-labelledby="apps-catalog-title">
+            <header className="store-section-head">
+              <h2 className="store-section-title" id="apps-catalog-title">模板商店 ({catalog.length})</h2>
+              <div className="store-catalog-tags">
+                <span className="store-stat-chip">内置 {formatCount(builtinCount)}</span>
+                <span className="store-stat-chip">本地插件 {formatCount(localCount)}</span>
               </div>
             </header>
 
-            <div className="apps-catalog-toolbar">
+            <div className="store-toolbar">
               <SearchInput
                 value={search}
                 onChange={setSearch}
                 placeholder="搜索模板名称、描述或标签…"
                 ariaLabel="搜索应用模板"
-                className="apps-search"
+                className="store-search"
               />
-              <div className="apps-cats" role="group" aria-label="按分类筛选模板">
-                <button type="button" className={cx('apps-cat', category === 'all' && 'is-active')} aria-pressed={category === 'all'} onClick={() => setCategory('all')}>
-                  <LayoutGrid size={13} aria-hidden="true" /> 全部 <span className="apps-cat-count">{catalog.length}</span>
+              <div className="store-cats" role="group" aria-label="按分类筛选模板">
+                <button type="button" className={cx('store-cat', category === 'all' && 'is-active')} aria-pressed={category === 'all'} onClick={() => setCategory('all')}>
+                  <LayoutGrid size={13} aria-hidden="true" /> 全部 <span className="store-cat-count">{catalog.length}</span>
                 </button>
                 {categories.map((item) => {
                   const info = CATEGORY_META[item];
@@ -900,11 +825,11 @@ export function AppCenterPage() {
                     <button
                       type="button"
                       key={item}
-                      className={cx('apps-cat', category === item && 'is-active')}
+                      className={cx('store-cat', category === item && 'is-active')}
                       aria-pressed={category === item}
                       onClick={() => setCategory(item)}
                     >
-                      <CategoryIcon size={13} aria-hidden="true" /> {info.label} <span className="apps-cat-count">{catalog.filter((template) => template.category === item).length}</span>
+                      <CategoryIcon size={13} aria-hidden="true" /> {info.label} <span className="store-cat-count">{catalog.filter((template) => template.category === item).length}</span>
                     </button>
                   );
                 })}
@@ -912,13 +837,13 @@ export function AppCenterPage() {
             </div>
 
             {filtering && catalog.length > 0 && (
-              <div className="apps-result-bar" role="status">
+              <div className="store-result-bar" role="status">
                 <span>
                   找到 <strong>{filteredTemplates.length}</strong> 个匹配模板
                   {category !== 'all' ? ` · ${CATEGORY_META[category].label}` : ''}
                   {search.trim() ? ` · 关键词“${search.trim()}”` : ''}
                 </span>
-                <button type="button" className="apps-text-btn" onClick={clearFilters}>清除筛选</button>
+                <button type="button" className="store-text-btn" onClick={clearFilters}>清除筛选</button>
               </div>
             )}
 
@@ -926,7 +851,7 @@ export function AppCenterPage() {
               <EmptyState
                 icon={LayoutGrid}
                 title="模板目录为空"
-                description={admin ? '本机插件目录中还没有可用的声明式应用模板。可点击“重新扫描插件”重新读取，或检查插件目录配置。' : '本机插件目录中还没有可用的声明式应用模板，请联系管理员检查插件目录。'}
+                description={admin ? '本机插件目录暂无可用模板，可重新扫描插件或检查目录配置。' : '本机插件目录暂无可用模板，请联系管理员。'}
                 action={admin ? (
                   <button type="button" className="btn btn-secondary" onClick={() => void handleReload()} disabled={reloading}>
                     <RefreshCcw size={15} className={reloading ? 'spin' : undefined} /> 重新扫描插件
@@ -937,11 +862,11 @@ export function AppCenterPage() {
               <EmptyState
                 icon={Search}
                 title="没有匹配的模板"
-                description="没有找到符合当前关键词或分类的模板，试试其他名称、标签，或切换回全部分类。"
+                description="请尝试其他名称、标签或分类。"
                 action={<button type="button" className="btn btn-secondary btn-sm" onClick={clearFilters}>清除筛选</button>}
               />
             ) : (
-              <div className="apps-template-grid">
+              <div className="store-template-grid">
                 {filteredTemplates.map((template) => {
                   const categoryInfo = CATEGORY_META[template.category] ?? CATEGORY_META.utility;
                   const canInstall = admin && engineReady;
@@ -949,83 +874,85 @@ export function AppCenterPage() {
                   const shownPorts = template.ports.slice(0, 4);
                   const extraPorts = template.ports.slice(4);
                   return (
-                    <article className="apps-template-card" key={template.id} data-template={template.id}>
-                      <header className="apps-template-head">
-                        <span className={cx('apps-icon', `apps-tone-${template.category}`)}><AppGlyph icon={template.icon} size={21} /></span>
-                        <div className="apps-template-title">
+                    <article className="store-template-card" key={template.id} data-template={template.id}>
+                      <header className="store-template-head">
+                        <span className="store-icon"><AppGlyph icon={template.icon} size={19} /></span>
+                        <div className="store-template-title">
                           <h3 title={template.name}>{template.name}</h3>
-                          <div className="apps-template-sub">
+                          <div className="store-template-sub">
                             <span className="mono">v{template.version}</span>
-                            <Badge tone={template.source === 'builtin' ? 'neutral' : 'info'} className="apps-source-badge">{template.source === 'builtin' ? '内置模板' : '本地插件'}</Badge>
-                            <span className="apps-template-cat">{categoryInfo.label}</span>
+                            <span className="store-meta-sep" aria-hidden="true">·</span>
+                            <Badge tone="neutral">{template.source === 'builtin' ? '内置模板' : '本地插件'}</Badge>
+                            <span className="store-meta-sep" aria-hidden="true">·</span>
+                            <span className="store-template-cat">{categoryInfo.label}</span>
                           </div>
                         </div>
                       </header>
 
-                      <p className="apps-template-desc" title={template.description}>{template.description}</p>
+                      <p className="store-template-desc" title={template.description}>{template.description}</p>
 
                       {template.tags.length > 0 && (
-                        <div className="apps-tags" aria-label="模板标签">
-                          {template.tags.map((tag, index) => <span className="apps-tag" key={`${tag}-${index}`}>#{tag}</span>)}
+                        <div className="store-tags" aria-label="模板标签">
+                          {template.tags.map((tag, index) => <span className="store-tag" key={`${tag}-${index}`}>#{tag}</span>)}
                         </div>
                       )}
 
-                      <div className="apps-template-specs">
-                        <div className="apps-spec-row">
-                          <span className="apps-spec-label">镜像</span>
-                          <div className="apps-spec-value apps-spec-image-cell">
-                            <code className="apps-spec-image mono" title={template.image}>{template.image}</code>
+                      <dl className="store-template-specs">
+                        <div className="store-spec-row">
+                          <dt className="store-spec-label">镜像</dt>
+                          <dd className="store-spec-value store-spec-image-cell">
+                            <code className="store-spec-image mono" title={template.image}>{template.image}</code>
                             {template.imagePresent ? (
-                              <div className="apps-image-state is-ready" title="本机引擎已存在该镜像标签">
+                              <div className="store-image-state is-ready" title="本机引擎已存在该镜像标签">
                                 <Badge tone="success">镜像已就绪</Badge>
-                                {template.imageSizeBytes !== null && <span className="apps-image-size">{formatBytes(template.imageSizeBytes)}</span>}
+                                {template.imageSizeBytes !== null && <span className="store-image-size">{formatBytes(template.imageSizeBytes)}</span>}
                               </div>
                             ) : (
-                              <div className="apps-image-state is-missing" title="本机引擎尚未缓存该镜像，安装时将尝试拉取">
+                              <div className="store-image-state is-missing" title="本机引擎尚未缓存该镜像，安装时将尝试拉取">
                                 <Badge tone="info">安装时拉取镜像</Badge>
                               </div>
                             )}
-                          </div>
+                          </dd>
                         </div>
-                        <div className="apps-spec-row">
-                          <span className="apps-spec-label">端口</span>
-                          <div className="apps-spec-value apps-spec-ports">
+                        <div className="store-spec-row">
+                          <dt className="store-spec-label">端口</dt>
+                          <dd className="store-spec-value store-spec-ports">
                             {shownPorts.length > 0 ? (
                               <>
                                 {shownPorts.map((port) => (
-                                  <span className="apps-spec-port mono" key={port.name} title={`${port.label}：主机 ${port.hostPort}/${port.protocol} → 容器 ${port.containerPort}`}>
+                                  <span className="store-spec-port mono" key={port.name} title={`${port.label}：主机 ${port.hostPort}/${port.protocol} → 容器 ${port.containerPort}`}>
                                     {port.hostPort}<span aria-hidden="true">→</span>{port.containerPort}/{port.protocol}
                                   </span>
                                 ))}
                                 {extraPorts.length > 0 && (
-                                  <span className="apps-spec-port apps-spec-more" title={extraPorts.map((port) => `${port.label}：${port.hostPort}→${port.containerPort}/${port.protocol}`).join('\n')}>+{extraPorts.length}</span>
+                                  <span className="store-spec-port store-spec-more" title={extraPorts.map((port) => `${port.label}：${port.hostPort}→${port.containerPort}/${port.protocol}`).join('\n')}>+{extraPorts.length}</span>
                                 )}
                               </>
                             ) : (
-                              <span className="apps-spec-empty">不暴露主机端口</span>
+                              <span className="store-spec-empty">不暴露主机端口</span>
                             )}
-                          </div>
+                          </dd>
                         </div>
                         {template.minMemoryMB !== undefined && (
-                          <div className="apps-spec-row">
-                            <span className="apps-spec-label">内存</span>
-                            <span className="apps-spec-value apps-spec-mem"><MemoryStick size={12} aria-hidden="true" /> 建议至少 {formatMemoryMb(template.minMemoryMB)}</span>
+                          <div className="store-spec-row">
+                            <dt className="store-spec-label">内存</dt>
+                            <dd className="store-spec-value store-spec-mem"><MemoryStick size={12} aria-hidden="true" /> 建议至少 {formatMemoryMb(template.minMemoryMB)}</dd>
                           </div>
                         )}
-                      </div>
+                      </dl>
 
-                      <footer className="apps-template-foot">
+                      <footer className="store-template-foot">
                         <span
-                          className="apps-installs"
+                          className="store-installs"
                           title={template.installedIds.length > 0 ? `已安装实例：${template.installedIds.join('、')}` : '尚未安装任何实例'}
                         >
                           <Download size={12} aria-hidden="true" /> 已安装 {formatCount(template.installedCount)} 次
                         </span>
-                        <div className="apps-template-actions">
+                        <div className="store-template-actions">
                           {admin && !template.imagePresent && (
                             <button
                               type="button"
-                              className="btn btn-secondary btn-sm apps-template-pull"
+                              className="btn btn-secondary btn-sm store-template-pull"
                               onClick={() => openPull(template.image)}
                               disabled={!engineReady || loading}
                               title={!engineReady ? '容器引擎不可用，暂时无法拉取镜像' : `预填镜像 ${template.image} 并打开拉取窗口`}
@@ -1035,7 +962,7 @@ export function AppCenterPage() {
                           )}
                           <button
                             type="button"
-                            className="btn btn-primary btn-sm apps-template-install"
+                            className="btn btn-primary btn-sm store-template-install"
                             onClick={() => openInstall(template)}
                             disabled={!canInstall}
                             title={!admin ? '仅管理员可以安装应用模板' : !engineReady ? '容器引擎不可用，暂时无法安装' : template.installedCount > 0 ? `使用 ${template.name} 模板再安装一个实例` : `安装 ${template.name}`}
@@ -1050,20 +977,13 @@ export function AppCenterPage() {
                 })}
               </div>
             )}
-
-            <div className="apps-catalog-foot">
-              <ShieldCheck size={14} aria-hidden="true" />
-              <span>
-                <strong>VA 清单兼容边界：</strong>模板按 Docker 镜像分发，但使用 Vantage 自有的声明式 App Manifest v1（并非 Docker Compose 定义），不原生兼容 iStoreOS / OpenWrt 的 ipk、apk、LuCI 插件或安装脚本。模板只能声明固定镜像、命名卷、桥接端口与环境变量，不支持特权容器、host 网络或任意宿主路径。
-              </span>
-            </div>
           </section>
 
           <Modal
             open={Boolean(installTemplate)}
             onClose={() => { if (!installing) setInstallTemplate(null); }}
             title={installTemplate ? `安装 ${installTemplate.name}` : '安装应用'}
-            subtitle="配置实例标识、端口映射与环境变量；提交后由容器引擎创建并启动实例。"
+            subtitle="配置实例标识、端口映射与环境变量"
             icon={installTemplate ? <AppGlyph icon={installTemplate.icon} size={20} /> : <Download size={20} />}
             size="lg"
             closeDisabled={installing}
@@ -1078,30 +998,30 @@ export function AppCenterPage() {
             }
           >
             {installTemplate && (
-              <form id="app-install-form" className="form-stack apps-install-form" onSubmit={(event) => void handleInstall(event)} noValidate>
-                <div className="apps-install-summary">
-                  <span className={cx('apps-icon', `apps-tone-${installTemplate.category}`)}><AppGlyph icon={installTemplate.icon} size={21} /></span>
-                  <div className="apps-install-summary-copy">
+              <form id="app-install-form" className="form-stack store-form" onSubmit={(event) => void handleInstall(event)} noValidate>
+                <div className="store-form-summary">
+                  <span className="store-icon"><AppGlyph icon={installTemplate.icon} size={20} /></span>
+                  <div className="store-form-summary-copy">
                     <p>{installTemplate.description}</p>
-                    <div className="apps-install-meta">
-                      <Badge tone={installTemplate.source === 'builtin' ? 'neutral' : 'info'} className="apps-source-badge">{installTemplate.source === 'builtin' ? '内置模板' : '本地插件'}</Badge>
-                      <span className="apps-summary-meta-item mono">v{installTemplate.version}</span>
-                      <span className="apps-summary-meta-item">{CATEGORY_META[installTemplate.category]?.label ?? '应用'}</span>
+                    <div className="store-form-meta">
+                      <Badge tone="neutral">{installTemplate.source === 'builtin' ? '内置模板' : '本地插件'}</Badge>
+                      <span className="store-form-meta-item mono">v{installTemplate.version}</span>
+                      <span className="store-form-meta-item">{CATEGORY_META[installTemplate.category]?.label ?? '应用'}</span>
                       {installTemplate.minMemoryMB !== undefined && (
-                        <span className="apps-summary-meta-item"><MemoryStick size={12} aria-hidden="true" /> 建议至少 {formatMemoryMb(installTemplate.minMemoryMB)} 内存</span>
+                        <span className="store-form-meta-item"><MemoryStick size={12} aria-hidden="true" /> 建议至少 {formatMemoryMb(installTemplate.minMemoryMB)} 内存</span>
                       )}
                     </div>
                   </div>
                 </div>
 
                 {installTemplate.notes && installTemplate.notes.length > 0 && (
-                  <ul className="apps-install-notes" aria-label="模板使用说明">
+                  <ul className="store-form-notes" aria-label="模板使用说明">
                     {installTemplate.notes.map((note, index) => <li key={`${index}-${note}`}>{note}</li>)}
                   </ul>
                 )}
 
                 <label className="field">
-                  <span className="field-label"><span>实例标识 <em>*</em></span><code className="apps-env-key">instance</code></span>
+                  <span className="field-label"><span>实例标识 <em>*</em></span><code className="store-key">instance</code></span>
                   <input
                     className="input mono"
                     value={instanceName}
@@ -1116,16 +1036,16 @@ export function AppCenterPage() {
                     data-autofocus
                   />
                   <span className="field-hint" id="apps-instance-hint">
-                    小写字母开头，仅含小写字母、数字和短横线，最长 24 个字符且不能以短横线结尾。容器名将为 <code className="mono">vantage-{instanceName.trim() || '…'}</code>；同名实例不可重复。
+                    小写字母开头，仅含小写字母、数字与短横线，最长 24 个字符且不能以短横线结尾；容器名 <code className="mono">vantage-{instanceName.trim() || '…'}</code>。
                   </span>
                 </label>
 
                 {installTemplate.ports.length > 0 && (
-                  <div className="apps-form-block apps-bind-block">
-                    <div className="form-section-label"><Network size={14} /> 监听地址 <span>所有映射端口统一绑定此地址，默认仅本机</span></div>
-                    <div className="apps-bind-grid">
+                  <div className="store-form-block">
+                    <div className="form-section-label"><Network size={14} aria-hidden="true" /> 监听地址 <span>映射端口统一绑定此地址</span></div>
+                    <div className="store-bind-grid">
                       <label className="field">
-                        <span className="field-label"><span>监听地址预设 <em>*</em></span><code className="apps-env-key">bindIp</code></span>
+                        <span className="field-label"><span>监听地址预设 <em>*</em></span><code className="store-key">bindIp</code></span>
                         <select
                           id="app-bind-ip-preset"
                           className="select"
@@ -1143,11 +1063,11 @@ export function AppCenterPage() {
                           <option value="0.0.0.0">0.0.0.0（全部网口，注意软路由防火墙）</option>
                           <option value="custom">自定义 IPv4 地址…</option>
                         </select>
-                        <span className="field-hint" id="apps-bind-hint">默认监听 127.0.0.1；如需局域网或公网访问，请显式选择并确认防火墙策略。</span>
+                        <span className="field-hint" id="apps-bind-hint">默认仅监听 127.0.0.1；向局域网或公网开放前请确认防火墙策略。</span>
                       </label>
                       {bindPreset === 'custom' && (
                         <label className="field">
-                          <span className="field-label"><span>自定义 IPv4 地址 <em>*</em></span><code className="apps-env-key">IPv4</code></span>
+                          <span className="field-label"><span>自定义 IPv4 地址 <em>*</em></span><code className="store-key">IPv4</code></span>
                           <input
                             id="app-bind-ip-custom"
                             className="input mono"
@@ -1163,40 +1083,42 @@ export function AppCenterPage() {
                             aria-invalid={bindCustom.trim() !== '' && !isValidIPv4(bindCustom.trim())}
                             aria-label="自定义监听 IPv4 地址"
                           />
-                          <span className="field-hint">仅接受合法 IPv4 点分十进制地址（例如 192.168.1.10）；不会自动回退到其他地址。</span>
+                          <span className="field-hint">请输入合法 IPv4 地址，例如 192.168.1.10。</span>
                         </label>
                       )}
                     </div>
                     {bindIp === ALL_INTERFACES_BIND ? (
-                      <div className="apps-bind-warning" role="alert">
-                        <Notice tone="warning" compact title="高风险：0.0.0.0 会将应用端口暴露到全部网口">
-                          在软路由/多网卡宿主机上可能通过 <code>PREROUTING</code> DNAT 绕过 VyOS <code>INPUT</code> 防火墙。请确认宿主防火墙与转发策略，或改用 <code>127.0.0.1</code> 并配置反向代理。
-                        </Notice>
+                      <div className="apps-bind-warning store-bind-warning" role="alert">
+                        <AlertTriangle size={15} aria-hidden="true" />
+                        <div className="store-bind-warning-copy">
+                          <strong>0.0.0.0 会将应用端口暴露到全部网口</strong>
+                          <span>在软路由或多网卡宿主机上可能通过 <code>PREROUTING</code> DNAT 绕过 VyOS <code>INPUT</code> 防火墙。请确认宿主防火墙与转发策略，或改用 <code>127.0.0.1</code> 并配置反向代理。</span>
+                        </div>
                       </div>
                     ) : bindIp === LOOPBACK_BIND ? (
-                      <p className="apps-bind-note">
-                        <ShieldCheck size={13} aria-hidden="true" /> 推荐：仅监听本机回环地址 <code className="mono">127.0.0.1</code>，外部访问请通过反向代理；当前安装后将绑定 <code className="mono">127.0.0.1</code>。
+                      <p className="store-bind-note">
+                        <ShieldCheck size={13} aria-hidden="true" /> 映射端口仅绑定 <code className="mono">127.0.0.1</code>，外部访问请通过反向代理。
                       </p>
                     ) : (
-                      <p className="apps-bind-note">
-                        <Info size={13} aria-hidden="true" /> 当前安装后所有映射端口将绑定到 <code className="mono">{bindCustom.trim() || '（待填写）'}</code>。
+                      <p className="store-bind-note">
+                        <Info size={13} aria-hidden="true" /> 映射端口将绑定到 <code className="mono">{bindCustom.trim() || '（待填写）'}</code>。
                       </p>
                     )}
                   </div>
                 )}
 
                 {installTemplate.ports.length > 0 && (
-                  <div className="apps-form-block">
-                    <div className="form-section-label"><Network size={14} /> 端口映射 <span>宿主机端口可修改，容器端口与协议固定</span></div>
-                    <div className="apps-port-list">
+                  <div className="store-form-block">
+                    <div className="form-section-label"><Network size={14} aria-hidden="true" /> 端口映射 <span>宿主机端口可修改，容器端口与协议固定</span></div>
+                    <div className="store-port-list">
                       {installTemplate.ports.map((port) => (
-                        <div className="apps-port-row" key={port.name}>
-                          <div className="apps-port-info">
+                        <div className="store-port-row" key={port.name}>
+                          <div className="store-port-info">
                             <strong>{port.label}</strong>
                             <span className="mono">{port.name}</span>
                           </div>
                           <input
-                            className="input mono apps-port-input"
+                            className="input mono store-port-input"
                             type="number"
                             min={1}
                             max={65535}
@@ -1207,8 +1129,8 @@ export function AppCenterPage() {
                             disabled={installing}
                             aria-label={`${port.label}的主机端口`}
                           />
-                          <div className="apps-port-target" title={`映射到容器端口 ${port.containerPort}/${port.protocol}`}>
-                            <span className="apps-port-arrow" aria-hidden="true">→</span>
+                          <div className="store-port-target" title={`映射到容器端口 ${port.containerPort}/${port.protocol}`}>
+                            <span className="store-port-arrow" aria-hidden="true">→</span>
                             <span>容器</span>
                             <code className="mono">{port.containerPort}/{port.protocol}</code>
                           </div>
@@ -1219,16 +1141,16 @@ export function AppCenterPage() {
                 )}
 
                 {installTemplate.env.length > 0 && (
-                  <div className="apps-form-block">
-                    <div className="form-section-label"><Terminal size={14} /> 环境变量 <span>提交时统一以字符串传给容器；带 * 为必填</span></div>
-                    <div className="apps-env-grid">
+                  <div className="store-form-block">
+                    <div className="form-section-label"><Terminal size={14} aria-hidden="true" /> 环境变量 <span>提交时统一以字符串传给容器；带 * 为必填</span></div>
+                    <div className="store-env-grid">
                       {installTemplate.env.map((field) => {
                         const value = envValues[field.key] ?? '';
                         if (field.type === 'boolean') {
                           return (
-                            <div className="field apps-boolean-field" key={field.key}>
-                              <div className="apps-boolean-copy">
-                                <span className="field-label"><span>{field.label}{field.required && <em>*</em>}</span><code className="apps-env-key" title={field.key}>{field.key}</code></span>
+                            <div className="field store-boolean-field" key={field.key}>
+                              <div className="store-boolean-copy">
+                                <span className="field-label"><span>{field.label}{field.required && <em>*</em>}</span><code className="store-key" title={field.key}>{field.key}</code></span>
                                 {field.description && <span className="field-hint">{field.description}</span>}
                               </div>
                               <Switch
@@ -1243,7 +1165,7 @@ export function AppCenterPage() {
                         }
                         return (
                           <label className="field" key={field.key}>
-                            <span className="field-label"><span>{field.label}{field.required && <em>*</em>}</span><code className="apps-env-key" title={field.key}>{field.key}</code></span>
+                            <span className="field-label"><span>{field.label}{field.required && <em>*</em>}</span><code className="store-key" title={field.key}>{field.key}</code></span>
                             {field.type === 'select' ? (
                               <select className="select" value={value} onChange={(event) => updateEnv(field.key, event.target.value)} disabled={installing}>
                                 {!field.required && <option value="">不设置（可选）</option>}
@@ -1271,19 +1193,19 @@ export function AppCenterPage() {
                   </div>
                 )}
 
-                <div className="apps-form-block">
-                  <div className="form-section-label"><Database size={14} /> 命名卷 <span>随实例创建或复用，卸载时默认保留</span></div>
+                <div className="store-form-block">
+                  <div className="form-section-label"><Database size={14} aria-hidden="true" /> 命名卷 <span>随实例创建或复用，卸载时默认保留</span></div>
                   {installTemplate.volumes.length > 0 ? (
-                    <div className="apps-volume-list">
+                    <div className="store-volume-list">
                       {installTemplate.volumes.map((volume) => {
                         const volumeName = `vantage-${previewInstance}-${volume.name}`;
                         return (
-                          <div className="apps-volume-row" key={volume.name}>
-                            <div className="apps-volume-copy">
+                          <div className="store-volume-row" key={volume.name}>
+                            <div className="store-volume-copy">
                               <strong>{volume.label}</strong>
                               {volume.description && <span>{volume.description}</span>}
                             </div>
-                            <div className="apps-volume-paths">
+                            <div className="store-volume-paths">
                               <code className="mono" title={volumeName}>{volumeName}</code>
                               <span aria-hidden="true">→</span>
                               <code className="mono" title={volume.containerPath}>{volume.containerPath}</code>
@@ -1293,26 +1215,11 @@ export function AppCenterPage() {
                       })}
                     </div>
                   ) : (
-                    <p className="apps-muted-note">此模板不使用持久化命名卷。</p>
+                    <p className="store-muted">此模板不使用持久化命名卷。</p>
                   )}
                 </div>
 
                 {formError && <Notice tone="danger" compact>{formError}</Notice>}
-
-                <div className="apps-install-hints">
-                  {simulated ? (
-                    <Notice tone="info" compact>
-                      演示模式：安装只写入模拟引擎状态，不会拉取镜像、写入磁盘或占用真实端口。
-                    </Notice>
-                  ) : (
-                    <Notice tone="warning" compact>
-                      实时模式：安装会通过 {engineName === 'Docker' ? 'Docker 兼容引擎' : 'Podman'} 真实拉取镜像、创建命名卷并映射主机端口，请确认镜像仓库可达且端口未被占用。
-                    </Notice>
-                  )}
-                  <Notice tone="info" compact>
-                    <ShieldCheck size={13} className="apps-inline-icon" aria-hidden="true" /> 仅管理员可安装。模板只能使用清单声明的固定镜像、命名卷和桥接端口，不支持特权容器、host 网络、任意宿主路径或安装脚本。
-                  </Notice>
-                </div>
               </form>
             )}
           </Modal>
@@ -1322,10 +1229,12 @@ export function AppCenterPage() {
             title={uninstallTarget ? `卸载“${uninstallTarget.name}”？` : '卸载应用？'}
             description={uninstallTarget ? (
               <>
-                将停止并移除容器 <strong className="mono">{uninstallTarget.containerName}</strong>，并从 Docker 商店移除实例 <strong>@{uninstallTarget.id}</strong>。
-                {removeVolumes && uninstallTarget.volumes.length > 0
-                  ? ' 应用专属命名卷也会一并删除，其中的数据无法恢复。'
-                  : ' 默认保留应用专属命名卷，之后重新安装同名实例仍可使用原有数据。'}
+                将停止并移除容器 <strong className="mono">{uninstallTarget.containerName}</strong> 及实例 <strong>@{uninstallTarget.id}</strong>。
+                {uninstallTarget.volumes.length > 0 && (
+                  removeVolumes
+                    ? ' 应用专属命名卷将一并删除，数据无法恢复。'
+                    : ' 应用专属命名卷将保留。'
+                )}
               </>
             ) : undefined}
             confirmLabel={removeVolumes && uninstallTarget && uninstallTarget.volumes.length > 0 ? '卸载并删除卷' : '卸载并保留卷'}
@@ -1335,8 +1244,8 @@ export function AppCenterPage() {
             onConfirm={() => void handleUninstall()}
           >
             {uninstallTarget && (
-              <div className="apps-uninstall-options">
-                <label className={cx('apps-check', removeVolumes && uninstallTarget.volumes.length > 0 && 'is-danger')}>
+              <div className="store-uninstall-options">
+                <label className={cx('store-check', removeVolumes && uninstallTarget.volumes.length > 0 && 'is-danger')}>
                   <input
                     type="checkbox"
                     checked={removeVolumes && uninstallTarget.volumes.length > 0}
@@ -1345,10 +1254,10 @@ export function AppCenterPage() {
                   />
                   <span>
                     <strong>同时删除应用专属命名卷（不可恢复）</strong>
-                    <small>{uninstallTarget.volumes.length > 0 ? '保持不勾选时仅移除容器与实例记录，命名卷会保留供以后恢复使用。' : '该实例没有声明应用专属命名卷，卸载不会删除持久化数据。'}</small>
+                    <small>{uninstallTarget.volumes.length > 0 ? '不勾选则仅移除容器与实例，保留命名卷。' : '该实例没有应用专属命名卷。'}</small>
                   </span>
                 </label>
-                <div className="apps-uninstall-volumes">
+                <div className="store-uninstall-volumes">
                   <span>{uninstallTarget.volumes.length > 0 ? '相关命名卷' : '命名卷'}</span>
                   {uninstallTarget.volumes.length > 0 ? uninstallTarget.volumes.map((volume) => (
                     <code

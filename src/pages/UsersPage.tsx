@@ -8,7 +8,6 @@ import {
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
-  UserCheck,
   UserCog,
   UserPlus,
   UsersRound,
@@ -38,6 +37,7 @@ import {
   type Permission,
 } from '../../shared/permissions';
 import type { ManagedUser, Role } from '../../shared/types';
+import '../styles/secondary.css';
 
 interface PermissionInfo {
   label: string;
@@ -48,42 +48,42 @@ interface PermissionInfo {
 const PERMISSION_INFO: Record<Permission, PermissionInfo> = {
   'containers.managed.operate': {
     label: '托管容器操作与日志',
-    description: '启动、停止、重启 Vantage 托管的容器与 Compose 栈，并查看其日志。',
+    description: '启动、停止、重启托管容器与 Compose 栈，并查看日志。',
     highRisk: false,
   },
   'containers.unmanaged.read': {
     label: '查看非托管容器',
-    description: '查看宿主机上非 Vantage 托管容器的列表与基础运行状态；命令行与宿主路径仍由服务端脱敏。',
+    description: '查看非托管容器的列表与运行状态。',
     highRisk: true,
   },
   'containers.unmanaged.logs': {
     label: '查看非托管日志',
-    description: '读取宿主机非托管容器的实时日志输出，日志中可能包含业务敏感信息。',
+    description: '读取非托管容器日志，可能包含敏感信息。',
     highRisk: true,
   },
   'containers.unmanaged.operate': {
     label: '启停非托管容器',
-    description: '启动、停止、重启宿主机上的非托管容器，可能影响 Vantage 之外的业务。',
+    description: '启动、停止、重启非托管容器，可能影响其他业务。',
     highRisk: true,
   },
   'containers.unmanaged.admin': {
     label: '删除非托管容器/管理镜像网络卷',
-    description: '删除宿主机非托管容器，并管理镜像清理、网络与存储卷等资源；删除操作可能造成数据丢失。',
+    description: '删除非托管容器，管理镜像、网络与存储卷，可能丢失数据。',
     highRisk: true,
   },
   'compose.yaml.read': {
     label: '读取 Compose 原始 YAML',
-    description: '查看 Compose 栈的原始 YAML 定义，其中可能包含明文环境变量密钥。',
+    description: '查看 Compose 原始 YAML，可能包含明文密钥。',
     highRisk: true,
   },
   'compose.deploy': {
     label: '部署/重部署/下线 Compose',
-    description: '新建、重新部署或下线 Compose 栈；重新部署会重建容器并短暂中断服务。',
+    description: '部署、重部署或下线 Compose 栈，重部署会短暂中断服务。',
     highRisk: true,
   },
   'changes.apply': {
     label: '应用/确认 VyOS 配置变更',
-    description: '应用、确认或回滚暂存的 VyOS 路由器配置更改，直接影响网络连通性与防火墙策略。',
+    description: '应用、确认或回滚路由器配置，影响网络连通性与防火墙策略。',
     highRisk: true,
   },
 };
@@ -100,17 +100,17 @@ const ROLE_META: Record<Role, RoleInfo> = {
   admin: {
     label: '管理员',
     tone: 'violet',
-    summary: '拥有全部权限，可管理用户、角色与授权，并执行所有运维操作；权限项不可单独取消。',
+    summary: '拥有全部权限，不可单独取消。',
   },
   operator: {
     label: '操作员',
     tone: 'info',
-    summary: '默认拥有“托管容器操作与日志”，可启停托管应用与 Compose 栈；其他权限可按需逐项授予或取消。',
+    summary: '默认可操作托管容器与 Compose 栈，其余权限按需授予。',
   },
   viewer: {
     label: '只读访客',
     tone: 'neutral',
-    summary: '默认无操作权限，仅可浏览只读信息；可单独授予“托管容器操作与日志”等指定权限。',
+    summary: '默认只读，可按需授予指定操作权限。',
   },
 };
 
@@ -570,7 +570,6 @@ export function UsersPage() {
     return (
       <div className="page users-page">
         <PageHeader
-          eyebrow={<><ShieldAlert size={13} /> ACCESS DENIED · ADMIN ONLY</>}
           title="用户与权限"
           description="管理控制台账号、角色与细粒度授权。"
         />
@@ -578,7 +577,7 @@ export function UsersPage() {
           <EmptyState
             icon={ShieldAlert}
             title="403 · 需要管理员权限"
-            description="用户与权限管理仅对管理员开放。当前账号无权查看用户列表、角色或授权信息，也无法创建、停用账号或重置密码。如需相关权限，请联系管理员。"
+            description="用户与权限管理仅对管理员开放，请联系管理员。"
             action={<Link to="/" className="btn btn-secondary"><ShieldCheck size={15} /> 返回网络概览</Link>}
           />
         </div>
@@ -593,9 +592,8 @@ export function UsersPage() {
   return (
     <div className="page users-page">
       <PageHeader
-        eyebrow={<><UserCog size={13} /> ACCESS CONTROL · RBAC</>}
         title="用户与权限"
-        description="管理控制台账号、角色与细粒度授权。管理员始终拥有全部权限；其他角色默认获得角色基础权限，管理员可按最小权限原则逐项授予或取消。所有用户与授权变更均由服务端写入操作审计，密码仅保存为加盐哈希。"
+        description="管理控制台账号、角色与细粒度权限。"
         actions={
           <>
             <button type="button" className="btn btn-secondary" onClick={refetch} disabled={refreshing || (loading && !data)}>
@@ -619,43 +617,24 @@ export function UsersPage() {
             </Notice>
           )}
 
-          <Notice tone="info" compact title="最小权限与授权生效规则">
-            权限变更立即生效，无需用户重新登录；停用账号、重置密码或调整角色时，服务端会立即撤销该用户的现有会话。标记为“高风险”的权限可能读取宿主机敏感信息或影响网络配置，请按最小权限原则授予。
-          </Notice>
-
-          <section className="metric-strip users-metrics" aria-label="用户与权限概览">
-            <div className="metric-tile">
-              <span className="metric-icon tone-blue"><UsersRound size={17} /></span>
-              <div>
-                <span>用户总数</span>
-                <strong>{stats.total}<small>个</small></strong>
-                <em>本地控制台账号</em>
-              </div>
-            </div>
-            <div className="metric-tile">
-              <span className="metric-icon tone-green"><UserCheck size={17} /></span>
-              <div>
-                <span>已启用</span>
-                <strong>{stats.enabled}<small>个</small></strong>
-                <em>{stats.disabled > 0 ? `${stats.disabled} 个账号已停用` : '全部账号可登录'}</em>
-              </div>
-            </div>
-            <div className="metric-tile">
-              <span className="metric-icon tone-violet"><ShieldCheck size={17} /></span>
-              <div>
-                <span>已启用管理员</span>
-                <strong>{stats.admins}<small>个</small></strong>
-                <em>系统始终至少保留 1 个</em>
-              </div>
-            </div>
-            <div className="metric-tile">
-              <span className="metric-icon tone-amber"><Activity size={17} /></span>
-              <div>
-                <span>活跃会话</span>
-                <strong>{stats.sessions}<small>个</small></strong>
-                <em>当前未过期的登录会话</em>
-              </div>
-            </div>
+          <section className="sec-strip" aria-label="用户与权限概览">
+            <span className="sec-stat">
+              <span>用户总数</span>
+              <strong>{stats.total}<small> 个</small></strong>
+              {stats.disabled > 0 && <em>{stats.disabled} 个已停用</em>}
+            </span>
+            <span className="sec-stat">
+              <span>已启用</span>
+              <strong>{stats.enabled}<small> 个</small></strong>
+            </span>
+            <span className="sec-stat">
+              <span>已启用管理员</span>
+              <strong>{stats.admins}<small> 个</small></strong>
+            </span>
+            <span className="sec-stat">
+              <span>活跃会话</span>
+              <strong>{stats.sessions}<small> 个</small></strong>
+            </span>
           </section>
 
           <section className="users-section" aria-labelledby="users-list-title">
@@ -665,7 +644,7 @@ export function UsersPage() {
                 <h2 id="users-list-title">全部用户</h2>
                 <span className="table-count">{users.length} 个账号</span>
               </div>
-              <p>角色决定创建时的默认权限；非管理员账号的各项权限均可逐项授予或取消并立即生效，管理员固定拥有全部权限。</p>
+              <p>权限变更立即生效；角色决定默认权限。</p>
             </header>
 
             {users.length === 0 ? (
@@ -800,7 +779,7 @@ export function UsersPage() {
         open={createOpen}
         onClose={closeCreate}
         title="新建用户"
-        subtitle="创建本地控制台账号并分配角色与初始权限；新用户创建后即可登录。"
+        subtitle="创建账号并分配角色与初始权限。"
         icon={<UserPlus size={20} />}
         size="lg"
         closeDisabled={createBusy}
@@ -846,7 +825,7 @@ export function UsersPage() {
                 autoComplete="off"
                 disabled={createBusy}
               />
-              <span className="field-hint">显示在界面与操作审计中，最长 64 个字符；留空时使用用户名。</span>
+              <span className="field-hint">最长 64 个字符，留空使用用户名。</span>
             </label>
           </div>
 
@@ -866,7 +845,7 @@ export function UsersPage() {
               disabled={createBusy}
               aria-describedby="user-create-password-hint"
             />
-            <span className="field-hint" id="user-create-password-hint">至少 12 个字符，建议使用长随机口令。密码仅保存为加盐哈希，创建后不会再次显示，请通过安全渠道交付。</span>
+            <span className="field-hint" id="user-create-password-hint">至少 12 个字符；创建后不再显示，请通过安全渠道交付。</span>
           </label>
 
           <label className="field">
@@ -888,17 +867,17 @@ export function UsersPage() {
 
           <div className="user-perm-block">
             <div className="form-section-label">
-              <ShieldCheck size={14} /> 细粒度权限 <span>{createRole === 'admin' ? '管理员始终拥有全部权限' : '已预选角色默认权限，可按最小权限调整'}</span>
+              <ShieldCheck size={14} /> 细粒度权限 <span>{createRole === 'admin' ? '管理员固定拥有全部权限' : '可逐项调整'}</span>
             </div>
             {createRole === 'admin' ? (
-              <p className="user-perm-lead">管理员始终拥有全部权限，以下复选框已全部勾选并锁定，不可单独取消。</p>
+              <p className="user-perm-lead">管理员固定拥有全部权限。</p>
             ) : (
-              <p className="user-perm-lead">已按角色默认值预选；可按最小权限原则取消或补充勾选，标注“此角色不可授予”的权限无法勾选。</p>
+              <p className="user-perm-lead">已预选角色默认权限，可按需调整。</p>
             )}
             <PermissionPicker idPrefix="user-create" role={createRole} selected={createSelected} disabled={createBusy} onToggle={toggleCreatePermission} />
             {createHighRisk && (
               <Notice tone="warning" compact title="已勾选高风险权限">
-                高风险权限可能读取宿主机信息、暴露 Compose 密钥或影响网络配置，请确认确有必要并遵循最小权限原则。
+                高风险权限可读取宿主机信息、暴露密钥或影响网络配置，请确认确有必要。
               </Notice>
             )}
           </div>
@@ -911,7 +890,7 @@ export function UsersPage() {
         open={Boolean(editTarget)}
         onClose={closeEdit}
         title={editTarget ? `编辑用户 · ${editTarget.displayName}` : '编辑用户'}
-        subtitle={editTarget ? `@${editTarget.username} · 调整角色与细粒度权限；保存后立即生效。` : undefined}
+        subtitle={editTarget ? `@${editTarget.username} · 调整角色与权限，保存后立即生效。` : undefined}
         icon={<UserCog size={20} />}
         size="lg"
         closeDisabled={editBusy}
@@ -955,28 +934,28 @@ export function UsersPage() {
 
             {editingSelf && editRole !== editTarget.role && (
               <Notice tone="warning" compact>
-                不能降级当前登录的管理员账号，服务端将拒绝此更改；如需调整请由其他管理员操作其他账号。
+                不能降级当前登录的管理员账号，请由其他管理员操作。
               </Notice>
             )}
             {editRole !== editTarget.role && (
               <Notice tone="info" compact>
-                保存角色变更后，该用户的现有会话将被立即撤销，需要使用原密码重新登录。
+                角色变更后，该用户的现有会话将被撤销，需重新登录。
               </Notice>
             )}
 
             <div className="user-perm-block">
               <div className="form-section-label">
-                <ShieldCheck size={14} /> 细粒度权限 <span>{editRole === 'admin' ? '管理员始终拥有全部权限' : '按最小权限原则逐项调整'}</span>
+                <ShieldCheck size={14} /> 细粒度权限 <span>{editRole === 'admin' ? '管理员固定拥有全部权限' : '可逐项调整'}</span>
               </div>
               {editRole === 'admin' ? (
-                <p className="user-perm-lead">管理员始终拥有全部权限，以下复选框已全部勾选并锁定，不可单独取消。</p>
+                <p className="user-perm-lead">管理员固定拥有全部权限。</p>
               ) : (
-                <p className="user-perm-lead">“角色默认”表示该角色创建时的默认勾选，可按最小权限原则取消；标注“此角色不可授予”的权限无法勾选。</p>
+                <p className="user-perm-lead">“角色默认”可按需取消；“此角色不可授予”的权限无法勾选。</p>
               )}
               <PermissionPicker idPrefix="user-edit" role={editRole} selected={editSelected} disabled={editBusy} onToggle={toggleEditPermission} />
               {editHighRisk && (
                 <Notice tone="warning" compact title="已勾选高风险权限">
-                  高风险权限可能读取宿主机信息、暴露 Compose 密钥或影响网络配置，请确认确有必要并遵循最小权限原则。取消勾选并保存后立即生效。
+                  高风险权限可读取宿主机信息、暴露密钥或影响网络配置，请确认确有必要。
                 </Notice>
               )}
             </div>
@@ -1007,7 +986,7 @@ export function UsersPage() {
         {resetTarget && (
           <form id="user-reset-password-form" className="form-stack user-form" onSubmit={(event) => void handleResetSubmit(event)} noValidate>
             <Notice tone="warning" compact title="重置后该用户将被强制重新登录">
-              重置密码会撤销“{resetTarget.username}”的全部 {resetTarget.sessionCount} 个现有登录会话，旧密码将立即失效；管理员不会看到或保存明文密码。
+              将撤销“{resetTarget.username}”的全部 {resetTarget.sessionCount} 个现有会话，旧密码立即失效。
             </Notice>
             <label className="field">
               <span className="field-label"><span>新密码 <em>*</em></span><code className="user-field-key mono">password</code></span>
@@ -1026,7 +1005,7 @@ export function UsersPage() {
                 aria-describedby="user-reset-password-hint"
                 data-autofocus
               />
-              <span className="field-hint" id="user-reset-password-hint">至少 12 个字符，最多 256 个字符；请通过安全渠道告知用户，并提醒其妥善保管。</span>
+              <span className="field-hint" id="user-reset-password-hint">至少 12 个字符，请通过安全渠道告知用户。</span>
             </label>
             <label className="field">
               <span className="field-label"><span>确认新密码 <em>*</em></span><code className="user-field-key mono">confirm</code></span>
@@ -1043,7 +1022,7 @@ export function UsersPage() {
                 spellCheck={false}
                 disabled={resetBusy}
               />
-              <span className="field-hint">两次输入必须一致；密码不会在界面或日志中回显。</span>
+              <span className="field-hint">两次输入必须一致。</span>
             </label>
             {resetError && <Notice tone="danger" compact>{resetError}</Notice>}
           </form>
@@ -1068,11 +1047,11 @@ export function UsersPage() {
         {mfaTarget && (
           <div className="user-mfa-reset-body">
             <Notice tone="warning" compact title="重置后该用户需要重新绑定身份验证器">
-              原有的 TOTP 绑定密钥立即失效，无法恢复或再次查看。该账号的全部现有会话会被强制退出；用户需使用密码重新登录，再前往“账户安全”重新生成绑定密钥并完成绑定，之后才能再次登录控制台。
+              原有 TOTP 绑定立即失效且无法恢复；全部现有会话将被撤销，用户需重新登录并绑定身份验证器。
             </Notice>
             {mfaTarget.id === user?.id && (
               <Notice tone="danger" compact title="你正在重置当前登录账号">
-                提交后你自己的全部会话也会被撤销，需要立即重新登录并重新绑定身份验证器。如无必要，建议由其他管理员代为操作。
+                提交后你的全部会话也会被撤销，需立即重新登录并重新绑定身份验证器。
               </Notice>
             )}
             {mfaError && <Notice tone="danger" compact title="重置 MFA 失败">{mfaError}</Notice>}

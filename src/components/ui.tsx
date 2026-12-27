@@ -212,11 +212,11 @@ export function ErrorState({ message, onRetry }: { message: string; onRetry?: ()
 }
 
 export function PageHeader({
-  eyebrow,
   title,
   description,
   actions,
 }: {
+  /** @deprecated Decorative eyebrow labels are no longer rendered. */
   eyebrow?: ReactNode;
   title: ReactNode;
   description?: ReactNode;
@@ -225,9 +225,12 @@ export function PageHeader({
   return (
     <header className="page-head">
       <div className="page-head-copy">
-        {eyebrow && <div className="eyebrow">{eyebrow}</div>}
         <h1 className="page-title">{title}</h1>
-        {description && <p className="page-desc">{description}</p>}
+        {description && (
+          <p className="page-desc" title={typeof description === 'string' ? description : undefined}>
+            {description}
+          </p>
+        )}
       </div>
       {actions && <div className="page-actions">{actions}</div>}
     </header>

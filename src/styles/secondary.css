@@ -1,0 +1,159 @@
+/* Compact inline stats and flattened panels for secondary pages. */
+
+.sec-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 22px;
+  min-height: 32px;
+  margin: 0 0 16px;
+  padding: 0 0 9px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.users-page > .sec-strip {
+  margin-bottom: 0;
+}
+
+.sec-strip .sec-stat {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.sec-strip .sec-stat > span {
+  color: var(--muted);
+}
+
+.sec-strip .sec-stat strong {
+  display: inline;
+  margin: 0;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  line-height: 1.4;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.sec-strip .sec-stat strong.mono {
+  font-family: var(--font-mono);
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+
+.sec-strip .sec-stat strong small {
+  margin-left: 1px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+
+.sec-strip .sec-stat em {
+  display: inline;
+  max-width: 210px;
+  margin: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-style: normal;
+  line-height: 1.45;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Traffic audit: feedback switches and endpoint facts read as plain rows. */
+.traffic-page .policy-readonly-grid {
+  gap: 0;
+}
+
+.traffic-page .policy-readonly-grid > div {
+  padding: 0 0 0 12px;
+  border: 0;
+  border-left: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+}
+
+.traffic-page .collector-body {
+  gap: 0;
+}
+
+.traffic-page .collector-item {
+  padding: 13px 0;
+}
+
+.traffic-page .collector-item:first-child {
+  padding-top: 0;
+}
+
+.traffic-page .collector-item:last-child {
+  padding-bottom: 0;
+}
+
+.traffic-page .collector-item + .collector-item {
+  border-top: 1px solid var(--line);
+}
+
+.traffic-page .collector-icon,
+.traffic-page .collector-icon.netflow,
+.traffic-page .collector-icon.http,
+.traffic-page .collector-icon.demo {
+  width: 18px;
+  height: 18px;
+  margin-top: 2px;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+}
+
+/* DHCP: upstream resolvers sit on dividers instead of nested tiles. */
+.dhcp-page .dns-grid {
+  gap: 16px 20px;
+}
+
+.dhcp-page .dns-upstream {
+  padding: 12px 0 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+}
+
+/* Firewall objects: member lists are part of the card, not another surface. */
+.objects-page .object-members {
+  padding: 10px 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+}
+
+@media (max-width: 760px) {
+  .sec-strip {
+    gap: 3px 16px;
+    margin-bottom: 12px;
+    padding-bottom: 8px;
+  }
+
+  .sec-strip .sec-stat em {
+    max-width: 150px;
+  }
+}

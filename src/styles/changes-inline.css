@@ -1,0 +1,258 @@
+/* Inline apply confirmation inside the change-center drawer: flat, neutral, no second overlay. */
+
+.change-inline-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  outline: none;
+  scroll-margin-bottom: 16px;
+  color: var(--ink);
+}
+
+.change-inline-confirm:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.change-card.is-confirming {
+  border-color: var(--line-strong);
+}
+
+.change-inline-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  min-width: 0;
+}
+
+.change-inline-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--accent-strong);
+}
+
+.change-inline-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.change-inline-heading > strong {
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.45;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.change-inline-confirm .change-inline-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.change-inline-confirm .change-inline-note strong {
+  font-weight: 650;
+  color: var(--ink-soft);
+}
+
+.change-inline-risk {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.change-inline-risk > svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+/* The step-up form reuses the identity field styles, flattened into the card footer. */
+.change-inline-confirm .changes-mfa {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink);
+}
+
+.change-inline-confirm .changes-mfa .field {
+  gap: 6px;
+}
+
+.change-inline-confirm .changes-mfa .field-label {
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.4;
+  color: var(--ink-soft);
+}
+
+.change-inline-confirm .changes-mfa .input.changes-mfa-input {
+  width: 100%;
+  max-width: 200px;
+  height: 40px;
+  padding: 0 10px 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: 0.18em;
+  line-height: 1.4;
+}
+
+.change-inline-confirm .changes-mfa .input.changes-mfa-input::placeholder {
+  color: var(--muted);
+  opacity: 0.6;
+}
+
+.change-inline-confirm .changes-mfa .input.changes-mfa-input:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.change-inline-confirm .changes-mfa .input.changes-mfa-input:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-color: var(--accent);
+}
+
+.change-inline-confirm .changes-mfa .input.changes-mfa-input:disabled {
+  background: var(--surface-soft);
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.change-inline-confirm .changes-mfa-loading {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  padding: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.change-inline-confirm .changes-mfa-passkey-alt {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+}
+
+.change-inline-confirm .changes-mfa .changes-mfa-passkey-button {
+  width: auto;
+}
+
+.change-inline-confirm .changes-mfa-passkey-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.change-inline-confirm .changes-mfa-passkey-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.change-inline-confirm .changes-mfa-passkey-note > svg,
+.change-inline-confirm .changes-mfa-unavailable > svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.change-inline-confirm .changes-mfa-passkey-note > svg {
+  color: var(--accent-strong);
+}
+
+.change-inline-confirm .changes-mfa-unavailable {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  min-width: 0;
+  margin: 0;
+  padding: 7px 9px;
+  border: 0;
+  border-left: 2px solid var(--tone-warning-fg);
+  border-radius: 0;
+  background: var(--tone-warning-bg);
+  color: var(--tone-warning-fg);
+  font-size: 11.5px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.change-inline-confirm .changes-mfa-unavailable > svg {
+  color: var(--tone-warning-fg);
+}
+
+.change-inline-confirm .changes-mfa-error {
+  margin: 0;
+  padding: 7px 9px;
+  border: 0;
+  border-left: 2px solid var(--tone-danger-fg);
+  border-radius: 0;
+  background: var(--tone-danger-bg);
+  color: var(--tone-danger-fg);
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.change-inline-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+  margin-top: 2px;
+}
+
+.change-inline-actions .btn {
+  flex-shrink: 0;
+}
+
+.change-inline-actions .btn svg {
+  flex-shrink: 0;
+}
+
+@media (max-width: 380px) {
+  .change-inline-actions .btn {
+    flex: 1 1 auto;
+  }
+}

@@ -166,7 +166,7 @@ export function ContainerPullDialog({ open, onClose, initialReference, onDone, c
       open={open}
       onClose={onClose}
       title="拉取镜像"
-      subtitle="从镜像仓库下载到本机容器引擎；只下载镜像，不创建或启动容器。"
+      subtitle="从镜像仓库下载到本机引擎，不创建容器。"
       icon={<Download size={20} />}
       size="md"
       footer={
@@ -180,11 +180,9 @@ export function ContainerPullDialog({ open, onClose, initialReference, onDone, c
       }
     >
       <div className="pull-dialog">
-        <Notice tone="info" compact>
-          仅支持拉取公开镜像，私有仓库凭据与登录暂不支持。实时模式由本机 Podman 兼容引擎真实联网拉取；演示模式只模拟进度，不访问镜像仓库或写入真实镜像层。
-        </Notice>
+        <p className="pull-note">仅支持公开镜像，私有仓库凭据与登录暂不支持。</p>
         {!canPull && (
-          <Notice tone="warning" compact>当前无法拉取镜像：需要管理员账号，且容器引擎处于可用状态。</Notice>
+          <Notice tone="warning" compact>当前无法拉取：需要管理员账号且容器引擎可用。</Notice>
         )}
         <form id="container-pull-form" className="form-stack pull-form" onSubmit={(event) => void startPull(event)} noValidate>
           <label className="field">
@@ -205,7 +203,7 @@ export function ContainerPullDialog({ open, onClose, initialReference, onDone, c
               data-autofocus
             />
             <span className="field-hint">
-              小写仓库路径，可选标签或摘要；省略标签时默认使用 <code className="mono">:latest</code>。例如 <code className="mono">nginx:1.27</code>、<code className="mono">redis:7-alpine</code>、<code className="mono">ghcr.io/owner/app:latest</code>。
+              例如 <code className="mono">nginx:1.27</code>、<code className="mono">ghcr.io/owner/app:latest</code>；省略标签时默认使用 <code className="mono">:latest</code>。
             </span>
           </label>
 
@@ -216,7 +214,7 @@ export function ContainerPullDialog({ open, onClose, initialReference, onDone, c
               <div className="pull-progress-head">
                 <div className="pull-progress-ref">
                   <code className="mono" title={job.reference}>{job.reference}</code>
-                  <Badge tone={job.simulated ? 'info' : 'neutral'}>{job.simulated ? '模拟拉取' : '真实拉取'}</Badge>
+                  <Badge tone="neutral">镜像拉取</Badge>
                 </div>
                 <Badge tone={statusMeta.tone} dot>{statusMeta.label}</Badge>
               </div>
@@ -242,9 +240,6 @@ export function ContainerPullDialog({ open, onClose, initialReference, onDone, c
                   {effectivePercent !== null && <span>{effectivePercent}%</span>}
                 </span>
               </div>
-              {job.simulated && (
-                <div className="pull-sim-note">演示引擎只模拟分层下载进度，不会访问镜像仓库或写入真实磁盘。</div>
-              )}
               {job.status === 'done' && (
                 <div className="pull-result">
                   <div className="pull-result-head">

@@ -38,7 +38,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const push = useCallback(
     (kind: ToastKind, message: string, title?: string) => {
       const id = nextId.current++;
-      setToasts((items) => [...items.slice(-3), { id, kind, title, message }]);
+      setToasts((items) => [...items.slice(-1), { id, kind, title, message }]);
       window.setTimeout(() => dismiss(id), kind === 'error' ? 6500 : 4500);
     },
     [dismiss],
@@ -62,13 +62,20 @@ export function ToastProvider({ children }: { children: ReactNode }) {
           {toasts.map((toast) => {
             const Icon = ICONS[toast.kind];
             return (
-              <div key={toast.id} className={`toast toast-${toast.kind}`} role="status">
+              <div
+                key={toast.id}
+                className={`toast toast-${toast.kind}`}
+                role="status"
+                title={toast.title ? `${toast.title}：${toast.message}` : toast.message}
+              >
                 <span className="toast-icon">
-                  <Icon size={18} strokeWidth={2.2} />
+                  <Icon size={15} strokeWidth={2.2} />
                 </span>
                 <div className="toast-copy">
-                  {toast.title && <strong>{toast.title}</strong>}
-                  <span>{toast.message}</span>
+                  <p className="toast-text">
+                    {toast.title && <strong>{toast.title}</strong>}
+                    <span>{toast.message}</span>
+                  </p>
                 </div>
                 <button type="button" className="toast-close" onClick={() => dismiss(toast.id)} aria-label="关闭通知">
                   <X size={15} />

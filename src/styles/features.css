@@ -1,7 +1,6 @@
 /* ── Firewall object library ─────────────────────────────────────────────── */
 .fw-default > span:first-child { white-space: nowrap; }
 .fw-default-select { width: 138px; min-width: 138px; height: 34px; padding-top: 0; padding-bottom: 0; font-size: 12px; }
-.diagnostics-page .notice b { font-weight: 720; }
 .fw-table .row-actions { gap: 2px; }
 .objects-page .metric-tile { text-align: left; cursor: pointer; border: 1px solid transparent; font: inherit; color: inherit; transition: border-color .15s ease, transform .15s ease, background .15s ease; }
 .objects-page .metric-tile:hover { border-color: var(--line-strong); transform: translateY(-1px); }
@@ -41,15 +40,16 @@
 .diag-tool-card em { font-style: normal; font-size: 11px; line-height: 1.55; color: var(--muted); }
 .diag-layout { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 16px; align-items: start; }
 .diag-console { padding: 24px; display: flex; flex-direction: column; gap: 16px; min-width: 0; }
-.diag-console-head { display: flex; align-items: flex-start; gap: 12px; }
+.diag-console-head { display: flex; align-items: center; gap: 12px; }
 .diag-console-head > div { flex: 1; min-width: 0; }
-.diag-console-head h2 { margin: 0; font-size: 16px; }
-.diag-console-head p { margin: 4px 0 0; font-size: 12px; line-height: 1.6; color: var(--muted); }
+.diag-console-head h2 { margin: 0; font-size: 16px; line-height: 1.4; }
 .diag-terminal-mark { display: grid; place-items: center; width: 38px; height: 38px; border-radius: var(--radius-card); background: var(--accent-soft); color: var(--accent-strong); flex: none; }
 .diag-form { display: flex; flex-direction: column; gap: 12px; }
 .diag-options { display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap; }
 .diag-options .field { flex: 0 1 160px; min-width: 120px; }
 .diag-run { height: 40px; padding: 0 16px; white-space: nowrap; }
+.diag-origin { display: inline-flex; align-items: center; align-self: flex-end; gap: 5px; height: 24px; margin-bottom: 8px; padding: 0 8px; border: 1px solid var(--line); border-radius: var(--radius-badge); background: var(--surface-soft); color: var(--muted); font-size: 11px; font-weight: 600; line-height: 1; white-space: nowrap; cursor: help; }
+.diag-origin svg { flex: none; color: var(--muted); }
 .diag-placeholder { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 7px; text-align: center; min-height: 210px; border: 1px dashed var(--line-strong); border-radius: var(--radius-card); background: var(--surface-soft); color: var(--muted); padding: 22px; }
 .diag-placeholder strong { font-size: 13px; color: var(--ink-soft); }
 .diag-placeholder p { margin: 0; max-width: 380px; font-size: 12px; line-height: 1.6; }
@@ -64,10 +64,10 @@
 .diag-result.is-fail .diag-result-icon { color: var(--red); }
 .diag-result-meta { display: flex; flex-wrap: wrap; gap: 7px 16px; align-items: center; padding: 10px 17px; font-size: 11px; color: var(--muted); border-bottom: 1px solid var(--line); }
 .diag-result-meta span { display: inline-flex; align-items: center; gap: 5px; overflow-wrap: anywhere; }
-.diag-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 9px; margin: 0; padding: 14px 17px; }
-.diag-fields > div { padding: 9px 11px; border-radius: var(--radius-card); background: var(--surface); border: 1px solid var(--line); min-width: 0; }
-.diag-fields dt { font-size: 10px; color: var(--muted); margin-bottom: 3px; }
-.diag-fields dd { margin: 0; font-size: 12px; font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
+.diag-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); column-gap: 28px; margin: 0; padding: 3px 17px 9px; }
+.diag-fields > div { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; min-width: 0; padding: 7px 0; border-bottom: 1px solid var(--border, var(--line)); }
+.diag-fields dt { flex: none; font-size: 11px; font-weight: 560; line-height: 1.6; color: var(--muted); }
+.diag-fields dd { min-width: 0; margin: 0; font-size: 12px; font-weight: 650; line-height: 1.6; color: var(--ink); text-align: right; overflow-wrap: anywhere; }
 .diag-output { margin: 0 16px 16px; padding: 16px; max-height: 280px; overflow: auto; border-radius: var(--radius-card); background: #202421; border: 1px solid #343a35; color: #d8ddd7; font-size: 12px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
 .diag-history { padding: 20px; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .diag-history .card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
@@ -93,7 +93,7 @@
 .diag-wol-head p { margin: 4px 0 0; font-size: 12px; line-height: 1.6; color: var(--muted); }
 .diag-wol-form { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(240px, 1.5fr) auto; gap: 12px; align-items: end; }
 .diag-wol-result { display: flex; flex-direction: column; gap: 5px; padding: 13px 15px; border-radius: var(--radius-card); border: 1px solid var(--line); background: var(--surface-soft); }
-.diag-wol-result.is-simulated { border-color: color-mix(in srgb, var(--blue) 35%, var(--line)); background: var(--tone-info-bg); color: var(--tone-info-fg); }
+.diag-wol-result.is-simulated { border-color: var(--line); background: var(--surface-soft); color: var(--ink); }
 .diag-wol-result.is-live { border-color: color-mix(in srgb, var(--accent) 40%, var(--line)); background: var(--accent-soft); color: var(--tone-success-fg); }
 .diag-wol-result strong { font-size: 13px; overflow-wrap: anywhere; }
 .diag-wol-result span { font-size: 11px; opacity: .88; overflow-wrap: anywhere; }

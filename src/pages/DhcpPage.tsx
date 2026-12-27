@@ -4,7 +4,6 @@ import {
   Globe2,
   HardDrive,
   LockKeyhole,
-  Network,
   Plus,
   RefreshCw,
   Search,
@@ -30,8 +29,9 @@ import { useChanges } from '../context/ChangesContext';
 import { useToast } from '../context/ToastContext';
 import { useDocumentTitle } from '../components/AppShell';
 import { errorMessage } from '../api';
-import { cx, formatCount, formatDateTime, formatNumber } from '../lib/format';
+import { cx, formatDateTime, formatNumber } from '../lib/format';
 import type { DhcpData, DhcpReservation, DnsUpstream } from '../../shared/types';
+import '../styles/secondary.css';
 
 function ipv4ToNumber(ip: string): number | null {
   const parts = ip.split('.').map(Number);
@@ -162,9 +162,8 @@ export function DhcpPage() {
   return (
     <div className="page dhcp-page">
       <PageHeader
-        eyebrow={<><Server size={13} /> NETWORK · DHCP & DNS</>}
         title="DHCP 服务"
-        description="查看动态租约、静态地址分配、地址池容量与上游 DNS 健康状态，为关键设备保留固定地址，避免服务发现漂移。"
+        description="管理租约、静态分配与 DNS 上游。"
         actions={
           <>
             <button type="button" className="btn btn-secondary" onClick={refetch} disabled={refreshing}>
@@ -185,45 +184,30 @@ export function DhcpPage() {
         }
       />
 
-      {data?.notices?.map((notice) => <Notice key={notice} tone="info">{notice}</Notice>)}
       {loading && !data && <LoadingState label="正在读取 DHCP 与 DNS 配置…" rows={4} />}
       {error && !data && <ErrorState message={error} onRetry={refetch} />}
 
       {data && (
         <>
-          <section className="metric-strip" aria-label="DHCP 汇总">
-            <div className="metric-tile">
-              <span className="metric-icon tone-green"><Network size={17} /></span>
-              <div>
-                <span>活动租约</span>
-                <strong>{activeLeases.length}<small>/ {leases.length} 条</small></strong>
-                <em>{expiredLeases.length} 条已过期或终端离线</em>
-              </div>
-            </div>
-            <div className="metric-tile">
-              <span className="metric-icon tone-violet"><LockKeyhole size={17} /></span>
-              <div>
-                <span>静态地址分配</span>
-                <strong>{reservations.length}<small>台</small></strong>
-                <em>{pools.length} 个地址池提供 DHCP 服务</em>
-              </div>
-            </div>
-            <div className="metric-tile">
-              <span className="metric-icon tone-blue"><HardDrive size={17} /></span>
-              <div>
-                <span>地址池利用率</span>
-                <strong>{totalCapacity > 0 ? `${utilization.toFixed(1)}%` : '—'}</strong>
-                <em>{totalCapacity > 0 ? `${totalPoolActive} 个活动租约 / 动态池容量 ${totalCapacity}` : '地址池容量未采集'}</em>
-              </div>
-            </div>
-            <div className="metric-tile">
-              <span className="metric-icon tone-amber"><Globe2 size={17} /></span>
-              <div>
-                <span>DNS 上游</span>
-                <strong>{upstreams.length > 0 ? <>{healthyDns}<small>/ {upstreams.length} 健康</small></> : '—'}</strong>
-                <em>{upstreams.length === 0 ? '未发现上游配置' : healthyDns === upstreams.length ? '全部上游响应正常' : '存在延迟偏高或未探测的上游'}</em>
-              </div>
-            </div>
+          <section className="sec-strip" aria-label="DHCP 汇总">
+            <span className="sec-stat">
+              <span>活动租约</span>
+              <strong>{activeLeases.length}<small> / {leases.length} 条</small></strong>
+              {expiredLeases.length > 0 && <em>{expiredLeases.length} 条已过期</em>}
+            </span>
+            <span className="sec-stat">
+              <span>静态分配</span>
+              <strong>{reservations.length}<small> 台</small></strong>
+            </span>
+            <span className="sec-stat">
+              <span>地址池利用率</span>
+              <strong>{totalCapacity > 0 ? `${utilization.toFixed(1)}%` : '—'}</strong>
+              {totalCapacity > 0 && <em>{totalPoolActive} / {totalCapacity} 已租用</em>}
+            </span>
+            <span className="sec-stat">
+              <span>DNS 上游</span>
+              <strong>{upstreams.length > 0 ? <>{healthyDns}<small> / {upstreams.length} 健康</small></> : '未配置'}</strong>
+            </span>
           </section>
 
           <div className="dhcp-layout">
@@ -231,7 +215,7 @@ export function DhcpPage() {
               <div className="card-head">
                 <div>
                   <div className="card-title"><Clock3 size={16} />租约列表</div>
-                  <div className="card-sub">{data.mode === 'live' ? '运行配置不包含实时租约，需接入租约数据源' : '来自 DHCP 服务的当前与历史租约记录'}</div>
+                  <div className="card-sub">{data.mode === 'live' ? '未接入租约数据源' : '当前与历史租约记录'}</div>
                 </div>
                 <div className="lease-toolbar">
                   <SearchInput value={query} onChange={setQuery} placeholder="搜索主机、IP 或 MAC" className="lease-search" />
@@ -252,7 +236,7 @@ export function DhcpPage() {
                 <EmptyState
                   icon={Server}
                   title="尚无租约记录"
-                  description={data.mode === 'live' ? '实时模式从运行配置读取地址池与静态分配，但尚未接入 DHCP 活动租约数据源。' : '当前没有 DHCP 客户端获取过地址。'}
+                  description={data.mode === 'live' ? '尚未接入 DHCP 活动租约数据源。' : '当前没有 DHCP 客户端获取过地址。'}
                 />
               ) : filteredLeases.length === 0 ? (
                 <EmptyState icon={Search} title="没有匹配的租约" description="尝试更换关键字或切换状态筛选条件。" compact />
@@ -294,7 +278,7 @@ export function DhcpPage() {
                 <div className="card-head">
                   <div>
                     <div className="card-title"><HardDrive size={16} />地址池</div>
-                    <div className="card-sub">{pools.length} 个已配置的 DHCP 子网</div>
+                    <div className="card-sub">{pools.length} 个已配置子网</div>
                   </div>
                 </div>
                 <div className="card-body pools-body">
@@ -329,7 +313,7 @@ export function DhcpPage() {
                 <div className="card-head">
                   <div>
                     <div className="card-title"><LockKeyhole size={16} />静态地址分配</div>
-                    <div className="card-sub">让服务器、打印机与网关始终获得同一地址</div>
+                    <div className="card-sub">为关键设备保留固定地址</div>
                   </div>
                   {editable && pools.length > 0 && (
                     <button type="button" className="card-link" onClick={openModal}><Plus size={14} /> 添加</button>
@@ -366,7 +350,7 @@ export function DhcpPage() {
             <div className="card-head">
               <div>
                 <div className="card-title"><Globe2 size={16} />DNS 上游解析</div>
-                <div className="card-sub">路由器向这些上游转发 DNS 查询；健康度与延迟为最近一次探测结果</div>
+                <div className="card-sub">健康度与延迟取最近一次探测结果</div>
               </div>
               <Badge tone={healthyDns === upstreams.length && upstreams.length > 0 ? 'success' : 'info'} dot>
                 {upstreams.length === 0 ? '未配置' : healthyDns === upstreams.length ? '全部健康' : `${healthyDns} 个健康`}
@@ -404,10 +388,6 @@ export function DhcpPage() {
             </div>
           </section>
 
-          <p className="page-footnote">
-            <Clock3 size={13} />
-            当前快照：{formatCount(activeLeases.length)} 个活动租约，{formatCount(reservations.length)} 条静态分配。动态租约状态会随终端上下线变化。
-          </p>
         </>
       )}
 
@@ -415,7 +395,7 @@ export function DhcpPage() {
         open={modalOpen}
         onClose={() => { if (!saving) setModalOpen(false); }}
         title="添加静态地址分配"
-        subtitle="通过 DHCP 静态映射，让指定 MAC 的设备始终获得固定 IP。"
+        subtitle="为指定 MAC 保留固定 IP。"
         icon={<LockKeyhole size={20} />}
         closeDisabled={saving}
         footer={
@@ -456,7 +436,7 @@ export function DhcpPage() {
           </div>
           {formError && <Notice tone="danger">{formError}</Notice>}
           <Notice tone="info" compact>
-            静态分配写入 <code>service dhcp-server … static-mapping</code>；应用并确认后，客户端重新获取租约时生效。
+            应用并确认后，客户端重新获取租约时生效。
           </Notice>
         </form>
       </Modal>

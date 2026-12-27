@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { ArrowRight, CornerDownRight, Plus, RefreshCw, Route as RouteIcon, Trash2 } from 'lucide-react';
+import { Plus, RefreshCw, Route as RouteIcon, Trash2 } from 'lucide-react';
 import {
   Badge,
   ConfirmDialog,
@@ -21,6 +21,7 @@ import { useDocumentTitle } from '../components/AppShell';
 import { errorMessage } from '../api';
 import { cx, formatDateTime } from '../lib/format';
 import type { RouteData, StaticRoute } from '../../shared/types';
+import '../styles/secondary.css';
 
 export function RoutingPage() {
   useDocumentTitle('路由管理');
@@ -118,9 +119,8 @@ export function RoutingPage() {
   return (
     <div className="page routing-page">
       <PageHeader
-        eyebrow={<><RouteIcon size={13} /> NETWORK · ROUTING</>}
         title="路由管理"
-        description="集中管理静态路由与默认网关，下一跳变化同样经过暂存、差异预览与限时确认，避免误操作切断管理链路。"
+        description="管理静态路由与默认网关。"
         actions={
           <>
             <button type="button" className="btn btn-secondary" onClick={refetch} disabled={refreshing}>
@@ -141,47 +141,28 @@ export function RoutingPage() {
         }
       />
 
-      {data?.notices?.map((notice) => (
-        <Notice key={notice} tone="info">{notice}</Notice>
-      ))}
-
       {loading && !data && <LoadingState label="正在读取路由配置…" rows={4} />}
       {error && !data && <ErrorState message={error} onRetry={refetch} />}
 
       {data && (
         <>
-          <section className="metric-strip metric-strip-3" aria-label="路由汇总">
-            <div className="metric-tile">
-              <span className="metric-icon tone-green"><RouteIcon size={17} /></span>
-              <div>
-                <span>静态路由</span>
-                <strong>{stats.total}<small>条</small></strong>
-                <em>{stats.enabled} 条已启用</em>
-              </div>
-            </div>
-            <div className="metric-tile">
-              <span className="metric-icon tone-blue"><CornerDownRight size={17} /></span>
-              <div>
-                <span>默认网关</span>
-                <strong className="metric-tile-mono">{stats.gateway ? stats.gateway.nextHop : '未配置'}</strong>
-                <em>{stats.gateway ? `${stats.gateway.description} · 0.0.0.0/0` : '没有启用的默认路由'}</em>
-              </div>
-            </div>
-            <div className="metric-tile">
-              <span className="metric-icon tone-violet"><ArrowRight size={17} /></span>
-              <div>
-                <span>转发模式</span>
-                <strong>静态路由</strong>
-                <em>动态路由协议由 VyOS 独立维护</em>
-              </div>
-            </div>
+          <section className="sec-strip" aria-label="路由汇总">
+            <span className="sec-stat">
+              <span>静态路由</span>
+              <strong>{stats.total}<small> 条</small></strong>
+              <em>{stats.enabled} 条已启用</em>
+            </span>
+            <span className="sec-stat">
+              <span>默认网关</span>
+              <strong className="mono">{stats.gateway ? stats.gateway.nextHop : '未配置'}</strong>
+            </span>
           </section>
 
           <section className="card table-card">
             <div className="card-head">
               <div>
                 <div className="card-title"><RouteIcon size={16} />静态路由表</div>
-                <div className="card-sub">按目标网段管理下一跳，停用的路由保留在配置中但不会参与转发</div>
+                <div className="card-sub">{data.mode === 'live' ? '仅展示运行配置中的静态路由' : '停用的路由保留但不参与转发'}</div>
               </div>
               <span className="table-count">{routes.length} 条记录</span>
             </div>
@@ -257,9 +238,6 @@ export function RoutingPage() {
                 </table>
               </div>
             )}
-            <div className="table-footnote">
-              <span>路由操作仅写入 VyOS <code>protocols static route</code> 配置，不会改动内核转发表以外的系统网络设置。</span>
-            </div>
           </section>
         </>
       )}
@@ -268,7 +246,7 @@ export function RoutingPage() {
         open={modalOpen}
         onClose={() => { if (!saving) setModalOpen(false); }}
         title="添加静态路由"
-        subtitle="生成一条新的静态路由，暂存后需应用并确认才能生效。"
+        subtitle="暂存后需应用并确认生效。"
         icon={<RouteIcon size={20} />}
         closeDisabled={saving}
         footer={
@@ -295,7 +273,7 @@ export function RoutingPage() {
                 autoComplete="off"
                 disabled={saving}
               />
-              <span className="field-hint">IPv4 CIDR，主机位会自动归一化为网络地址</span>
+              <span className="field-hint">IPv4 CIDR，主机位将归一化为网络地址</span>
             </label>
             <label className="field">
               <span className="field-label">下一跳 <em>*</em></span>
@@ -308,7 +286,7 @@ export function RoutingPage() {
                 autoComplete="off"
                 disabled={saving}
               />
-              <span className="field-hint">必须是与路由器直连或可达的单播 IPv4 地址</span>
+              <span className="field-hint">直连或可达的单播 IPv4 地址</span>
             </label>
           </div>
           <label className="field">
@@ -321,7 +299,7 @@ export function RoutingPage() {
               maxLength={60}
               disabled={saving}
             />
-            <span className="field-hint">可选，最多 60 个字符，用于在路由表中快速识别</span>
+            <span className="field-hint">可选，最多 60 个字符</span>
           </label>
           {formError && <Notice tone="danger">{formError}</Notice>}
         </form>
@@ -332,7 +310,7 @@ export function RoutingPage() {
         title="暂存删除静态路由？"
         description={
           deleteTarget ? (
-            <>将移除目标网段 <strong className="mono">{deleteTarget.destination}</strong>（下一跳 <span className="mono">{deleteTarget.nextHop}</span>）的整条静态路由配置。更改会先进入待应用队列，应用前不会影响转发。</>
+            <>将移除目标网段 <strong className="mono">{deleteTarget.destination}</strong>（下一跳 <span className="mono">{deleteTarget.nextHop}</span>）的静态路由，应用前不影响转发。</>
           ) : undefined
         }
         confirmLabel="暂存删除"
