@@ -219,6 +219,8 @@ npm run test:e2e    # 启动隔离演示服务与临时数据库，用本机 Chr
 - **红蓝攻防演练：** 多路子代理在隔离 demo 实例上执行红队 API/Web 攻击、蓝队防护验证和源码复审，发现的问题已修复并复测。完整范围、修复映射与残余风险见[安全审查报告](docs/SECURITY-REVIEW.md)；程序化接入见 [API 参考](docs/API.md)。
 - `npm run test:e2e` 自动在临时目录启动 `dist-server/index.cjs`（端口 `E2E_PORT`，默认 8799），结束后清理；需先 `npm run build`。默认查找 Windows / macOS / Linux 常见 Chrome 或 Chromium 路径，也可通过 `CHROME_PATH` 指定；已有服务时可用 `BASE_URL=http://127.0.0.1:8787` 指定，但该服务数据会被测试修改，建议使用干净实例。
 
+- **真实 Podman 验收（2026-12-27）：** 在隔离 VyOS 2026.11 测试 VM 的内置 Podman 5.8.8 上，通过 SSH 加密隧道真实验证 Vantage 引擎识别、拉取 `redis:7-alpine`（40,382,816 字节）、真实占用、Compose `redis+nginx` 两服务部署/健康/停止/启动/下线。验收发现并修复 Podman 运行中容器卸载顺序、健康状态 inspect 补充、实时端口映射与 File Browser 非 root 端口。测试资源与临时网络配置已清理；rootless bridge 在精简 VM 缺少 `pasta`，真实验收使用 rootful Podman，边界详见 [DOCKER-STORE-COMPOSE.md](docs/DOCKER-STORE-COMPOSE.md)。
+
 ## 项目结构
 
 ```text

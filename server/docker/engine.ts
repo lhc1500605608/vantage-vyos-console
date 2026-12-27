@@ -18,6 +18,8 @@ export interface LiveDockerOptions {
   /** unix:///path.sock, npipe:////./pipe/name, or an explicitly allowed tcp:// / http:// endpoint. */
   host: string;
   timeoutMs: number;
+  /** Inspect Vantage-managed containers for Podman health/restart data absent from the compatibility list endpoint. */
+  resolveHealth?: boolean;
 }
 
 const APP_NETWORK = 'vantage-apps';
@@ -779,6 +781,7 @@ export class LiveDockerBackend implements DockerBackend {
   private readonly connection: Connection;
   private readonly endpoint: string;
   private readonly timeoutMs: number;
+  private readonly resolveHealth: boolean;
   private versionPrefix: string | null = null;
   private negotiatedApiVersion: string | null = null;
   private probing: Promise<string> | null = null;
@@ -789,6 +792,7 @@ export class LiveDockerBackend implements DockerBackend {
     this.endpoint = resolved.endpoint;
     const timeout = Number(options.timeoutMs);
     this.timeoutMs = Number.isFinite(timeout) && timeout > 0 ? Math.max(50, Math.trunc(timeout)) : 30_000;
+    this.resolveHealth = options.resolveHealth === true;
   }
 
   // ── HTTP transport ────────────────────────────────────────────────────────
@@ -1085,6 +1089,20 @@ export class LiveDockerBackend implements DockerBackend {
           if (name && (type === '' || type === 'volume')) mountedVolumes.add(name);
         }
       }
+    }
+    if (this.resolveHealth) {
+      const managed = containers.filter((item) => item.state === 'running' && Object.keys(item.labels).some((key) => key.startsWith('vantage.')));
+      await Promise.all(managed.map(async (container) => {
+        try {
+          const inspected = mapInspectContainer(await this.api<unknown>('GET', `/containers/${encodeURIComponent(container.id)}/json`, ctx));
+          if (inspected.health !== 'none' && inspected.health !== 'unknown') container.health = inspected.health;
+          if (inspected.restartCount !== null) container.restartCount = inspected.restartCount;
+          if (inspected.startedAt !== null) container.startedAt = inspected.startedAt;
+          if (container.writableBytes === null && inspected.writableBytes !== null) container.writableBytes = inspected.writableBytes;
+        } catch {
+          // Best-effort enrichment: list data stays usable if one inspect call fails.
+        }
+      }));
     }
     const images: DockerImage[] = [];
     for (const raw of imageItems ?? []) {

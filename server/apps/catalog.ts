@@ -33,6 +33,7 @@ export const appManifestSchema = z.object({
   category: z.enum(['dns', 'proxy', 'monitoring', 'storage', 'home', 'network', 'security', 'utility']),
   icon,
   image,
+  command: z.array(z.string().max(2048).refine((value) => !value.includes('\0'))).min(1).max(32).refine((items) => items.join(' ').length <= 8192, 'command 总长度超过限制').optional(),
   website: z.string().url().max(240).refine((value) => value.startsWith('https://'), '官网仅允许 https:// URL').optional(),
   tags: z.array(z.string().trim().min(1).max(20)).max(10),
   ports: z.array(portSchema).max(12),

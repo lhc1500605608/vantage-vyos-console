@@ -102,5 +102,10 @@
 ## 6. 验证状态与下一步
 
 - 自动化覆盖：Compose 解析/高权限拒绝/循环依赖/时长与健康检查、demo 多服务部署、健康状态、镜像来源、启动顺序、冲突回滚、保留/删除卷、重新部署；镜像拉取进度/去重/权限/脱敏；容器适配器的拉取流、SizeRw/health、多网络/命令/健康检查 mock 测试。
-- **未真实验证：** 当前开发机没有 Podman Socket，所以上述实时路径（实际拉取镜像、真实 healthcheck 状态、SizeRw/卷占用、真实多网络/健康检查容器）只通过 mock API 与 demo 验证；需要在生产 Podman 主机上先部署非关键栈验收。不要把它描述为已在真实 Podman 上完成压测。
-- 后续：私有 registry 凭据/密钥存储、digest 固定与更新提醒、Compose `configs/secrets` 的安全后端、受限只读 bind 的可选显式开关、构建镜像、导出标准 `compose.yaml`/备份恢复、栈级聚合日志与告警。
+- **真实隔离 VM 验收（2026-12-27，VyOS 2026.11，amd64，内置 Podman 5.8.8）：** 通过 SSH 加密隧道把 Vantage live 适配器连接到测试 VM rootful Podman API，实际完成：
+  - 引擎识别 `podman / available:true / 5.8.8 / API 1.44 / overlay`，读取真实镜像与 `SizeRw`；镜像/可写层占用为真实值，卷 UsageData 未报告时保持 `volumesSizeKnown:false`。
+  - 手动拉取 `redis:7-alpine`：任务 `simulated:false`，最终 `done`、40,382,816 字节、约 7.5 秒，镜像真实出现在本地列表。
+  - 原生 Compose 部署 `vantage-lab`：真实拉取 nginx/redis、创建 bridge 网络与两个命名卷、按依赖启动；返回 `running 2/2`，Redis 真实 HEALTHCHECK 为 `healthy`。真实验证了停止 `0/2 exited`、再启动 `2/2 healthy`、下线删除运行中容器/网络/两个命名卷。
+  - 真实验收发现并修复：Podman 兼容列表不含 health 时对 Vantage 托管容器补充 inspect；实时端口按容器端口/protocol 映射回模板名称以生成正确 `webUrl`；商店/栈卸载与下线前先停止运行中容器，避免真实引擎 `container state improper` 拒绝删除。
+- **仍有边界：** VM 的 rootless Podman bridge 缺少 `pasta/slirp4netns`，`--network=host` 的 hello-world 可运行但默认 bridge 失败；上述真实验收使用 rootful Podman。测试 VM 是精简 lab 环境，rootful conmon 的宿主端口发布访问超时（容器内部 File Browser 页面实际返回 HTML）。File Browser 上游已归档且镜像健康检查仍假设80端口，模板已改用非 root 高位端口8080并提示归档风险，但真实状态可能显示 `unhealthy`；不建议把它作为生产首选。未做真实 Podman 压测、私有仓库或所有模板逐一安装验证。
+- 后续：私有 registry 凭据/密钥存储、digest 固定与更新提醒、Compose `configs/secrets` 的安全后端、受限只读 bind 的可选显式开关、构建镜像、导出标准 `compose.yaml`/备份恢复、栈级聚合日志与告警、实时 CPU/内存统计。

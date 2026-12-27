@@ -68,7 +68,7 @@
 - **Compose 安全子集**：YAML 最大128KB、唯一键、拒绝解析警告/歧义、使用 `yaml` 安全核心 schema，`toJS` 限别名；不使用 `eval`/JS 对象反序列化/`dangerouslySetInnerHTML`。顶层/服务/网络/卷字段白名单，`privileged`、host namespace、capabilities、设备、security_opt、构建、extends、宿主 bind、外部卷、driver_opts、非 bridge/local 驱动等直接拒绝。端口仅固定数字，名称/长度/必填/重复/环依赖/引用完整性全部校验；保留 `vantage.*` 标签防篡改归属。`command/entrypoint/healthcheck` 只在目标容器内运行，不经 Vantage 宿主 shell。Compose 仍等同管理员可运行容器镜像，必须信任镜像并最小权限。
 - **权限与敏感信息**：部署/重新部署/下线/镜像拉取仅 admin；栈查看/生命周期、拉取进度、容器日志为 admin/operator；viewer 不返回 Compose 定义。Compose env 可能含密码，需保留定义用于回看/重部署，因此明文保存于本机 SQLite，界面/文档明确警示；审计只记录栈名、服务/卷数量和状态，不记录 env 值。示例中的数据库密码是需修改的占位值；测试确认审计与资源占用不含测试密钥。商店密码 env 仍不回显、不写 SQLite。
 - **编排回滚与资源**：部署前预检端口/名称冲突；中途失败仅回滚本次新建容器/卷/网络，保留 failed 定义与安全 lastError；重新部署先校验新 YAML，无效不中断旧栈；下线默认保留命名卷，显式勾选才删除。固定 `vantage-stack-*` 命名并限制长度，避免误删其它卷；栈容器不计入商店已安装应用。默认保留网络/卷是数据保护设计，不把“下线”等同于清空持久化数据。
-- **验证边界**：新增 Compose/拉取/占用/健康在 demo 全链路与真实浏览器通过；实时 Podman 引擎适配器扩展仅 mock 测试（共49项），当前环境没有真实 Podman daemon。部署生产前必须在隔离 Podman 主机验收实际镜像拉取、Healthcheck/SizeRw/卷 UsageData、多网络和 Compose 容器生命周期，并确认 SQLite 文件仅服务账号可读。
+- **真实验收与边界**：除 demo/浏览器与49项 mock 外，2026-12-27在隔离 VyOS VM 的 rootful Podman 5.8.8 通过 SSH 加密隧道真实验证拉取、真实健康状态、Compose 部署/停止/启动/下线、占用与运行中容器安全删除。测试中发现并修复 Podman 运行中容器不能直接删除（现先 stop 再 remove）、兼容列表缺少 health（仅对 Vantage 托管运行容器补充 inspect）、实时端口名称映射导致 webUrl 为空。验收后测试 VM 已删除测试镜像/容器/卷/网络并停止临时 Podman API，恢复临时 DNS/默认路由；未访问生产。真实 VM 的 rootless bridge 因缺少 pasta 未通过，且 conmon 宿主端口转发超时，rootful Compose 真实证据不包含所有模板的公网端口可达性；生产前仍需按实际 rootless/rootful 网络与 SQLite 权限验收。
 
 ## 4. 残余风险与部署建议
 

@@ -273,7 +273,12 @@ export class StacksService {
 
   private async removeStackContainers(name: string): Promise<void> {
     const snapshot = await this.backend.snapshot();
-    for (const container of snapshot.containers.filter((item) => item.labels['vantage.stack'] === name)) {
+    const owned = snapshot.containers.filter((item) => item.labels['vantage.stack'] === name).reverse();
+    for (const container of owned) {
+      // Real Podman/Docker reject deleting a running container; demo used to hide this during redeploy/down.
+      if (container.state === 'running' || container.state === 'restarting' || container.state === 'paused') {
+        await this.backend.stop(container.id);
+      }
       await this.backend.removeContainer(container.id, false);
     }
   }

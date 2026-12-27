@@ -647,6 +647,8 @@ export interface AppManifest {
   category: AppCategory;
   icon: string;
   image: string;
+  /** Optional fixed in-container arguments for curated templates that need a non-root listen port. */
+  command?: string[];
   website?: string;
   tags: string[];
   ports: AppPortSpec[];

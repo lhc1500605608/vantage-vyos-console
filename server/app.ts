@@ -143,7 +143,7 @@ export async function createApplication(config: AppConfig): Promise<Application>
   const diagnosticGate = new LoginRateGate(20, 60_000, 5000, 'DIAGNOSTIC_RATE_LIMITED', '诊断请求过于频繁，请稍后重试。');
   const containerBackend: DockerBackend = config.mode === 'demo'
     ? new DemoDockerBackend(db)
-    : new LiveDockerBackend({ host: config.containers.host!, timeoutMs: config.containers.timeoutMs });
+    : new LiveDockerBackend({ host: config.containers.host!, timeoutMs: config.containers.timeoutMs, resolveHealth: true });
   const appCenter = new AppCenterService(containerBackend, config);
   const imagePulls = new ImagePullService(containerBackend);
   const stacks = new StacksService(containerBackend, db, config);

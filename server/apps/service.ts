@@ -108,8 +108,13 @@ export class AppCenterService {
         name: container.labels[`vantage.volume.${volume.name}`] ?? `vantage-${instance}-${volume.name}`,
         mountPath: volume.containerPath,
       }));
+      // Real Podman/Docker port listings do not carry template port names; map them back by container port + protocol.
+      const mappedPorts = container.ports.map((port) => {
+        const definition = manifest?.ports.find((item) => item.containerPort === port.containerPort && item.protocol === port.protocol);
+        return { ...port, name: definition?.name ?? port.name };
+      });
       const webSpec = manifest?.web;
-      const webPort = webSpec ? container.ports.find((port) => port.name === webSpec.port && port.protocol === 'tcp' && port.hostPort) : undefined;
+      const webPort = webSpec ? mappedPorts.find((port) => port.name === webSpec.port && port.protocol === 'tcp' && port.hostPort) : undefined;
       apps.push({
         id: instance,
         templateId,
@@ -125,7 +130,7 @@ export class AppCenterService {
         statusText: container.statusText,
         image: container.image,
         createdAt: container.createdAt,
-        ports: container.ports.map((port) => ({ ...port })),
+        ports: mappedPorts,
         volumes,
         settings,
         webUrl: webPort ? `http://127.0.0.1:${webPort.hostPort}${webSpec?.path ?? ''}` : null,
@@ -230,7 +235,7 @@ export class AppCenterService {
     }
     for (const port of ports) labels[`vantage.port.${port.name}`] = String(port.hostPort);
     const spec: ContainerSpec = {
-      name: containerName, image: manifest.image, env, labels,
+      name: containerName, image: manifest.image, env, labels, command: manifest.command,
       ports: ports.map((port) => ({ name: port.name, hostPort: port.hostPort, containerPort: port.containerPort, protocol: port.protocol, hostIp: '0.0.0.0' })),
       volumes: volumeBindings,
     };
@@ -273,7 +278,7 @@ export class AppCenterService {
 
   async uninstall(id: string, removeVolumes: boolean): Promise<{ removed: InstalledApp; volumesRemoved: boolean }> {
     const app = await this.requireInstalled(id);
-    await this.backend.removeContainer(app.containerId, removeVolumes);
+    await this.removeBackendContainer(app.containerId, removeVolumes);
     if (removeVolumes) await this.removeNamedVolumes(app.volumes.map((volume) => volume.name));
     return { removed: app, volumesRemoved: removeVolumes };
   }
@@ -293,9 +298,19 @@ export class AppCenterService {
     const snapshot = await this.backend.snapshot();
     const container = snapshot.containers.find((item) => item.id === reference || item.name === reference);
     const ownedVolumes = container?.labels['vantage.managed'] === 'true' ? (container.labels['vantage.volumes'] ?? '').split(',').filter(Boolean) : [];
-    const removed = await this.backend.removeContainer(reference, removeVolumes);
+    const removed = await this.removeBackendContainer(reference, removeVolumes);
     if (removeVolumes) await this.removeNamedVolumes(ownedVolumes);
     return removed;
+  }
+
+  private async removeBackendContainer(reference: string, removeVolumes: boolean): Promise<{ id: string; name: string }> {
+    const snapshot = await this.backend.snapshot();
+    const container = snapshot.containers.find((item) => item.id === reference || item.name === reference);
+    // Real Podman/Docker refuse to delete a running container unless it is stopped first.
+    if (container && (container.state === 'running' || container.state === 'restarting' || container.state === 'paused')) {
+      await this.backend.stop(container.id);
+    }
+    return this.backend.removeContainer(reference, removeVolumes);
   }
 
   async removeImage(reference: string): Promise<{ id: string; tags: string[] }> {
