@@ -56,7 +56,15 @@
 - 落地独立 AES-256-GCM Secrets Vault、只写 UI/API、`${SECRET:name}` 部署/重部署内存注入、轮换与防误删；Compose YAML 保持引用。
 - 落地 RFC 6238 TOTP：加密密钥、单次防重放挑战登录、高风险 Apply 再验证、管理员重置/引导密码轮换恢复；E2E 已实际启用、退出、挑战登录并应用真实配置变更。
 - 新增 rootless Podman、Caddy/Nginx 独立域名 HTTPS 与 systemd 最小权限模板（静态运维起点，未在真实生产代理加载）。
-- 仍未做：恢复码/WebAuthn、强制全员 MFA 策略、OIDC/SSO、外部 KMS/HashiCorp Vault、自动密钥轮换；多行 PEM 在 Vault 页的输入目前为单行只写框（API 支持换行）。详见 [PHASE2-SECURITY.md](PHASE2-SECURITY.md)。
+- 后续第三阶段已补齐其中身份/密钥项，详见 [PHASE3-SECURITY.md](PHASE3-SECURITY.md)。
+
+### 2.5 第三阶段：恢复码、Passkeys、强制 MFA、OIDC、外部密钥与严格 UI（2026-12-27）
+
+- 一次性高熵恢复码（仅哈希、密码挑战单次消费、不依赖主密钥用于灾难恢复）；WebAuthn Passkeys 支持无密码 discoverable 登录、密码后第二因素、注册/重命名/移除，以及高风险 Apply 的 TOTP 或 Passkey step-up 令牌。
+- `MFA_ENFORCEMENT=optional|admins|privileged|all` 强制绑定（TOTP/Passkey，不含恢复码），受限会话仅可访问自助绑定；未强制用户的逐用户保护继续兼容。
+- 通用 OIDC 授权码+PKCE S256，验签 RS/ES/EdDSA、state Cookie+nonce、可选供应和初始管理员映射；启动密钥支持 env/file/Vault KV v2；离线事务式 `rotate-data-key` 自动重加密与回滚。
+- 全站严格中性色 UI：CSS/SVG 零渐变、零毛玻璃/外发光/投影，Lucide only，5px 控件/8px 卡片/4px 徽标，左对齐信息层级。
+- 仍属边界：无恢复码直接Apply step-up、无LDAP/RADIUS/SCIM/IdP单点登出、无零停机定时轮换、不信任IdP amr自动满足本地MFA。Vault页多行PEM可通过API提交；若需页面多行输入仍是小型后续增强。
 
 ## 3. 尚未实现 / 不应伪装的能力
 

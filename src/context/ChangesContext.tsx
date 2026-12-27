@@ -2,6 +2,11 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 import { api, errorMessage } from '../api';
 import type { ChangeInput, ChangeRecord, ChangesState } from '../../shared/types';
 
+export interface ApplyProof {
+  totpCode?: string;
+  passkeyToken?: string;
+}
+
 interface ChangesContextValue {
   state: ChangesState | null;
   loading: boolean;
@@ -15,7 +20,7 @@ interface ChangesContextValue {
   refresh: (notifyPages?: boolean) => Promise<void>;
   stage: (input: ChangeInput) => Promise<ChangeRecord>;
   discard: (id: string) => Promise<ChangeRecord>;
-  apply: (id: string, totpCode?: string) => Promise<ChangeRecord>;
+  apply: (id: string, proof?: ApplyProof) => Promise<ChangeRecord>;
   confirm: (id: string) => Promise<{ change: ChangeRecord; warnings: string[] }>;
 }
 
@@ -76,13 +81,15 @@ export function ChangesProvider({ children }: { children: ReactNode }) {
   );
 
   const apply = useCallback(
-    async (id: string, totpCode?: string) => {
+    async (id: string, proof?: ApplyProof) => {
       setBusyId(id);
       try {
-        const code = totpCode?.trim();
+        const code = proof?.totpCode?.trim();
+        const passkeyToken = proof?.passkeyToken?.trim();
+        const body = passkeyToken ? { passkeyToken } : code ? { totpCode: code } : {};
         const result = await api<{ change: ChangeRecord }>(`/changes/${encodeURIComponent(id)}/apply`, {
           method: 'POST',
-          body: code ? { totpCode: code } : {},
+          body,
         });
         await refresh(true);
         return result.change;

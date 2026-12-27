@@ -37,7 +37,7 @@ if (!base) {
   base = `http://127.0.0.1:${port}`;
   tempDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vantage-e2e-'));
   ownedServer = spawn(process.execPath, [entry], {
-    env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', DATA_DIR: tempDataDir, CONFIRM_SECONDS: '90', DEMO_SIMULATION: 'true', INGEST_TOKEN: ingestToken, VANTAGE_DATA_KEY: process.env.E2E_DATA_KEY || 'e2e-only-not-production-master-key-2026' },
+    env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', DATA_DIR: tempDataDir, CONFIRM_SECONDS: '90', DEMO_SIMULATION: 'true', INGEST_TOKEN: ingestToken, VANTAGE_DATA_KEY: process.env.E2E_DATA_KEY || 'e2e-only-not-production-master-key-2026', WEBAUTHN_ENABLED: 'true', WEBAUTHN_RP_ID: 'localhost', WEBAUTHN_ORIGINS: `http://localhost:${port}` },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let serverLog = '';
@@ -852,12 +852,124 @@ const step = async (name, fn) => {
     await clearToasts();
   });
 
+  await step('Phase 3 identity: passkey enrollment/rename on localhost, recovery codes one-time login, passwordless passkey login and passkey step-up Apply', async () => {
+    await clearToasts();
+    const passkeyPassword = 'PasskeyAdmin-Test-2026!';
+    const createdPasskeyAdmin = await page.evaluate(async (password) => {
+      const response = await fetch('/api/admin/users', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Vantage-Client': 'web' }, body: JSON.stringify({ username: 'passkey-admin', displayName: 'Passkey 管理员', password, role: 'admin' }) });
+      return { status: response.status, body: await response.json() };
+    }, passkeyPassword);
+    assert.equal(createdPasskeyAdmin.status, 201, JSON.stringify(createdPasskeyAdmin.body));
+
+    const passkeyBase = base.replace('://127.0.0.1', '://localhost');
+    const pkContext = await browser.newContext({ viewport: { width: 1440, height: 1000 }, deviceScaleFactor: 1, locale: 'zh-CN' });
+    const pkPage = await pkContext.newPage();
+    pkPage.on('console', (msg) => { if (msg.type() === 'error') issues.push(`passkey console: ${msg.text().slice(0, 300)}`); });
+    pkPage.on('pageerror', (err) => issues.push(`passkey pageerror: ${err.message}`));
+    pkPage.on('response', (res) => { if (res.status() >= 400) issues.push(`passkey http ${res.status()} ${res.url()}`); });
+    const cdp = await pkContext.newCDPSession(pkPage);
+    await cdp.send('WebAuthn.enable');
+    const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
+    assert.ok(authenticatorId);
+
+    await pkPage.goto(`${passkeyBase}/login`, { waitUntil: 'networkidle' });
+    await pkPage.waitForSelector('.login-passkey-button');
+    assert.ok(await pkPage.locator('.login-passkey-button').isEnabled());
+    await pkPage.locator('.login-form input[name="username"]').fill('passkey-admin');
+    await pkPage.locator('.login-form input[name="password"]').fill(passkeyPassword);
+    await pkPage.getByRole('button', { name: '安全登录', exact: true }).click();
+    await pkPage.waitForURL((url) => url.pathname !== '/login');
+    await pkPage.goto(`${passkeyBase}/account/security`, { waitUntil: 'networkidle' });
+    await pkPage.waitForSelector('.account-security-page');
+    await pkPage.locator('#passkey-name').fill('办公电脑');
+    await pkPage.getByRole('button', { name: '添加通行密钥', exact: true }).click();
+    const passkeyRow = pkPage.locator('.passkey-row').first();
+    await passkeyRow.waitFor({ timeout: 15000 });
+    assert.match(await passkeyRow.innerText(), /办公电脑/);
+    const recoveryValues = pkPage.locator('.recovery-code-value');
+    await recoveryValues.first().waitFor();
+    assert.equal(await recoveryValues.count(), 10, 'first primary factor enrollment issues ten one-time recovery codes');
+    const recoveryCodes = (await recoveryValues.allInnerTexts()).map((value) => value.trim());
+    assert.ok(recoveryCodes.every((code) => /^[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(code)));
+    const recoveryStorage = await pkPage.evaluate(() => JSON.stringify({ local: { ...localStorage }, session: { ...sessionStorage } }));
+    assert.equal(recoveryCodes.some((code) => recoveryStorage.includes(code)), false, 'recovery codes are never persisted in browser storage');
+    await pkPage.getByRole('button', { name: '我已保存恢复码', exact: true }).click();
+    await pkPage.waitForFunction(() => document.querySelectorAll('.recovery-code-value').length === 0);
+    await pkPage.screenshot({ path: path.join(artifacts, 'smoke-passkey-security.png') });
+
+    await pkPage.getByRole('button', { name: '重命名通行密钥 办公电脑', exact: true }).click();
+    await pkPage.locator('#passkey-rename-input').fill('办公电脑 Passkey');
+    await pkPage.getByRole('button', { name: '保存名称', exact: true }).click();
+    await pkPage.waitForFunction(() => /办公电脑 Passkey/.test(document.querySelector('.passkey-row')?.textContent ?? ''));
+    const pkStatus = await pkPage.evaluate(async () => (await fetch('/api/auth/mfa', { headers: { Accept: 'application/json' } })).json());
+    assert.equal(pkStatus.enabled, true);
+    assert.equal(pkStatus.totpEnabled, false);
+    assert.equal(pkStatus.passkeyCount, 1);
+    assert.equal(pkStatus.recoveryCodesRemaining, 10);
+
+    // Passwordless discoverable passkey sign-in (no username or password).
+    await pkPage.locator('.profile-logout').click();
+    await pkPage.waitForURL((url) => url.pathname === '/login');
+    await pkPage.locator('.login-passkey-button').click();
+    await pkPage.waitForURL((url) => url.pathname !== '/login', { timeout: 15000 });
+    const pkMe = await pkPage.evaluate(async () => (await fetch('/api/auth/me')).json());
+    assert.equal(pkMe.user.username, 'passkey-admin');
+    assert.equal(pkMe.user.mfaEnabled, true);
+
+    // Passkey-only admin stages a change and completes WebAuthn step-up for high-risk apply.
+    const pkStaged = await pkPage.evaluate(async () => {
+      const response = await fetch('/api/changes', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Vantage-Client': 'web' }, body: JSON.stringify({ type: 'interface.description.set', payload: { name: 'eth3', description: 'Passkey E2E protected change' } }) });
+      return { status: response.status, body: await response.json() };
+    });
+    assert.equal(pkStaged.status, 201, JSON.stringify(pkStaged.body));
+    await pkPage.goto(`${passkeyBase}/`, { waitUntil: 'networkidle' });
+    await pkPage.waitForSelector('.stat-card');
+    const pkDock = pkPage.locator('.change-dock');
+    await pkDock.waitFor({ timeout: 10000 });
+    await pkDock.getByRole('button', { name: '应用更改' }).click();
+    const pkModal = pkPage.locator('.modal', { hasText: '高风险操作 · 验证并应用' });
+    await pkModal.waitFor();
+    assert.equal(await pkModal.locator('#changes-mfa-code').count(), 0, 'passkey-only account is not forced into TOTP input');
+    const pkButton = pkModal.locator('#changes-mfa-passkey-button');
+    await pkButton.waitFor();
+    await pkButton.click();
+    await pkModal.waitFor({ state: 'detached', timeout: 20000 });
+    const pkBanner = pkPage.locator('.confirm-banner');
+    await pkBanner.waitFor({ timeout: 10000 });
+    await pkBanner.getByRole('button', { name: '保留更改' }).click();
+    await pkBanner.waitFor({ state: 'detached' });
+    const eth3Description = await pkPage.evaluate(async () => {
+      const rows = await (await fetch('/api/interfaces', { credentials: 'same-origin' })).json();
+      return rows.find((item) => item.name === 'eth3')?.description;
+    });
+    assert.equal(eth3Description, 'Passkey E2E protected change', 'WebAuthn step-up action token authorized real high-risk apply');
+
+    // One-time recovery code fallback on the password challenge; once consumed it is unusable and remaining decrements.
+    await pkPage.locator('.profile-logout').click();
+    await pkPage.waitForURL((url) => url.pathname === '/login');
+    await pkPage.locator('.login-form input[name="username"]').fill('passkey-admin');
+    await pkPage.locator('.login-form input[name="password"]').fill(passkeyPassword);
+    await pkPage.getByRole('button', { name: '安全登录', exact: true }).click();
+    await pkPage.waitForFunction(() => /双因素验证/.test(document.querySelector('.login-heading h2')?.textContent ?? ''));
+    // For a passkey-only account with recovery codes remaining, the recovery option is already selected.
+    await pkPage.locator('#login-recovery-code').waitFor();
+    assert.match(await pkPage.locator('.identity-mfa-method-tags').innerText(), /恢复码/);
+    await pkPage.locator('#login-recovery-code').fill(recoveryCodes[0]);
+    await pkPage.getByRole('button', { name: '使用恢复码登录', exact: true }).click();
+    await pkPage.waitForURL((url) => url.pathname !== '/login', { timeout: 10000 });
+    const statusAfterRecovery = await pkPage.evaluate(async () => (await fetch('/api/auth/mfa', { headers: { Accept: 'application/json' } })).json());
+    assert.equal(statusAfterRecovery.recoveryCodesRemaining, 9);
+    await cdp.send('WebAuthn.removeVirtualAuthenticator', { authenticatorId });
+    await pkContext.close();
+  });
+
   await step('user administration: admin creates a least-privilege viewer, grant takes effect immediately, non-admin is denied the admin page', async () => {
     await clearToasts();
     await page.goto(`${base}/admin/users`, { waitUntil: 'networkidle' });
     await page.waitForSelector('.user-card');
-    assert.equal(await page.locator('.user-card').count(), 4, 'three seeded accounts plus the MFA-enrolled admin');
+    assert.equal(await page.locator('.user-card').count(), 5, 'three seeded accounts plus TOTP and Passkey admins');
     assert.match(await page.locator('.user-card[data-user="mfa-admin"]').innerText(), /已启用 MFA/);
+    assert.match(await page.locator('.user-card[data-user="passkey-admin"]').innerText(), /已启用 MFA/);
     assert.match(await page.locator('.users-page').innerText(), /用户与权限/);
     await page.getByRole('button', { name: /新建用户/ }).first().click();
     await page.locator('#user-create-form').waitFor();

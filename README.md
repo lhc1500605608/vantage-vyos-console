@@ -39,7 +39,10 @@
 | **Compose 栈** | Podman 管理中的原生多容器编排：3 个示例、YAML 编辑与预检、按 `depends_on` 拓扑部署（镜像/端口/环境变量/命名卷/网络/restart/command/entrypoint/healthcheck/labels）、服务级在线与健康、栈启停/重启、编辑后重新部署保留数据卷、下线可选保留/删除卷。隐式端口默认 `127.0.0.1`；示例含占位密码，未修改会被拒绝直接部署。安全子集拒绝 privileged/host 网络/宿主 bind/设备/构建等，不调用宿主 compose 命令、不经 shell。部署/重部署/下线串行互斥；配置了 `VANTAGE_DATA_KEY` 时 Compose YAML 以 AES-256-GCM 加密落盘。 |
 | **用户与权限** | `/admin/users` 多用户管理：管理员可创建 `admin/operator/viewer`、调整角色、编辑细粒度授权、重置密码、启用/停用账号、查看 MFA 状态并重置丢失的身份验证器，查看活跃会话数；权限变更按请求从数据库重载立即生效，禁用/改角色/重置密码撤销会话。保护自身与最后一个启用的管理员。所有用户/权限变更写审计且不含密码。 |
 | **密钥库 · Compose Secrets** | `/admin/secrets` 独立加密保险库：AES-256-GCM + `VANTAGE_DATA_KEY` 域分隔加密；值只写不读、列表仅元数据；Compose environment 使用 `${SECRET:name}`，部署/重部署时仅在内存解析注入，数据库 YAML 只保留引用；轮换后 redeploy 生效，被引用的密钥禁止误删。创建/轮换/删除均审计且永不记录明文。 |
-| **账户安全 · TOTP MFA** | `/account/security` 任意已登录用户可绑定标准 TOTP（SHA1/6位/30秒），绑定密钥与活动密钥加密存储、动态码单次防重放。启用后登录先密码后动态码挑战，密码阶段绝不签发会话；高风险 VyOS Apply 再要求当前动态码，确认保留无需第二码。管理员可重置其他用户 MFA；缺失/错误主密钥时 fail-closed。 |
+| **账户安全 · TOTP / Passkeys / 恢复码** | `/account/security` 支持标准 TOTP（SHA1/6位/30秒）与 WebAuthn Passkeys（`@simplewebauthn`）。Passkey 可登记/重命名/密码确认移除，支持无密码 discoverable 登录及密码后的通行密钥第二步。启用 TOTP 或首个 Passkey 时一次性显示10枚高熵恢复码（只存哈希，可用于密码后挑战恢复）；高风险 Apply 支持 TOTP 动态码或 Passkey step-up 两分钟单次动作令牌，保留更改无需第二码。 |
+| **强制 MFA 与 OIDC SSO** | `MFA_ENFORCEMENT=optional\|admins\|privileged\|all`：未满足账号仍可登录但仅能访问账户安全自助绑定，其余 API 返回 `MFA_ENROLLMENT_REQUIRED`。通用 OIDC Authorization Code + PKCE S256，手动校验 RS/ES/EdDSA JWT、nonce/aud/iss/exp，可选自动供应与管理员邮箱/组初始映射，默认禁用。 |
+| **外部密钥与轮换** | `VANTAGE_KEY_PROVIDER=env\|file\|vault-kv` 启动获取主密钥（支持 HashiCorp Vault KV v2、私有 CA/namespace，失败关闭）；`npm run rotate-data-key` 在停服备份后事务重加密 Compose/Vault/TOTP 密文并清理旧明文页，错误整体回滚。 |
+| **严格中性色 UI** | 全站移除渐变（含 SVG 品牌/图表/登录）、毛玻璃、外发光/投影；暖米白/纯白+炭黑+细灰边界，单一低饱和森林绿强调，Lucide 图标，左对齐层级排版，按钮/输入5px、卡片≤8px。保留浅/暗主题与移动响应式。 |
 | **远程接入 · WireGuard** | 管理已有 VyOS WireGuard 接口的客户端对等端：公钥、Allowed IPs（IPv4/IPv6 CIDR）、Endpoint、Keepalive、描述；新增/完整编辑/删除走变更中心。接口私钥仅用于派生公钥并以真实 X25519 校验，**不回显、不入库、不进 diff/审计**；已有 PSK 保持且不回显。实时握手/流量未采集时明确显示为空。 |
 | **远程接入 · Tailscale** | 只读专用面板：同机通过固定无 shell 命令 `tailscale status --json` 读取 backend 状态、tailnet/MagicDNS、本机与对等端在线、握手、收发流量、relay、路径与密钥到期时间；未安装/不可达明确报不可用，不提供危险的远程断开/登录操作，不保存 auth key。 |
 | **安全中心** | 安全态势评分、纵深防护控制项、威胁事件研判与处置建议、一键封禁来源 IP（同时写入转发与入站链）、活动封禁列表、解除封禁、事件已处理 / 待处理。 |
@@ -174,7 +177,8 @@ curl -X POST http://127.0.0.1:8787/api/ingest/flows \
 - **CSRF 与输入**：带 `Origin` 的写请求必须同源；所有非 Bearer 的写请求（包括 `DELETE` 和无 `Origin` 的脚本）默认必须带 `X-Vantage-Client: web`，前端 `api()` 与下载请求统一附加；仅隔离兼容场景可显式 `CSRF_REQUIRE_HEADER=false`。写操作媒体类型严格解析为 `application/json`（允许标准参数，拒绝 `text/plain; charset=application/json` 等伪装）；请求体上限 1 MB，畸形 JSON / 不支持字符集 / 错误压缩编码分别返回 400/415，而不是 500。机器接入 Bearer 路径独立于 Cookie CSRF。详见[安全审查报告](docs/SECURITY-REVIEW.md) 与 [审计整改报告](docs/AUDIT-REMEDIATION.md)。
 - **多用户 RBAC 与脱敏**：8 个细粒度权限按角色默认包 + 用户级授权工作；`operator` 默认只处理 Vantage 托管容器/栈，非托管容器读取、操作、日志、资源管理以及 Compose YAML/部署、VyOS apply 均需管理员显式授予。`viewer` 或未授权用户的容器视图隐藏未授权非托管项并脱敏命令行凭据、卷宿主路径和引擎端点；Tailscale 非管理员视图隐藏账户与公网端点。越权 `403` 入审计。
 - **数据落盘**：POSIX 下 SQLite/WAL/SHM 自动限制为 `0600`、数据目录 `0700` 并对过宽权限自动修复告警。`VANTAGE_DATA_KEY` 启用 Compose YAML 的 AES-256-GCM 加密（`enc:v1`），历史明文兼容读取并在下次保存升级；丢失/错误密钥或密文被篡改会拒绝启动相关读取。已有明文历史页/WAL/备份不会被自动擦除，启用前应轮换旧密钥或重建库。Windows 应使用最小化 `icacls`，模板见整改报告。
-- **第二阶段纵深（2026-12-27）**：新增 AES-256-GCM 加密 Secrets Vault 与 `${SECRET:name}` 内存注入；TOTP 双因素挑战登录与 MFA 保护的 Apply；生产应让所有管理员及具备 `changes.apply`/`compose.deploy` 的账号在账户安全页绑定 MFA（逐用户可选启用，不是自动强制策略）。域分隔 AAD 隔离 Compose/Vault/MFA 密文；MFA 挑战只存令牌哈希，错误码单次消费、挑战5次上限，密钥缺失/错误绝不绕过。详见 [第二阶段安全文档](docs/PHASE2-SECURITY.md)。
+- **第二阶段纵深（2026-12-27）**：新增 AES-256-GCM 加密 Secrets Vault 与 `${SECRET:name}` 内存注入；TOTP 双因素挑战登录与 MFA 保护的 Apply；域分隔 AAD 隔离 Compose/Vault/MFA 密文；MFA 挑战只存令牌哈希，错误码单次消费、挑战5次上限。详见 [第二阶段安全文档](docs/PHASE2-SECURITY.md)。
+- **第三阶段身份与密钥（2026-12-27）**：恢复码只存 SHA-256、单次消费且独立于主密钥用于灾难恢复；Passkey 公钥/计数器落库，私钥永不离开认证器，挑战一次性且 step-up 动作令牌只存哈希、绑定用户/用途/2分钟 TTL；强制 MFA 每请求重算，OIDC state 绑定 HttpOnly Cookie+nonce+PKCE，不信任未验签 claim；外部 Vault KV 启动取密钥只连接配置地址、不跟随重定向、错误不泄露材料；轮换在单事务中重加密并在失败时整体回滚。详见 [第三阶段安全文档](docs/PHASE3-SECURITY.md)。
 - **状态机与防火墙完整性**：Compose/App Center 写操作异步互斥，防并发同名/抢端口；托管安全/隔离规则由服务端保留标签识别，用户描述禁止冒充 `[VP:sec:*]`/`[VP:client:*]`，`toggle/delete` 与编辑一样拒绝托管规则。活动封禁仅统计真正双链 drop，配对不完整标记 `degraded` 告警。live 启动恢复不阻塞 HTTP 服务，回滚核对异常如实记录失败审计。运行配置脱敏跨行引号状态机覆盖 PEM 续行，私钥命名优先，收窄公钥豁免到已知 SSH 公钥路径，补充 PSK/hash 与 URI 内嵌凭据。
 - **响应头、缓存与 CSP**：设置 `Content-Security-Policy`（脚本仅允许同源，禁止被嵌入 frame）、`X-Content-Type-Options`、`Referrer-Policy`、`X-Frame-Options` 等；字体仅从本地资源与 `data:` 加载。所有 `/api` 响应带 `Cache-Control: no-store`。前端全局 ErrorBoundary 防止单条畸形遥测把整页渲染成白屏；遥测分类使用无原型 Map / 自有属性查表，`constructor`、`__proto__` 等按普通文本显示。
 - **安全跳转**：登录后返回地址只接受规范化后的同源站内路径；外部 URL、`//host`、反斜杠与控制字符退回到概览，内部深链保持原样。
@@ -225,15 +229,16 @@ curl -X POST http://127.0.0.1:8787/api/ingest/flows \
 
 ```powershell
 npm run typecheck   # 前端 + 服务端严格 TypeScript 检查
-npm test            # 编译并运行 154 项后端测试（Node 内置测试运行器）
+npm test            # 编译并运行 215 项后端测试（Node 内置测试运行器）
 npm run build       # 生成 dist/ 与 dist-server/index.cjs（不含 source map）
-npm run test:e2e    # 启动隔离演示服务与临时数据库，用本机 Chrome 执行 17 步端到端验收
+npm run test:e2e    # 启动隔离演示服务与临时数据库，用本机 Chrome 执行 18 步端到端验收
+npm run rotate-data-key # 停服备份后的事务密钥轮换，需 VANTAGE_DB_PATH 与 OLD/NEW 环境变量
 ```
 
-- **后端自动化：154 / 154 通过（2026-12-27 第二阶段完成后）。** 在原有 91 项上新增第一阶段专项51项（认证/多用户/RBAC/CSRF/DB 权限/限流 10、脱敏 9、防火墙与恢复状态机 9、Compose 绑定/加密/并发 15、WoL/绝对命令路径 8）与第二阶段专项12项（RFC 6238 标准向量/窗口/重放、TOTP 加密与挑战、Vault AAD/明文扫描、Compose 注入/轮换/失败保留旧栈、MFA Apply/恢复等）。覆盖既有安全/路由/防火墙/诊断，加上：声明式插件 schema（拒绝 privileged/命令注入字段）、Podman/Docker 兼容引擎 HTTP 适配器 **49 项**（unix/named-pipe、API 版本协商、日志多路复用、流式拉取进度与失败、health/SizeRw、多网络/命令/健康检查、镜像/网络/卷/安装回滚、错误脱敏）、应用安装校验/端口冲突/命名卷策略/密钥不落库、容器日志与资源 RBAC、镜像拉取去重/进度/占用汇总/健康状态、**Compose 解析与编排 3 项**（示例/循环依赖/高权限与宿主 bind 拒绝、多服务部署顺序/健康/冲突回滚/启停/重启/重新部署/下线保留或删除卷/审计）、WireGuard、WoL 与 Tailscale。 覆盖登录、会话 Cookie、退出、分层限流（用户名轮换 / 来源轮换 / 成功登录工作量）、RBAC、安全事件审计与日志放大上限、管理员专属审计 / 配置接口、非缓存响应头、严格分页校验、畸形字符集与压缩编码映射、配置快照多词/非 API 密钥脱敏与失败关闭、Origin CSRF 与精确 MIME、同源返回路径、demo/live 数据库隔离与合成遥测清除、demo 非回环边界、NetFlow 暴露面与时间戳校验、防火墙规则新增 / 启停 / 删除 / 校验、NAT 冲突与增删改、静态路由、接口描述、终端隔离 / 解除、双链来源封禁 / 解封、事件处理、DHCP 保留、确认超时自动回滚、并发 stage/apply/confirm 串行化、单一进行中事务、流量分页 / 过滤 / 洞察 / 导出、CSV 公式中和、域名采集关闭、保留期清理、NetFlow v5 解析、HTTP 接入认证，以及 VyOS 客户端编码与提交确认 / 兼容回退、`confirm_time` 秒到整分钟换算、实时运行配置带标签节点解析、回滚配置指纹归一化、DHCP 新旧 MAC 节点语法、实时模式不伪造遥测、保留编号避让和保存失败告警。
+- **后端自动化：215 测试，214通过、1跳过（Windows 不适用的 POSIX 文件权限用例）、0失败（2026-12-27 第三阶段完成后）。** 在原有91项上新增第一阶段专项51项（认证/多用户/RBAC/CSRF/DB 权限/限流 10、脱敏 9、防火墙与恢复状态机 9、Compose 绑定/加密/并发 15、WoL/绝对命令路径 8）、第二阶段专项12项（RFC 6238 标准向量/窗口/重放、TOTP 加密与挑战、Vault AAD/明文扫描、Compose 注入/轮换/失败保留旧栈、MFA Apply/恢复等）、第三阶段专项61项（密钥提供/Vault KV与轮换25、OIDC 19、恢复码/WebAuthn/step-up 11、强制 MFA 策略6）。覆盖既有安全/路由/防火墙/诊断，加上：声明式插件 schema（拒绝 privileged/命令注入字段）、Podman/Docker 兼容引擎 HTTP 适配器 **49 项**（unix/named-pipe、API 版本协商、日志多路复用、流式拉取进度与失败、health/SizeRw、多网络/命令/健康检查、镜像/网络/卷/安装回滚、错误脱敏）、应用安装校验/端口冲突/命名卷策略/密钥不落库、容器日志与资源 RBAC、镜像拉取去重/进度/占用汇总/健康状态、**Compose 解析与编排 3 项**（示例/循环依赖/高权限与宿主 bind 拒绝、多服务部署顺序/健康/冲突回滚/启停/重启/重新部署/下线保留或删除卷/审计）、WireGuard、WoL 与 Tailscale。 覆盖登录、会话 Cookie、退出、分层限流（用户名轮换 / 来源轮换 / 成功登录工作量）、RBAC、安全事件审计与日志放大上限、管理员专属审计 / 配置接口、非缓存响应头、严格分页校验、畸形字符集与压缩编码映射、配置快照多词/非 API 密钥脱敏与失败关闭、Origin CSRF 与精确 MIME、同源返回路径、demo/live 数据库隔离与合成遥测清除、demo 非回环边界、NetFlow 暴露面与时间戳校验、防火墙规则新增 / 启停 / 删除 / 校验、NAT 冲突与增删改、静态路由、接口描述、终端隔离 / 解除、双链来源封禁 / 解封、事件处理、DHCP 保留、确认超时自动回滚、并发 stage/apply/confirm 串行化、单一进行中事务、流量分页 / 过滤 / 洞察 / 导出、CSV 公式中和、域名采集关闭、保留期清理、NetFlow v5 解析、HTTP 接入认证，以及 VyOS 客户端编码与提交确认 / 兼容回退、`confirm_time` 秒到整分钟换算、实时运行配置带标签节点解析、回滚配置指纹归一化、DHCP 新旧 MAC 节点语法、实时模式不伪造遥测、保留编号避让和保存失败告警。
 - **真实测试机验收（隔离 Hyper-V / VyOS 2026.11 scutum）：** 管理地址经隔离 NAT 可达，HTTPS API 使用专用 Key；10 个实时页面均加载无控制台 / 页面 / HTTP 错误。真实通过了防火墙新增 / 确认保存 / 删除 / 确认保存、未确认超时回滚（路由器重启恢复，配置指纹核对后才标记完成）、NAT 映射新增与删除、静态路由新增 / 读取 / 删除、接口描述修改与恢复、DHCP 地址池读取 / 静态保留新增与删除 / 重复主机名拒绝、来源封禁双链规则及解除、配置快照脱敏和管理员界面。**防火墙对象增强也已上机：**读取真实 `address-group/network-group/port-group/mac-group`，更新被规则引用的端口对象成员、创建/删除对象、在引用时拒绝删除、将现有规则原子替换为引用新对象并启用 `tcp_udp`、确认清除旧源端口对象，均由 VyOS 2026.11 接受并写入运行/启动配置。真实诊断 API 已验证控制台主机 Ping、Traceroute、DNS 与对 Vantage 监听端口的 TCP 握手，并把结果写入审计。测试机现有配置在结束后恢复为实验基线并清理测试对象。
 - **本轮新增真实验证：** 在隔离 VyOS 2026.11 测试机创建仅实验用的 `wg88`，Vantage 成功解析并安全派生接口公钥；真实通过 WireGuard Peer 新增（IPv4 Endpoint + Keepalive）、编辑（清除 Endpoint/改 Allowed IPs/Keepalive）、编辑为域名 Endpoint、删除四个变更周期并确认保存。**测试中发现并修复了 VyOS 2026 rolling 的端点语法变化：**不再是单个 `endpoint host:port`，而是拆分的 `address`（或 `host-name`）+ `port`；实现、diff 和测试均已更新，并保留旧字段只读兼容。实测私钥从未出现在 API、变更载荷、diff 或审计中；结束后删除实验接口并保存恢复基线。该阶段开发机最初没有 Podman socket 与 `tailscale` 命令；Podman 后续已通过隔离 VM 真实 rootful 验收（见下），`tailscale` live 仍仅验证不可用降级，WoL live 仍只验证代码路径未向用户局域网发包。
-- **浏览器端到端：17 / 17 步通过，0 条控制台 / 页面 / HTTP 错误。** 第二阶段新增真实浏览器流程：管理员写入只写 Secrets Vault 且页面/API无明文 → Compose 校验返回 `secretRefs` → 新管理员在账户安全页生成绑定密钥并启用 TOTP → 退出后密码阶段无会话并显示双因素挑战 → 动态码登录 → 暂存接口描述变更并出现 MFA Apply 模态 → 输入当前动态码应用成功 → 无需第二码保留确认 → 最终接口描述真实生效。移动端覆盖账户安全、密钥库/用户管理无权空态无横向溢出。第一阶段新增断言：会话 Cookie `Path=/api`、安装默认 `127.0.0.1` 与选择 `0.0.0.0` 的 DNAT 风险提示、管理员 UI 创建最小权限 viewer 并即时授予托管容器操作/日志、其访问 `/admin/users` 被拒、默认 viewer 仍只读。真实无头 Chrome 覆盖登录、主题切换、全局搜索深链、新建防火墙规则 → 差异 → 应用 → 倒计时确认 → 历史、事件隔离终端并解除、流量搜索与详情抽屉、CSV 下载校验（BOM）、洞察与策略保存、运行配置查看与下载、通过 HTTP 接入注入 `constructor`/`__proto__` 等原型键类别后概览/流量/洞察/终端抽屉仍安全显示、恶意外部登录返回路径被收敛而内部深链保留、**对象库 UI 新建端口对象 → 应用确认 → 新建引用对象的 `tcp_udp` 规则 → 验证规则与对象引用计数 → 诊断中心 Ping/DNS/TCP/WoL 实测**、**Docker 商店 UI 验证镜像就绪与健康状态 → 安装 File Browser → 停止/启动 → 默认保留卷卸载 → Podman 管理验证模拟占用/健康 → 容器日志 → 创建/删除网络与卷 → 手动拉取 redis:7-alpine 进度及完成 → Compose 编辑/校验/部署 cache+web 两服务 → 健康状态 → 停止/启动 → 修改端口重新部署 → 下线保留命名卷**、**远程接入 UI 添加 WireGuard Peer 仅暂存 → 核对 diff → 应用确认 → Tailscale 只读面板**、只读角色禁用写操作、390 px 移动端全部 15 个路由无页面级横向溢出与侧栏抽屉完全展开。
+- **浏览器端到端：18 / 18 步通过，0 条控制台 / 页面 / HTTP 错误。** 第三阶段新增真实 Chromium + CDP 虚拟 CTAP2 认证器流程：`http://localhost` 登记 Passkey → 一次性显示10枚恢复码且不入浏览器存储 → 重命名 → 无密码 discoverable 登录 → Passkey-only 管理员暂存变更并完成 WebAuthn step-up Apply/确认，最终接口描述真实生效 → 恢复码完成密码后挑战且剩余10→9。全部路由使用重构后的中性色 UI，390px移动端无页面横向溢出。第二阶段真实浏览器流程：管理员写入只写 Secrets Vault 且页面/API无明文 → Compose 校验返回 `secretRefs` → 新管理员在账户安全页生成绑定密钥并启用 TOTP → 退出后密码阶段无会话并显示双因素挑战 → 动态码登录 → 暂存接口描述变更并出现 MFA Apply 模态 → 输入当前动态码应用成功 → 无需第二码保留确认 → 最终接口描述真实生效。移动端覆盖账户安全、密钥库/用户管理无权空态无横向溢出。第一阶段新增断言：会话 Cookie `Path=/api`、安装默认 `127.0.0.1` 与选择 `0.0.0.0` 的 DNAT 风险提示、管理员 UI 创建最小权限 viewer 并即时授予托管容器操作/日志、其访问 `/admin/users` 被拒、默认 viewer 仍只读。真实无头 Chrome 覆盖登录、主题切换、全局搜索深链、新建防火墙规则 → 差异 → 应用 → 倒计时确认 → 历史、事件隔离终端并解除、流量搜索与详情抽屉、CSV 下载校验（BOM）、洞察与策略保存、运行配置查看与下载、通过 HTTP 接入注入 `constructor`/`__proto__` 等原型键类别后概览/流量/洞察/终端抽屉仍安全显示、恶意外部登录返回路径被收敛而内部深链保留、**对象库 UI 新建端口对象 → 应用确认 → 新建引用对象的 `tcp_udp` 规则 → 验证规则与对象引用计数 → 诊断中心 Ping/DNS/TCP/WoL 实测**、**Docker 商店 UI 验证镜像就绪与健康状态 → 安装 File Browser → 停止/启动 → 默认保留卷卸载 → Podman 管理验证模拟占用/健康 → 容器日志 → 创建/删除网络与卷 → 手动拉取 redis:7-alpine 进度及完成 → Compose 编辑/校验/部署 cache+web 两服务 → 健康状态 → 停止/启动 → 修改端口重新部署 → 下线保留命名卷**、**远程接入 UI 添加 WireGuard Peer 仅暂存 → 核对 diff → 应用确认 → Tailscale 只读面板**、只读角色禁用写操作、390 px 移动端全部 15 个路由无页面级横向溢出与侧栏抽屉完全展开。
 - **红蓝攻防演练：** 多路子代理在隔离 demo 实例上执行红队 API/Web 攻击、蓝队防护验证和源码复审，发现的问题已修复并复测。完整范围、修复映射与残余风险见[安全审查报告](docs/SECURITY-REVIEW.md)；程序化接入见 [API 参考](docs/API.md)。
 - `npm run test:e2e` 自动在临时目录启动 `dist-server/index.cjs`（端口 `E2E_PORT`，默认 8799），结束后清理；需先 `npm run build`。默认查找 Windows / macOS / Linux 常见 Chrome 或 Chromium 路径，也可通过 `CHROME_PATH` 指定；已有服务时可用 `BASE_URL=http://127.0.0.1:8787` 指定，但该服务数据会被测试修改，建议使用干净实例。
 
@@ -262,6 +267,11 @@ server/                 Express API 与业务服务（TypeScript，esbuild 打�
   mutex.ts / data-crypto.ts 异步互斥锁 / Compose、Vault、MFA 域分隔 AES-256-GCM
   secret-vault.ts       独立 Secrets 库、只写元数据、${SECRET:name} 单遍解析
   mfa.ts / totp.ts      加密 TOTP 密钥、单次挑战/重放防护、RFC 6238
+  recovery.ts / webauthn.ts 一次性恢复码哈希、Passkey 注册/登录/重命名/移除/step-up 动作令牌
+  mfa-policy.ts          optional/admins/privileged/all 强制注册策略与受限会话边界
+  oidc.ts                通用 OIDC PKCE 发现/令牌交换/JWKS JWT 验证/可选供应
+  key-provider.ts / key-rotation.ts 外部主密钥来源与事务重加密
+scripts/rotate-data-key.ts 离线密钥轮换 CLI
 deploy/                 Caddy/Nginx 独立域名 HTTPS 与 systemd 最小权限模板（不自动执行）
 plugins/                7 个内置 *.vapp.json 声明式应用模板（不含脚本）
 shared/types.ts         前后端共享 DTO 与联合类型
@@ -270,7 +280,7 @@ src/                    React 19 + TypeScript + Vite 前端
   pages/                18 个页面：概览、接口、路由、NAT、DHCP、终端、流量审计、防火墙、防火墙对象库、安全、远程接入(WireGuard/Tailscale)、Docker 商店、Podman 管理(含 Compose 栈)、网络诊断(含 WoL)、系统、用户与权限、账户安全(TOTP MFA)、密钥库(Compose Secrets)
   components/           UI 基础组件、SVG 图表、应用外壳、变更中心、倒计时条与 ErrorBoundary
   context/ hooks/ lib/  认证、提示、变更状态、请求与格式化工具
-  styles/               设计变量与响应式样式（浅色 / 深色）
+  styles/               严格中性色实色设计变量、identity.css 与响应式样式（浅色 / 深色；零渐变/模糊/投影）
 tests/                  Node 测试运行器后端测试
 e2e/smoke.mjs           自包含浏览器端到端验收脚本
 docs/                   实时部署说明与界面截图
@@ -282,19 +292,13 @@ docs/                   实时部署说明与界面截图
 | --- | --- |
 | ![登录页](docs/screenshots/login.png) | ![深色概览](docs/screenshots/overview-dark.png) |
 
-| 防火墙 | 安全中心 |
+| 防火墙规则模态 | 流量详情抽屉 |
 | --- | --- |
-| ![防火墙](docs/screenshots/firewall.png) | ![安全中心](docs/screenshots/security.png) |
+| ![防火墙](docs/screenshots/firewall.png) | ![流量详情](docs/screenshots/traffic-insights.png) |
 
-| 流量洞察 | 移动端导航 |
+| 移动端概览 | 移动端导航 |
 | --- | --- |
-| ![流量洞察](docs/screenshots/traffic-insights.png) | ![移动端导航](docs/screenshots/mobile-menu.png) |
-
-### 实时模式实测截图（隔离的 Hyper-V 测试机）
-
-| 实时设备概览 | 脱敏运行配置与管理员专属视图 |
-| --- | --- |
-| ![实时模式概览](docs/screenshots/live-overview.png) | ![实时模式运行配置](docs/screenshots/live-system-redacted.png) |
+| ![移动端概览](docs/screenshots/mobile-overview.png) | ![移动端导航](docs/screenshots/mobile-menu.png) |
 
 ### 防火墙对象库与网络诊断
 
@@ -306,11 +310,11 @@ docs/                   实时部署说明与界面截图
 
 ### Docker 商店、Podman 服务台、Compose 与远程接入
 
-| Docker 商店（Podman 引擎） | Podman 管理 · 占用与健康 |
-| --- | --- |
-| ![Docker 商店](docs/screenshots/app-center.png) | ![Podman 管理](docs/screenshots/containers.png) |
+| Podman 管理 · 占用与健康 |
+| --- |
+| ![Podman 管理](docs/screenshots/containers.png) |
 
-| 镜像拉取进度 | 原生 Compose 栈 |
+| 镜像拉取完成 | 原生 Compose 栈 |
 | --- | --- |
 | ![镜像拉取](docs/screenshots/image-pull.png) | ![Compose 栈](docs/screenshots/podman-compose.png) |
 
@@ -318,16 +322,12 @@ docs/                   实时部署说明与界面截图
 | --- | --- |
 | ![WireGuard](docs/screenshots/vpn-wireguard.png) | ![Tailscale](docs/screenshots/vpn-tailscale.png) |
 
-| 用户与细粒度权限 | 应用安装：默认仅回环 |
+| 用户与细粒度权限 | 账户安全 · TOTP / Passkeys / 恢复码 |
 | --- | --- |
-| ![用户与权限](docs/screenshots/users-rbac.png) | ![安装监听地址](docs/screenshots/app-bind-address.png) |
-
-| 显式全部网口绑定风险提示 | 账户安全 · TOTP 双因素认证 |
-| --- | --- |
-| ![通配绑定警告](docs/screenshots/app-bind-wildcard-warning.png) | ![账户安全](docs/screenshots/account-mfa.png) |
+| ![用户与权限](docs/screenshots/users-rbac.png) | ![账户安全](docs/screenshots/account-mfa.png) |
 
 Compose 独立密钥库（只写不读）：
 
 ![密钥库](docs/screenshots/secrets-vault.png)
 
-更多说明：[第二阶段：Secrets Vault、TOTP MFA 与部署模板](docs/PHASE2-SECURITY.md)、[Rootless Podman 与独立域名指南](docs/ROOTLESS-PODMAN.md)、[审计整改与验收](docs/AUDIT-REMEDIATION.md)、[Docker 商店与 Podman 管理台设计](docs/DOCKER-STORE-COMPOSE.md)、[实时模式部署与限制](docs/LIVE-DEPLOYMENT.md)、[iStoreOS 兼容性评估与 Podman 应用模板](docs/ISTORE-COMPATIBILITY.md)、[OpenWrt / 防火墙功能差距与路线](docs/FEATURE-GAP-ANALYSIS.md)、[API 参考](docs/API.md)、[安全审查](docs/SECURITY-REVIEW.md)。
+更多说明：[第三阶段：恢复码、Passkeys、强制 MFA、OIDC、外部密钥轮换与 UI 规范](docs/PHASE3-SECURITY.md)、[第二阶段：Secrets Vault、TOTP MFA 与部署模板](docs/PHASE2-SECURITY.md)、[Rootless Podman 与独立域名指南](docs/ROOTLESS-PODMAN.md)、[审计整改与验收](docs/AUDIT-REMEDIATION.md)、[Docker 商店与 Podman 管理台设计](docs/DOCKER-STORE-COMPOSE.md)、[实时模式部署与限制](docs/LIVE-DEPLOYMENT.md)、[iStoreOS 兼容性评估与 Podman 应用模板](docs/ISTORE-COMPATIBILITY.md)、[OpenWrt / 防火墙功能差距与路线](docs/FEATURE-GAP-ANALYSIS.md)、[API 参考](docs/API.md)、[安全审查](docs/SECURITY-REVIEW.md)。

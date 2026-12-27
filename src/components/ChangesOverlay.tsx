@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Clock3,
   FileCheck2,
+  Fingerprint,
   History,
   Layers,
   LockKeyhole,
@@ -17,9 +18,22 @@ import { Drawer, Modal, Notice, Segmented, Spinner, EmptyState } from './ui';
 import { useAuth } from '../context/AuthContext';
 import { useChanges } from '../context/ChangesContext';
 import { useToast } from '../context/ToastContext';
-import { ApiRequestError, errorMessage } from '../api';
+import { api, ApiRequestError, errorMessage } from '../api';
 import { CHANGE_STATUS_META, RISK_META, cx, formatCountdown, formatDateTime, timeAgo } from '../lib/format';
-import type { ChangeRecord } from '../../shared/types';
+import {
+  getPasskeyAssertion,
+  passkeyErrorMessage,
+  type IdentityMfaStatus,
+  type PasskeyListResult,
+  type PasskeyLoginOptionsResult,
+} from '../lib/passkeys';
+import type { ChangeRecord, WebAuthnStepUpResult } from '../../shared/types';
+
+interface StepUpMethods {
+  loaded: boolean;
+  totp: boolean;
+  passkey: boolean;
+}
 
 function DiffBlock({ diff }: { diff: string }) {
   return (
@@ -126,14 +140,17 @@ export function ChangesOverlay() {
   const [mfaRequired, setMfaRequired] = useState(false);
   const [mfaCode, setMfaCode] = useState('');
   const [mfaError, setMfaError] = useState<string | null>(null);
+  const [stepUpMethods, setStepUpMethods] = useState<StepUpMethods>({ loaded: false, totp: false, passkey: false });
+  const [activeMfaMethod, setActiveMfaMethod] = useState<'totp' | 'passkey' | null>(null);
   const mfaInputRef = useRef<HTMLInputElement>(null);
+  const passkeyButtonRef = useRef<HTMLButtonElement>(null);
   const applyBusyRef = useRef(false);
   const role = user?.role;
   const isAdmin = role === 'admin';
   const pending = state?.pendingConfirm ?? null;
   const staged = state?.staged ?? [];
   const history = state?.history ?? [];
-  // MFA-enabled accounts must confirm high-risk apply with a fresh TOTP; the server stays authoritative.
+  // MFA-enabled accounts must confirm high-risk apply with a fresh TOTP code or a passkey assertion; the server stays authoritative.
   const requiresMfa = Boolean(user?.mfaEnabled) || mfaRequired;
   const applyTargetId = applyTarget?.id ?? null;
 
@@ -141,13 +158,42 @@ export function ChangesOverlay() {
     setMfaRequired(false);
     setMfaCode('');
     setMfaError(null);
+    setActiveMfaMethod(null);
+    setStepUpMethods({ loaded: false, totp: false, passkey: false });
   }, [applyTargetId]);
 
   useEffect(() => {
     if (!applyTarget || !requiresMfa) return;
-    const timer = window.setTimeout(() => mfaInputRef.current?.focus(), 90);
+    let cancelled = false;
+    const controller = new AbortController();
+    setStepUpMethods({ loaded: false, totp: false, passkey: false });
+    void Promise.allSettled([
+      api<IdentityMfaStatus>('/auth/mfa', { signal: controller.signal }),
+      api<PasskeyListResult>('/auth/webauthn/credentials', { signal: controller.signal }),
+    ]).then(([mfaResult, credentialResult]) => {
+      if (cancelled) return;
+      const mfaInfo = mfaResult.status === 'fulfilled' ? mfaResult.value : null;
+      const credentialInfo = credentialResult.status === 'fulfilled' ? credentialResult.value : null;
+      const passkey = credentialInfo
+        ? Boolean(credentialInfo.available && credentialInfo.credentials?.length)
+        : Boolean(mfaInfo?.mfaMethods?.includes('passkey'));
+      const totp = mfaInfo ? Boolean(mfaInfo.totpEnabled) : true;
+      setStepUpMethods({ loaded: true, totp, passkey });
+    });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [applyTargetId, requiresMfa]);
+
+  useEffect(() => {
+    if (!applyTarget || !requiresMfa || !stepUpMethods.loaded) return;
+    const timer = window.setTimeout(() => {
+      if (stepUpMethods.totp) mfaInputRef.current?.focus();
+      else if (stepUpMethods.passkey) passkeyButtonRef.current?.focus();
+    }, 90);
     return () => window.clearTimeout(timer);
-  }, [applyTarget, requiresMfa]);
+  }, [applyTarget, requiresMfa, stepUpMethods.loaded, stepUpMethods.totp, stepUpMethods.passkey]);
 
   const canDiscard = (change: ChangeRecord) => role === 'admin' || (role === 'operator' && change.actorId === user?.id);
 
@@ -169,16 +215,26 @@ export function ChangesOverlay() {
     if (!applyTarget || applyBusyRef.current) return;
     const mfaStep = requiresMfa;
     const code = mfaCode.trim();
-    if (mfaStep && !/^\d{6}$/.test(code)) {
-      setMfaError('请输入身份验证器中的 6 位数字动态码。');
-      mfaInputRef.current?.focus();
-      return;
+    if (mfaStep) {
+      if (!stepUpMethods.loaded) return;
+      if (!stepUpMethods.totp) {
+        setMfaError(stepUpMethods.passkey
+          ? '当前账号未启用身份验证器动态码，请使用通行密钥完成验证。'
+          : '当前账号没有可用的验证方式，无法应用更改。请先检查“账户安全”中的认证方式。');
+        return;
+      }
+      if (!/^\d{6}$/.test(code)) {
+        setMfaError('请输入身份验证器中的 6 位数字动态码。');
+        mfaInputRef.current?.focus();
+        return;
+      }
     }
     applyBusyRef.current = true;
     setSubmitting(true);
+    setActiveMfaMethod(mfaStep ? 'totp' : null);
     setMfaError(null);
     try {
-      await apply(applyTarget.id, mfaStep ? code : undefined);
+      await apply(applyTarget.id, mfaStep ? { totpCode: code } : undefined);
       setMfaCode('');
       setMfaError(null);
       setMfaRequired(false);
@@ -191,9 +247,8 @@ export function ChangesOverlay() {
       if (mfaStep) setMfaCode('');
       if (error instanceof ApiRequestError && error.code === 'MFA_REQUIRED') {
         setMfaRequired(true);
-        setMfaError('此高风险操作需要身份验证器动态码，请输入当前 6 位动态码后重试。');
+        setMfaError('此高风险操作需要完成双因素验证，请输入动态码或使用已注册的通行密钥后重试。');
         void refreshUser().catch(() => undefined);
-        window.setTimeout(() => mfaInputRef.current?.focus(), 60);
         return;
       }
       if (mfaStep && error instanceof ApiRequestError && ['MFA_INVALID_CODE', 'MFA_UNAVAILABLE', 'MFA_NOT_ENABLED'].includes(error.code)) {
@@ -207,6 +262,74 @@ export function ChangesOverlay() {
     } finally {
       applyBusyRef.current = false;
       setSubmitting(false);
+      setActiveMfaMethod(null);
+    }
+  };
+
+  const handlePasskeyApply = async () => {
+    if (!applyTarget || applyBusyRef.current) return;
+    if (!stepUpMethods.loaded || !stepUpMethods.passkey) {
+      setMfaError('当前账号未绑定可用的通行密钥，请使用身份验证器动态码完成验证。');
+      return;
+    }
+    let proofIssued = false;
+    applyBusyRef.current = true;
+    setSubmitting(true);
+    setActiveMfaMethod('passkey');
+    setMfaError(null);
+    try {
+      const optionsResult = await api<PasskeyLoginOptionsResult>('/auth/webauthn/step-up/options', { method: 'POST', body: {} });
+      if (!optionsResult?.challengeId || !optionsResult.options) {
+        setMfaError('通行密钥验证服务响应无效，请稍后重试。');
+        return;
+      }
+      const response = await getPasskeyAssertion(optionsResult.options);
+      const proof = await api<WebAuthnStepUpResult>('/auth/webauthn/step-up/verify', {
+        method: 'POST',
+        body: { challengeId: optionsResult.challengeId, response },
+      });
+      const passkeyToken = typeof proof?.passkeyToken === 'string' ? proof.passkeyToken.trim() : '';
+      if (!passkeyToken) {
+        setMfaError('通行密钥验证未完成，请重新验证。');
+        return;
+      }
+      proofIssued = true;
+      await apply(applyTarget.id, { passkeyToken });
+      setMfaCode('');
+      setMfaError(null);
+      setMfaRequired(false);
+      toast.success(`“${applyTarget.title}”已生效，请在 ${state?.confirmSeconds ?? 90} 秒内确认保留。`, '更改已应用');
+      cancelApply();
+      setDrawerOpen(false);
+      setTab('staged');
+    } catch (error) {
+      if (!proofIssued) {
+        if (error instanceof ApiRequestError && error.code === 'MFA_REQUIRED') {
+          setMfaRequired(true);
+          setMfaError('此高风险操作需要完成双因素验证，请重新验证后重试。');
+          void refreshUser().catch(() => undefined);
+          return;
+        }
+        if (error instanceof ApiRequestError && ['MFA_NOT_ENABLED', 'WEBAUTHN_UNAVAILABLE', 'UNAUTHENTICATED'].includes(error.code)) {
+          void refreshUser().catch(() => undefined);
+        }
+        setMfaError(passkeyErrorMessage(error));
+        return;
+      }
+      // The action token is single-use and may already be consumed; always ask for a fresh verification on retry.
+      if (error instanceof ApiRequestError && ['MFA_REQUIRED', 'MFA_PASSKEY_INVALID', 'MFA_INVALID_CODE', 'MFA_UNAVAILABLE', 'MFA_NOT_ENABLED'].includes(error.code)) {
+        if (error.code === 'MFA_REQUIRED') setMfaRequired(true);
+        if (error.code === 'MFA_NOT_ENABLED') void refreshUser().catch(() => undefined);
+        setMfaError(errorMessage(error));
+        void refresh();
+        return;
+      }
+      toast.error(errorMessage(error), '应用失败');
+      void refresh();
+    } finally {
+      applyBusyRef.current = false;
+      setSubmitting(false);
+      setActiveMfaMethod(null);
     }
   };
 
@@ -240,7 +363,7 @@ export function ChangesOverlay() {
                 <ShieldCheck size={15} aria-hidden="true" />
                 <span>
                   <strong>高风险操作保护已开启</strong>
-                  应用更改时需输入身份验证器动态码；确认保留无需重复验证。
+                  应用更改时需使用身份验证器动态码或通行密钥完成验证；确认保留无需重复验证。
                 </span>
               </div>
             )}
@@ -386,7 +509,7 @@ export function ChangesOverlay() {
         open={Boolean(applyTarget)}
         onClose={cancelApply}
         title={requiresMfa ? '高风险操作 · 验证并应用' : '应用此变更？'}
-        subtitle={requiresMfa ? '应用配置更改受双因素认证保护，请输入身份验证器动态码' : '配置将在路由器上立即生效，请先确认差异内容'}
+        subtitle={requiresMfa ? '应用配置更改受双因素认证保护，请使用动态码或通行密钥完成验证' : '配置将在路由器上立即生效，请先确认差异内容'}
         icon={requiresMfa ? <LockKeyhole size={20} /> : <AlertTriangle size={20} />}
         closeDisabled={submitting}
         size="md"
@@ -396,10 +519,32 @@ export function ChangesOverlay() {
               取消
             </button>
             {requiresMfa ? (
-              <button type="submit" form="changes-mfa-form" className="btn btn-primary" disabled={submitting}>
-                {submitting ? <Spinner size={15} /> : <ShieldCheck size={15} />}
-                {submitting ? '正在验证并应用…' : '验证并应用'}
-              </button>
+              !stepUpMethods.loaded ? (
+                <button type="button" className="btn btn-primary" disabled>
+                  <Spinner size={15} /> 正在检查验证方式…
+                </button>
+              ) : stepUpMethods.totp ? (
+                <button type="submit" form="changes-mfa-form" className="btn btn-primary" disabled={submitting}>
+                  {submitting && activeMfaMethod === 'totp' ? <Spinner size={15} /> : <ShieldCheck size={15} />}
+                  {submitting && activeMfaMethod === 'totp' ? '正在验证并应用…' : '验证并应用'}
+                </button>
+              ) : stepUpMethods.passkey ? (
+                <button
+                  ref={passkeyButtonRef}
+                  id="changes-mfa-passkey-button"
+                  type="button"
+                  className="btn btn-primary changes-mfa-passkey-button changes-mfa-passkey-submit"
+                  onClick={() => void handlePasskeyApply()}
+                  disabled={submitting}
+                >
+                  {submitting && activeMfaMethod === 'passkey' ? <Spinner size={15} /> : <Fingerprint size={15} />}
+                  {submitting && activeMfaMethod === 'passkey' ? '正在验证并应用…' : '验证通行密钥并应用'}
+                </button>
+              ) : (
+                <button type="button" className="btn btn-primary" disabled>
+                  <ShieldAlert size={15} /> 暂无可用验证方式
+                </button>
+              )
             ) : (
               <button type="button" className="btn btn-primary" onClick={handleApply} disabled={submitting}>
                 {submitting ? <Spinner size={15} /> : <ShieldAlert size={15} />}
@@ -444,35 +589,82 @@ export function ChangesOverlay() {
                   <span className="changes-mfa-icon" aria-hidden="true"><LockKeyhole size={17} /></span>
                   <div>
                     <strong>高风险操作 · 双因素验证</strong>
-                    <p>当前账号已启用 MFA。应用此配置变更前，请输入身份验证器中显示的 6 位动态码；动态码一经提交即失效，不可重复使用。</p>
+                    <p>
+                      {!stepUpMethods.loaded
+                        ? '正在检查当前账号可用的验证方式…'
+                        : stepUpMethods.totp && stepUpMethods.passkey
+                          ? '当前账号已启用 MFA。请输入身份验证器中显示的 6 位动态码，或使用已注册的通行密钥完成验证；每次验证仅可使用一次。'
+                          : stepUpMethods.totp
+                            ? '当前账号已启用 MFA。应用此配置变更前，请输入身份验证器中显示的 6 位动态码；动态码一经提交即失效，不可重复使用。'
+                            : stepUpMethods.passkey
+                              ? '当前账号已绑定通行密钥。应用此配置变更前，请使用已注册的通行密钥完成验证；每次验证仅可使用一次。'
+                              : '当前账号没有检测到可用的验证方式，暂时无法应用更改。请先前往“账户安全”检查 MFA 绑定状态。'}
+                    </p>
                   </div>
                 </div>
-                <label className="field" htmlFor="changes-mfa-code">
-                  <span className="field-label">身份验证器动态码</span>
-                  <input
-                    ref={mfaInputRef}
-                    id="changes-mfa-code"
-                    data-autofocus={requiresMfa ? true : undefined}
-                    className="input mono changes-mfa-input"
-                    type="text"
-                    name="totpCode"
-                    value={mfaCode}
-                    onChange={(event) => {
-                      setMfaCode(event.target.value.replace(/\D/g, '').slice(0, 6));
-                      if (mfaError) setMfaError(null);
-                    }}
-                    placeholder="000000"
-                    inputMode="numeric"
-                    pattern="[0-9]*"
-                    maxLength={6}
-                    autoComplete="one-time-code"
-                    aria-label="变更确认动态码"
-                    aria-invalid={Boolean(mfaError)}
-                    spellCheck={false}
-                    autoCorrect="off"
-                    disabled={submitting}
-                  />
-                </label>
+                {!stepUpMethods.loaded ? (
+                  <div className="changes-mfa-loading" role="status">
+                    <Spinner size={15} /> 正在检查可用的验证方式…
+                  </div>
+                ) : (
+                  <>
+                    {stepUpMethods.totp && (
+                      <label className="field" htmlFor="changes-mfa-code">
+                        <span className="field-label">身份验证器动态码</span>
+                        <input
+                          ref={mfaInputRef}
+                          id="changes-mfa-code"
+                          data-autofocus={stepUpMethods.totp ? true : undefined}
+                          className="input mono changes-mfa-input"
+                          type="text"
+                          name="totpCode"
+                          value={mfaCode}
+                          onChange={(event) => {
+                            setMfaCode(event.target.value.replace(/\D/g, '').slice(0, 6));
+                            if (mfaError) setMfaError(null);
+                          }}
+                          placeholder="000000"
+                          inputMode="numeric"
+                          pattern="[0-9]*"
+                          maxLength={6}
+                          autoComplete="one-time-code"
+                          aria-label="变更确认动态码"
+                          aria-invalid={Boolean(mfaError)}
+                          spellCheck={false}
+                          autoCorrect="off"
+                          disabled={submitting}
+                        />
+                      </label>
+                    )}
+                    {stepUpMethods.passkey && stepUpMethods.totp && (
+                      <div className="changes-mfa-passkey-alt">
+                        <button
+                          id="changes-mfa-passkey-button"
+                          type="button"
+                          className="btn btn-secondary changes-mfa-passkey-button"
+                          onClick={() => void handlePasskeyApply()}
+                          disabled={submitting}
+                        >
+                          {submitting && activeMfaMethod === 'passkey' ? <Spinner size={15} /> : <Fingerprint size={15} />}
+                          {submitting && activeMfaMethod === 'passkey' ? '正在验证通行密钥…' : '验证通行密钥并应用'}
+                        </button>
+                        <p className="changes-mfa-passkey-hint">或使用已注册的通行密钥完成验证；核验结果仅对本次应用生效。</p>
+                      </div>
+                    )}
+                    {stepUpMethods.passkey && !stepUpMethods.totp && (
+                      <div className="changes-mfa-passkey-note">
+                        <Fingerprint size={16} aria-hidden="true" />
+                        <span>将使用已注册的通行密钥验证身份。点击“验证通行密钥并应用”后，请按浏览器或系统提示完成验证。</span>
+                      </div>
+                    )}
+                    {!stepUpMethods.totp && !stepUpMethods.passkey && (
+                      <div className="changes-mfa-unavailable" role="note">
+                        <ShieldAlert size={16} aria-hidden="true" />
+                        <span>未找到可用的身份验证器或通行密钥。请先在“账户安全”中完成绑定；如刚更改过认证方式，请重新打开本窗口。</span>
+                      </div>
+                    )}
+                  </>
+                )}
                 {mfaError && (
                   <div className="changes-mfa-error" role="alert">
                     {mfaError}

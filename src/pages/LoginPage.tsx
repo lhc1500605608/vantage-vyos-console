@@ -2,175 +2,72 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
 import {
   ArrowRight,
+  Building2,
   Eye,
   EyeOff,
+  Fingerprint,
   FlaskConical,
   KeyRound,
+  LifeBuoy,
+  LoaderCircle,
   LockKeyhole,
   Moon,
   ShieldCheck,
   Smartphone,
-  Sparkles,
   Sun,
   UserRound,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
-import { ApiRequestError, errorMessage } from '../api';
-import { Notice, Spinner } from '../components/ui';
+import { api, ApiRequestError, errorMessage } from '../api';
 import { formatCountdown, roleLabel } from '../lib/format';
+import {
+  isCompleteRecoveryCode,
+  normalizeRecoveryCodeInput,
+  passkeyErrorMessage,
+  type MfaMethod,
+  type OidcStatus,
+  type WebauthnStatus,
+} from '../lib/passkeys';
 import type { Role } from '../../shared/types';
 import { safeInternalPath } from '../../shared/navigation';
-
-function LoginShowcase() {
-  return (
-    <section className="login-showcase" aria-label="产品介绍">
-      <div className="showcase-grid" aria-hidden="true" />
-      <div className="showcase-glow showcase-glow-a" aria-hidden="true" />
-      <div className="showcase-glow showcase-glow-b" aria-hidden="true" />
-
-      <div className="showcase-brand">
-        <span className="brand-mark">
-          <svg viewBox="0 0 36 36" width="36" height="36">
-            <rect width="36" height="36" rx="11" fill="url(#loginBrandGradient)" />
-            <defs>
-              <linearGradient id="loginBrandGradient" x1="0" y1="0" x2="36" y2="36" gradientUnits="userSpaceOnUse">
-                <stop stopColor="#d7fa7d" />
-                <stop offset="1" stopColor="#54d4a4" />
-              </linearGradient>
-            </defs>
-            <path d="M9.5 23.5c5.3-.6 4.1-10.7 10.6-10.7h5.3" fill="none" stroke="#0c241c" strokeWidth="2.8" strokeLinecap="round" />
-            <circle cx="9.5" cy="23.5" r="3" fill="#0c241c" />
-            <circle cx="25.7" cy="12.8" r="3" fill="#0c241c" />
-            <circle cx="17.8" cy="17.8" r="1.9" fill="#0c241c" />
-          </svg>
-        </span>
-        <div>
-          <strong>Vantage</strong>
-          <span>VYOS NETWORK CONSOLE</span>
-        </div>
-      </div>
-
-      <div className="showcase-copy">
-        <div className="showcase-kicker">
-          <Sparkles size={14} />
-          <span>为 VyOS 而生的可视化网络控制台</span>
-        </div>
-        <h1>
-          看清每一段流量，
-          <br />
-          掌控<span>每一次变更</span>。
-        </h1>
-        <p>把 OpenWrt 的直观、iKuai 的全面与企业级的安全审计，<br />带到 VyOS 的终端世界里。</p>
-      </div>
-
-      <div className="showcase-visual" aria-hidden="true">
-        <div className="visual-chip chip-throughput">
-          <span className="chip-label">实时吞吐</span>
-          <strong>684.2 <small>Mbps</small></strong>
-          <svg width="112" height="24" viewBox="0 0 112 24">
-            <path d="M2 19 C 14 18, 17 11, 30 13 S 48 20, 60 12 S 78 4, 89 8 S 101 6, 110 3" fill="none" stroke="#c8f16a" strokeWidth="2.2" strokeLinecap="round" />
-          </svg>
-        </div>
-        <div className="visual-chip chip-blocked">
-          <span className="chip-icon"><ShieldCheck size={16} /></span>
-          <div>
-            <span className="chip-label">威胁拦截</span>
-            <strong>已阻断 <small>C2 外联</small></strong>
-          </div>
-          <span className="chip-live-dot" />
-        </div>
-
-        <svg className="topology-svg" viewBox="0 0 560 330">
-          <defs>
-            <radialGradient id="gatewayGlow" cx="50%" cy="50%" r="50%">
-              <stop offset="0%" stopColor="#77e2b7" stopOpacity="0.7" />
-              <stop offset="100%" stopColor="#77e2b7" stopOpacity="0" />
-            </radialGradient>
-            <linearGradient id="gatewayFill" x1="0" y1="0" x2="1" y2="1">
-              <stop stopColor="#d7fa7d" />
-              <stop offset="1" stopColor="#4ed0a1" />
-            </linearGradient>
-          </defs>
-          <g className="topo-lines">
-            <path d="M429 128 C 380 137, 340 154, 303 167" className="topo-base" />
-            <path d="M429 128 C 380 137, 340 154, 303 167" className="topo-flow" />
-            <path d="M237 201 C 202 230, 170 258, 130 274" className="topo-base" />
-            <path d="M237 201 C 202 230, 170 258, 130 274" className="topo-flow topo-delay-1" />
-            <path d="M270 218 C 271 234, 279 250, 281 264" className="topo-base" />
-            <path d="M270 218 C 271 234, 279 250, 281 264" className="topo-flow topo-delay-2" />
-            <path d="M300 200 C 341 224, 385 258, 428 271" className="topo-base" />
-            <path d="M300 200 C 341 224, 385 258, 428 271" className="topo-flow topo-delay-3" />
-          </g>
-          <circle cx="268" cy="178" r="84" fill="url(#gatewayGlow)" />
-          <circle cx="268" cy="178" r="59" fill="none" stroke="rgba(200,241,106,.15)" strokeWidth="1" strokeDasharray="3 6" />
-          <circle cx="268" cy="178" r="38" fill="url(#gatewayFill)" />
-          <path d="M268 160l14 6v11c0 10-6 17-14 21-8-4-14-11-14-21v-11l14-6z" fill="#0c231c" />
-          <path d="M261.5 179.5l4.5 4.5 8.5-9" fill="none" stroke="#c8f16a" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
-          {/* WAN */}
-          <circle cx="451" cy="116" r="27" fill="rgba(255,255,255,.065)" stroke="rgba(255,255,255,.17)" />
-          <path d="M440 117a12 12 0 0122 0M451 111v7M445 119h14" stroke="#b9d8ca" strokeWidth="1.6" fill="none" strokeLinecap="round" />
-          <text x="451" y="157" textAnchor="middle" className="topo-label">WAN · 主线路</text>
-          <text x="451" y="172" textAnchor="middle" className="topo-sublabel">203.0.113.42</text>
-          {/* Client nodes */}
-          <g>
-            <circle cx="112" cy="285" r="21" fill="rgba(255,255,255,.065)" stroke="rgba(255,255,255,.15)" />
-            <rect x="104" y="279" width="16" height="11" rx="2" stroke="#b9d8ca" strokeWidth="1.5" fill="none" />
-            <path d="M109 294h6" stroke="#b9d8ca" strokeWidth="1.5" strokeLinecap="round" />
-            <text x="112" y="323" textAnchor="middle" className="topo-sublabel">办公网 · 10.10.10.0/24</text>
-          </g>
-          <g>
-            <circle cx="281" cy="285" r="21" fill="rgba(255,255,255,.065)" stroke="rgba(255,255,255,.15)" />
-            <rect x="273" y="276" width="16" height="18" rx="3" stroke="#b9d8ca" strokeWidth="1.5" fill="none" />
-            <circle cx="281" cy="290" r="1.2" fill="#b9d8ca" />
-            <text x="281" y="323" textAnchor="middle" className="topo-sublabel">访客与 IoT · 10.20.30.0/24</text>
-          </g>
-          <g>
-            <circle cx="448" cy="284" r="21" fill="rgba(255,255,255,.065)" stroke="rgba(255,255,255,.15)" />
-            <rect x="438" y="277" width="20" height="7" rx="1.5" stroke="#b9d8ca" strokeWidth="1.5" fill="none" />
-            <rect x="438" y="286" width="20" height="7" rx="1.5" stroke="#b9d8ca" strokeWidth="1.5" fill="none" />
-            <circle cx="441.5" cy="280.5" r="1" fill="#b9d8ca" />
-            <circle cx="441.5" cy="289.5" r="1" fill="#b9d8ca" />
-            <text x="448" y="322" textAnchor="middle" className="topo-sublabel">DMZ · 172.16.30.0/24</text>
-          </g>
-          <g>
-            <rect x="202" y="62" width="132" height="22" rx="11" fill="rgba(200,241,106,.1)" stroke="rgba(200,241,106,.22)" />
-            <circle cx="216" cy="73" r="3" fill="#c8f16a" />
-            <text x="226" y="77" className="topo-label topo-label-light">edge-gw-01 · 在线</text>
-          </g>
-        </svg>
-      </div>
-
-      <div className="showcase-features">
-        <div>
-          <span>01</span>
-          <strong>全链路流量审计</strong>
-          <p>会话、应用、域名与风险标签统一检索与导出。</p>
-        </div>
-        <div>
-          <span>02</span>
-          <strong>高级防火墙与封禁</strong>
-          <p>规则可视化编排，终端隔离与威胁源一键封禁。</p>
-        </div>
-        <div>
-          <span>03</span>
-          <strong>可回滚的安全变更</strong>
-          <p>暂存、差异预览、限时确认，超时自动回滚。</p>
-        </div>
-      </div>
-    </section>
-  );
-}
+import '../styles/identity.css';
 
 const ROLE_ACCENTS: Record<Role, string> = { admin: 'admin', operator: 'operator', viewer: 'viewer' };
+
+const METHOD_LABELS: Record<MfaMethod, string> = {
+  totp: '身份验证器动态码',
+  passkey: '通行密钥',
+  recovery: '恢复码',
+};
+
+type MfaStage = 'totp' | 'recovery' | 'passkey';
 
 interface MfaChallengeState {
   token: string;
   expiresAt: number;
+  methods: MfaMethod[];
+}
+
+function initialMfaStage(methods: MfaMethod[]): MfaStage {
+  if (methods.includes('totp')) return 'totp';
+  if (methods.includes('recovery')) return 'recovery';
+  return 'passkey';
 }
 
 export function LoginPage() {
-  const { user, meta, loading, loadError, login, completeMfaLogin, reload } = useAuth();
+  const {
+    user,
+    meta,
+    loading,
+    loadError,
+    login,
+    completeMfaLogin,
+    completeRecoveryLogin,
+    completePasskeyLogin,
+    loginWithPasskey,
+    reload,
+  } = useAuth();
   const toast = useToast();
   const location = useLocation();
   const [username, setUsername] = useState('');
@@ -178,15 +75,55 @@ export function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [ssoError, setSsoError] = useState(() => new URLSearchParams(location.search).has('sso_error'));
+  const [webauthnEnabled, setWebauthnEnabled] = useState(false);
+  const [oidc, setOidc] = useState<{ label: string } | null>(null);
   const [challenge, setChallenge] = useState<MfaChallengeState | null>(null);
+  const [mfaStage, setMfaStage] = useState<MfaStage>('totp');
   const [totpCode, setTotpCode] = useState('');
   const [totpError, setTotpError] = useState<string | null>(null);
   const [totpSubmitting, setTotpSubmitting] = useState(false);
+  const [recoveryCode, setRecoveryCode] = useState('');
+  const [recoveryError, setRecoveryError] = useState<string | null>(null);
+  const [recoverySubmitting, setRecoverySubmitting] = useState(false);
+  const [passkeyError, setPasskeyError] = useState<string | null>(null);
+  const [passkeySubmitting, setPasskeySubmitting] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const totpBusyRef = useRef(false);
+  const recoveryBusyRef = useRef(false);
+  const passkeyBusyRef = useRef(false);
   const totpInputRef = useRef<HTMLInputElement>(null);
+  const recoveryInputRef = useRef<HTMLInputElement>(null);
   const usernameRef = useRef<HTMLInputElement>(null);
   const [theme, setTheme] = useState<'light' | 'dark'>(() => (document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'));
+
+  useEffect(() => {
+    setSsoError(new URLSearchParams(location.search).has('sso_error'));
+  }, [location.search]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let cancelled = false;
+    const loadCapabilities = async () => {
+      const [webauthnResult, oidcResult] = await Promise.allSettled([
+        api<WebauthnStatus>('/auth/webauthn/status', { signal: controller.signal }),
+        api<OidcStatus>('/auth/oidc/status', { signal: controller.signal }),
+      ]);
+      if (cancelled) return;
+      if (webauthnResult.status === 'fulfilled') setWebauthnEnabled(webauthnResult.value?.enabled === true);
+      if (oidcResult.status === 'fulfilled' && oidcResult.value?.enabled === true) {
+        const rawLabel = typeof oidcResult.value.label === 'string' ? oidcResult.value.label.trim().slice(0, 40) : '';
+        setOidc({ label: rawLabel || '企业 SSO' });
+      } else {
+        setOidc(null);
+      }
+    };
+    void loadCapabilities();
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, []);
 
   useEffect(() => {
     if (!challenge) return;
@@ -197,9 +134,12 @@ export function LoginPage() {
 
   useEffect(() => {
     if (!challenge) return;
-    const timer = window.setTimeout(() => totpInputRef.current?.focus(), 70);
+    const timer = window.setTimeout(() => {
+      if (mfaStage === 'totp') totpInputRef.current?.focus();
+      else if (mfaStage === 'recovery') recoveryInputRef.current?.focus();
+    }, 70);
     return () => window.clearTimeout(timer);
-  }, [challenge]);
+  }, [challenge, mfaStage]);
 
   const toggleTheme = () => {
     const next = theme === 'dark' ? 'light' : 'dark';
@@ -213,11 +153,28 @@ export function LoginPage() {
   };
 
   if (user) {
+    if (user.mfaEnrollmentRequired) return <Navigate to="/account/security" replace />;
     const state = location.state as { from?: unknown } | null;
     const candidate = safeInternalPath(state?.from);
     const target = candidate === '/login' ? '/' : candidate;
     return <Navigate to={target} replace />;
   }
+
+  const resetMfaState = () => {
+    setChallenge(null);
+    setMfaStage('totp');
+    setTotpCode('');
+    setTotpError(null);
+    setRecoveryCode('');
+    setRecoveryError(null);
+    setPasskeyError(null);
+  };
+
+  const handleInvalidChallenge = () => {
+    resetMfaState();
+    setError('验证已失效或过期，请重新输入用户名和密码登录。');
+    window.setTimeout(() => usernameRef.current?.focus(), 70);
+  };
 
   const doLogin = async (name: string, secret: string, demoKey?: string) => {
     if (!name.trim() || !secret) {
@@ -226,16 +183,21 @@ export function LoginPage() {
     }
     setSubmitting(demoKey ?? 'form');
     setError(null);
+    setSsoError(false);
     try {
       const result = await login(name.trim(), secret);
       if (result.status === 'mfa_required') {
-        // Drop the password from component state; only the opaque challenge is kept in memory.
+        // Drop the password from component state; only the opaque challenge stays in memory.
         setPassword('');
         setShowPassword(false);
         setTotpCode('');
         setTotpError(null);
+        setRecoveryCode('');
+        setRecoveryError(null);
+        setPasskeyError(null);
         setNow(Date.now());
-        setChallenge({ token: result.challengeToken, expiresAt: result.expiresAt });
+        setMfaStage(initialMfaStage(result.methods));
+        setChallenge({ token: result.challengeToken, expiresAt: result.expiresAt, methods: result.methods });
         return;
       }
       toast.success(`欢迎回来，${result.user.displayName}。`, '登录成功');
@@ -251,19 +213,52 @@ export function LoginPage() {
     void doLogin(username, password);
   };
 
+  const handlePasskeyLogin = async () => {
+    if (submitting) return;
+    setSubmitting('passkey');
+    setError(null);
+    setSsoError(false);
+    try {
+      const loggedIn = await loginWithPasskey();
+      toast.success(`欢迎回来，${loggedIn.displayName}。`, '登录成功');
+    } catch (err) {
+      setError(passkeyErrorMessage(err));
+    } finally {
+      setSubmitting(null);
+    }
+  };
+
+  const handleSsoLogin = () => {
+    if (submitting || !oidc) return;
+    setError(null);
+    setSsoError(false);
+    try {
+      window.location.assign('/api/auth/oidc/start');
+    } catch {
+      setError('无法跳转到单点登录，请稍后重试或使用本地账号。');
+    }
+  };
+
   const backToCredentials = () => {
-    if (totpBusyRef.current) return;
-    setChallenge(null);
-    setTotpCode('');
-    setTotpError(null);
+    if (totpBusyRef.current || recoveryBusyRef.current || passkeyBusyRef.current) return;
+    resetMfaState();
     setPassword('');
     setError(null);
+    setSsoError(false);
     window.setTimeout(() => usernameRef.current?.focus(), 70);
+  };
+
+  const switchMfaStage = (stage: MfaStage) => {
+    if (totpBusyRef.current || recoveryBusyRef.current || passkeyBusyRef.current) return;
+    setMfaStage(stage);
+    setTotpError(null);
+    setRecoveryError(null);
+    setPasskeyError(null);
   };
 
   const handleTotpSubmit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!challenge || totpBusyRef.current) return;
+    if (!challenge || mfaStage !== 'totp' || totpBusyRef.current || recoveryBusyRef.current || passkeyBusyRef.current) return;
     if (Date.now() >= challenge.expiresAt) {
       setTotpError('验证已超时，请返回登录重新输入用户名和密码。');
       return;
@@ -277,18 +272,15 @@ export function LoginPage() {
     totpBusyRef.current = true;
     setTotpSubmitting(true);
     setTotpError(null);
+    setPasskeyError(null);
     try {
       const loggedIn = await completeMfaLogin(challenge.token, code);
-      setChallenge(null);
-      setTotpCode('');
+      resetMfaState();
       toast.success(`欢迎回来，${loggedIn.displayName}。`, '登录成功');
     } catch (err) {
       setTotpCode('');
       if (err instanceof ApiRequestError && err.code === 'MFA_CHALLENGE_INVALID') {
-        setChallenge(null);
-        setTotpError(null);
-        setError('动态码验证已失效或过期，请重新输入用户名和密码登录。');
-        window.setTimeout(() => usernameRef.current?.focus(), 70);
+        handleInvalidChallenge();
       } else {
         setTotpError(errorMessage(err));
         window.setTimeout(() => totpInputRef.current?.focus(), 40);
@@ -299,73 +291,185 @@ export function LoginPage() {
     }
   };
 
+  const handleRecoverySubmit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!challenge || mfaStage !== 'recovery' || totpBusyRef.current || recoveryBusyRef.current || passkeyBusyRef.current) return;
+    if (Date.now() >= challenge.expiresAt) {
+      setRecoveryError('验证已超时，请返回登录重新输入用户名和密码。');
+      return;
+    }
+    const code = normalizeRecoveryCodeInput(recoveryCode);
+    if (!isCompleteRecoveryCode(code)) {
+      setRecoveryError('请输入完整的 12 位恢复码，格式为 XXXX-XXXX-XXXX。');
+      recoveryInputRef.current?.focus();
+      return;
+    }
+    recoveryBusyRef.current = true;
+    setRecoverySubmitting(true);
+    setRecoveryError(null);
+    setPasskeyError(null);
+    try {
+      const loggedIn = await completeRecoveryLogin(challenge.token, code);
+      resetMfaState();
+      toast.success(`欢迎回来，${loggedIn.displayName}。`, '登录成功');
+    } catch (err) {
+      setRecoveryCode('');
+      if (err instanceof ApiRequestError && err.code === 'MFA_CHALLENGE_INVALID') {
+        handleInvalidChallenge();
+      } else {
+        setRecoveryError(errorMessage(err));
+        window.setTimeout(() => recoveryInputRef.current?.focus(), 40);
+      }
+    } finally {
+      recoveryBusyRef.current = false;
+      setRecoverySubmitting(false);
+    }
+  };
+
+  const handlePasskeyVerify = async () => {
+    if (!challenge || totpBusyRef.current || recoveryBusyRef.current || passkeyBusyRef.current) return;
+    if (Date.now() >= challenge.expiresAt) {
+      setPasskeyError('验证已超时，请返回登录重新输入用户名和密码。');
+      return;
+    }
+    passkeyBusyRef.current = true;
+    setPasskeySubmitting(true);
+    setPasskeyError(null);
+    try {
+      const loggedIn = await completePasskeyLogin(challenge.token);
+      resetMfaState();
+      toast.success(`欢迎回来，${loggedIn.displayName}。`, '登录成功');
+    } catch (err) {
+      if (err instanceof ApiRequestError && err.code === 'MFA_CHALLENGE_INVALID') {
+        handleInvalidChallenge();
+      } else {
+        setPasskeyError(passkeyErrorMessage(err));
+      }
+    } finally {
+      passkeyBusyRef.current = false;
+      setPasskeySubmitting(false);
+    }
+  };
+
+  const methods = challenge?.methods ?? [];
+  const hasTotp = methods.includes('totp');
+  const hasRecovery = methods.includes('recovery');
+  const hasPasskey = methods.includes('passkey');
+  const mfaBusy = totpSubmitting || recoverySubmitting || passkeySubmitting;
   const totpRemaining = challenge ? Math.max(0, challenge.expiresAt - now) : 0;
-  const totpExpired = Boolean(challenge && totpRemaining <= 0);
+  const challengeExpired = Boolean(challenge && totpRemaining <= 0);
+  const challengeDescription = !challenge
+    ? ''
+    : mfaStage === 'totp'
+      ? '该账号已启用双因素认证。请输入身份验证器中显示的 6 位动态码，或选择其他可用的验证方式。'
+      : mfaStage === 'recovery'
+        ? '请输入一枚尚未使用的恢复码。每枚恢复码仅可使用一次，成功登录后立即失效。'
+        : '该账号要求使用已注册的通行密钥完成验证。点击“使用通行密钥验证”，并按浏览器或系统提示操作。';
+  const loginMethods = ['本地账号', webauthnEnabled ? '通行密钥' : null, oidc ? oidc.label : null].filter(Boolean).join(' · ');
 
   return (
-    <div className="login-page">
-      <LoginShowcase />
-      <section className="login-panel">
-        <button type="button" className="login-theme-toggle" onClick={toggleTheme} aria-label="切换外观主题" title="切换外观主题">
-          {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
-        </button>
-        <div className="login-box">
-          <div className="login-mobile-brand">
-            <span className="brand-mark">
-              <svg viewBox="0 0 36 36" width="34" height="34">
-                <rect width="36" height="36" rx="11" fill="url(#loginMobileBrandGradient)" />
-                <defs>
-                  <linearGradient id="loginMobileBrandGradient" x1="0" y1="0" x2="36" y2="36" gradientUnits="userSpaceOnUse">
-                    <stop stopColor="#d7fa7d" />
-                    <stop offset="1" stopColor="#54d4a4" />
-                  </linearGradient>
-                </defs>
-                <path d="M9.5 23.5c5.3-.6 4.1-10.7 10.6-10.7h5.3" fill="none" stroke="#0c241c" strokeWidth="2.8" strokeLinecap="round" />
-                <circle cx="9.5" cy="23.5" r="3" fill="#0c241c" />
-                <circle cx="25.7" cy="12.8" r="3" fill="#0c241c" />
-              </svg>
-            </span>
+    <div className="login-page identity-login">
+      <aside className="identity-login-rail" aria-label="访问说明">
+        <div className="identity-login-brand">
+          <span className="identity-brand-mark" aria-hidden="true"><ShieldCheck size={20} strokeWidth={2.1} /></span>
+          <div>
             <strong>Vantage</strong>
+            <span className="identity-login-brand-caption">VYOS NETWORK CONSOLE</span>
           </div>
+        </div>
 
+        <div className="identity-login-rail-copy">
+          <span className="identity-kicker">SECURE ACCESS · 受控访问</span>
+          <h1>VyOS 网络控制台</h1>
+          <p>面向网络运营的受控管理入口。完成身份验证后，方可访问设备状态、策略配置与操作审计。</p>
+        </div>
+
+        <dl className="identity-login-facts">
+          <div>
+            <dt>访问模式</dt>
+            <dd>{meta ? (meta.mode === 'live' ? '实时设备模式' : '演示环境') : '正在检测…'}</dd>
+          </div>
+          <div>
+            <dt>可用登录方式</dt>
+            <dd>{loginMethods}</dd>
+          </div>
+          <div>
+            <dt>会话保护</dt>
+            <dd>HttpOnly Cookie · CSRF 校验 · 操作审计</dd>
+          </div>
+        </dl>
+
+        <p className="identity-login-rail-foot">Vantage · edge-gw-01</p>
+      </aside>
+
+      <main className="identity-login-main">
+        <div className="identity-login-topbar">
+          <span className="identity-login-context"><LockKeyhole size={14} aria-hidden="true" /> 身份验证</span>
+          <button type="button" className="identity-theme-toggle" onClick={toggleTheme} aria-label="切换外观主题" title="切换外观主题">
+            {theme === 'dark' ? <Sun size={17} aria-hidden="true" /> : <Moon size={17} aria-hidden="true" />}
+          </button>
+        </div>
+
+        <div className="login-box identity-auth-card">
           <div className="login-heading">
-            <div className="eyebrow">{challenge ? 'TWO-FACTOR VERIFICATION · TOTP' : 'SECURE ACCESS'}</div>
+            <div className="eyebrow">{challenge ? 'TWO-FACTOR VERIFICATION · MFA' : 'SECURE ACCESS'}</div>
             <h2>{challenge ? '双因素验证' : '登录控制台'}</h2>
             <p>
               {challenge
-                ? '该账号已启用双因素认证（TOTP）。请输入身份验证器中显示的 6 位动态码以完成登录。'
+                ? challengeDescription
                 : meta?.mode === 'live'
                   ? '当前为实时设备模式。请使用部署时配置的管理员账号登录。'
                   : '进入 edge-gw-01 的网络运营工作台。'}
             </p>
+            {challenge && (
+              <div className="identity-mfa-methods" aria-label="可用验证方式">
+                <span className="identity-mfa-methods-label">可用方式</span>
+                <div className="identity-mfa-method-tags">
+                  {methods.map((method) => (
+                    <span key={method} className="identity-tag is-muted">{METHOD_LABELS[method]}</span>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
 
           {loading && (
-            <div className="login-loading">
-              <Spinner size={20} />
+            <div className="identity-login-loading" role="status">
+              <LoaderCircle size={18} className="identity-spin" aria-hidden="true" />
               <span>正在准备工作台…</span>
             </div>
           )}
 
           {!loading && loadError && (
-            <Notice tone="danger" title="无法连接控制台服务">
-              {loadError}
-              <button type="button" className="btn btn-secondary btn-sm login-retry" onClick={() => void reload()}>
-                重新连接
-              </button>
-            </Notice>
+            <div className="identity-inline-alert is-danger identity-load-error" role="alert">
+              <ShieldCheck size={16} aria-hidden="true" />
+              <div className="identity-alert-content">
+                <div>
+                  <strong>无法连接控制台服务</strong>
+                  <p>{loadError}</p>
+                </div>
+                <button type="button" className="id-btn secondary id-btn-sm login-retry" onClick={() => void reload()}>
+                  重新连接
+                </button>
+              </div>
+            </div>
           )}
 
           {!loading && !loadError && !challenge && (
             <>
               <form className="login-form" onSubmit={handleSubmit} noValidate>
-                <label className="field">
-                  <span className="field-label">用户名</span>
-                  <span className="input-with-icon">
-                    <UserRound size={16} />
+                {ssoError && (
+                  <div className="login-error" role="alert">单点登录未完成，请重试或使用本地账号。</div>
+                )}
+                <div className="id-field">
+                  <label className="id-field-label" htmlFor="login-username">用户名</label>
+                  <span className="id-input-wrap">
+                    <span className="id-input-icon" aria-hidden="true"><UserRound size={16} /></span>
                     <input
                       ref={usernameRef}
+                      id="login-username"
                       data-autofocus
+                      className="id-input"
                       type="text"
                       name="username"
                       value={username}
@@ -376,12 +480,14 @@ export function LoginPage() {
                       disabled={Boolean(submitting)}
                     />
                   </span>
-                </label>
-                <label className="field">
-                  <span className="field-label">密码</span>
-                  <span className="input-with-icon">
-                    <LockKeyhole size={16} />
+                </div>
+                <div className="id-field">
+                  <label className="id-field-label" htmlFor="login-password">密码</label>
+                  <span className="id-input-wrap has-action">
+                    <span className="id-input-icon" aria-hidden="true"><LockKeyhole size={16} /></span>
                     <input
+                      id="login-password"
+                      className="id-input"
                       type={showPassword ? 'text' : 'password'}
                       name="password"
                       value={password}
@@ -392,15 +498,15 @@ export function LoginPage() {
                     />
                     <button
                       type="button"
-                      className="input-icon-button"
+                      className="id-input-action"
                       onClick={() => setShowPassword((value) => !value)}
                       aria-label={showPassword ? '隐藏密码' : '显示密码'}
-                      tabIndex={-1}
+                      disabled={Boolean(submitting)}
                     >
-                      {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                      {showPassword ? <EyeOff size={16} aria-hidden="true" /> : <Eye size={16} aria-hidden="true" />}
                     </button>
                   </span>
-                </label>
+                </div>
 
                 {error && (
                   <div className="login-error" role="alert">
@@ -408,12 +514,42 @@ export function LoginPage() {
                   </div>
                 )}
 
-                <button type="submit" className="btn btn-primary login-submit" disabled={Boolean(submitting)}>
-                  {submitting === 'form' ? <Spinner size={16} /> : <ShieldCheck size={16} />}
+                <button type="submit" className="id-btn primary id-btn-block login-submit" disabled={Boolean(submitting)}>
+                  {submitting === 'form' ? <LoaderCircle size={16} className="identity-spin" aria-hidden="true" /> : <ShieldCheck size={16} aria-hidden="true" />}
                   {submitting === 'form' ? '正在验证身份…' : '安全登录'}
-                  {!submitting && <ArrowRight size={16} className="login-submit-arrow" />}
+                  {!submitting && <ArrowRight size={16} className="login-submit-trail" aria-hidden="true" />}
                 </button>
               </form>
+
+              {(webauthnEnabled || oidc) && (
+                <div className="identity-login-alt">
+                  <div className="identity-login-alt-label">其他验证方式</div>
+                  <div className="identity-login-alt-buttons">
+                    {webauthnEnabled && (
+                      <button
+                        type="button"
+                        className="id-btn secondary id-btn-block login-alt-button login-passkey-button"
+                        onClick={() => void handlePasskeyLogin()}
+                        disabled={Boolean(submitting)}
+                      >
+                        {submitting === 'passkey' ? <LoaderCircle size={16} className="identity-spin" aria-hidden="true" /> : <Fingerprint size={16} aria-hidden="true" />}
+                        {submitting === 'passkey' ? '正在等待通行密钥验证…' : '使用通行密钥登录'}
+                      </button>
+                    )}
+                    {oidc && (
+                      <button
+                        type="button"
+                        className="id-btn secondary id-btn-block login-alt-button login-sso-button"
+                        onClick={handleSsoLogin}
+                        disabled={Boolean(submitting)}
+                      >
+                        <Building2 size={16} aria-hidden="true" />
+                        {`使用 ${oidc.label} 登录`}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {meta?.mode === 'demo' && meta.demoAccounts && (
                 <div className="demo-login">
@@ -430,17 +566,17 @@ export function LoginPage() {
                         disabled={Boolean(submitting)}
                         data-testid={`demo-login-${account.username}`}
                       >
-                        <span className="demo-account-avatar">{account.displayName.slice(0, 1)}</span>
+                        <span className="demo-account-avatar" aria-hidden="true">{account.displayName.slice(0, 1)}</span>
                         <span className="demo-account-copy">
                           <strong>{roleLabel(account.role)} · {account.displayName}</strong>
-                          <span className="mono">{account.username} / {account.password}</span>
+                          <span className="id-mono">{account.username} / {account.password}</span>
                         </span>
-                        {submitting === account.username ? <Spinner size={15} /> : <ArrowRight size={15} className="demo-account-arrow" />}
+                        {submitting === account.username ? <LoaderCircle size={15} className="identity-spin" aria-hidden="true" /> : <ArrowRight size={15} className="demo-account-arrow" aria-hidden="true" />}
                       </button>
                     ))}
                   </div>
                   <p className="demo-login-hint">
-                    <FlaskConical size={13} />
+                    <FlaskConical size={13} aria-hidden="true" />
                     演示账号仅用于本地体验，所有数据均为模拟；不会连接真实网络设备。
                   </p>
                 </div>
@@ -449,78 +585,196 @@ export function LoginPage() {
           )}
 
           {!loading && !loadError && challenge && (
-            <form className="login-form login-totp-form" onSubmit={(event) => void handleTotpSubmit(event)} noValidate>
-              <div className="login-totp-intro">
-                <span className="login-totp-icon" aria-hidden="true"><Smartphone size={18} /></span>
-                <div>
-                  <strong>身份验证器动态码</strong>
-                  <p>打开 Google Authenticator、Microsoft Authenticator 等身份验证器应用，输入为 Vantage 账号生成的 6 位动态码。动态码每 30 秒刷新一次，每个动态码仅可使用一次。</p>
-                </div>
-              </div>
-              <label className="field" htmlFor="login-totp-code">
-                <span className="field-label">6 位动态验证码</span>
-                <span className="input-with-icon login-totp-input">
-                  <KeyRound size={16} />
-                  <input
-                    ref={totpInputRef}
-                    id="login-totp-code"
-                    data-autofocus
-                    type="text"
-                    name="totp"
-                    value={totpCode}
-                    onChange={(event) => {
-                      setTotpCode(event.target.value.replace(/\D/g, '').slice(0, 6));
-                      if (totpError) setTotpError(null);
-                    }}
-                    placeholder="000000"
-                    inputMode="numeric"
-                    pattern="[0-9]*"
-                    maxLength={6}
-                    autoComplete="one-time-code"
-                    autoFocus
-                    spellCheck={false}
-                    autoCorrect="off"
-                    aria-describedby="login-totp-hint"
-                    aria-invalid={Boolean(totpError) || totpExpired}
-                    disabled={totpSubmitting || totpExpired}
-                  />
-                </span>
-              </label>
-              <p className="login-totp-hint" id="login-totp-hint">
-                {totpExpired ? (
-                  <>验证窗口已过期，请返回登录重新输入用户名和密码。</>
-                ) : (
-                  <>验证窗口剩余 <strong className="mono">{formatCountdown(totpRemaining)}</strong>；动态码或绑定密钥请勿透露给任何人。</>
-                )}
-              </p>
-
-              {totpExpired ? (
+            <div className="login-mfa">
+              {challengeExpired && (
                 <div className="login-error" role="alert">
                   验证已超时，请返回登录重新输入用户名和密码。
                 </div>
-              ) : totpError ? (
-                <div className="login-error" role="alert">
-                  {totpError}
-                </div>
-              ) : null}
+              )}
 
-              <button type="submit" className="btn btn-primary login-submit" disabled={totpSubmitting || totpExpired}>
-                {totpSubmitting ? <Spinner size={16} /> : <ShieldCheck size={16} />}
-                {totpSubmitting ? '正在验证动态码…' : '验证并登录'}
-                {!totpSubmitting && <ArrowRight size={16} className="login-submit-arrow" />}
-              </button>
-              <button type="button" className="btn btn-secondary login-totp-back" onClick={backToCredentials} disabled={totpSubmitting}>
+              {mfaStage === 'totp' && hasTotp && (
+                <form className="login-form login-mfa-form" onSubmit={(event) => void handleTotpSubmit(event)} noValidate>
+                  <div className="identity-mfa-intro">
+                    <span className="identity-mfa-intro-icon" aria-hidden="true"><Smartphone size={18} /></span>
+                    <div>
+                      <strong>身份验证器动态码</strong>
+                      <p>打开 Google Authenticator、Microsoft Authenticator 等身份验证器应用，输入为 Vantage 账号生成的 6 位动态码。动态码每 30 秒刷新一次，每个动态码仅可使用一次。</p>
+                    </div>
+                  </div>
+                  <div className="id-field">
+                    <label className="id-field-label" htmlFor="login-totp-code">6 位动态验证码</label>
+                    <span className="id-input-wrap">
+                      <span className="id-input-icon" aria-hidden="true"><KeyRound size={16} /></span>
+                      <input
+                        ref={totpInputRef}
+                        id="login-totp-code"
+                        data-autofocus
+                        className="id-input id-mono login-mfa-code"
+                        type="text"
+                        name="totp"
+                        value={totpCode}
+                        onChange={(event) => {
+                          setTotpCode(event.target.value.replace(/\D/g, '').slice(0, 6));
+                          if (totpError) setTotpError(null);
+                          if (passkeyError) setPasskeyError(null);
+                        }}
+                        placeholder="000000"
+                        inputMode="numeric"
+                        pattern="[0-9]*"
+                        maxLength={6}
+                        autoComplete="one-time-code"
+                        autoFocus
+                        spellCheck={false}
+                        autoCorrect="off"
+                        aria-describedby="login-totp-hint"
+                        aria-invalid={Boolean(totpError) || challengeExpired}
+                        disabled={mfaBusy || challengeExpired}
+                      />
+                    </span>
+                  </div>
+                  <p className="login-mfa-hint" id="login-totp-hint">
+                    {challengeExpired ? (
+                      <>验证窗口已过期，请返回登录重新输入用户名和密码。</>
+                    ) : (
+                      <>验证窗口剩余 <strong className="id-mono">{formatCountdown(totpRemaining)}</strong>；动态码或绑定密钥请勿透露给任何人。</>
+                    )}
+                  </p>
+                  {totpError && !challengeExpired && (
+                    <div className="login-error" role="alert">{totpError}</div>
+                  )}
+                  <button type="submit" className="id-btn primary id-btn-block login-submit" disabled={mfaBusy || challengeExpired}>
+                    {totpSubmitting ? <LoaderCircle size={16} className="identity-spin" aria-hidden="true" /> : <ShieldCheck size={16} aria-hidden="true" />}
+                    {totpSubmitting ? '正在验证动态码…' : '验证并登录'}
+                    {!mfaBusy && <ArrowRight size={16} className="login-submit-trail" aria-hidden="true" />}
+                  </button>
+                </form>
+              )}
+
+              {mfaStage === 'recovery' && hasRecovery && (
+                <form className="login-form login-mfa-form" onSubmit={(event) => void handleRecoverySubmit(event)} noValidate>
+                  <div className="identity-mfa-intro">
+                    <span className="identity-mfa-intro-icon" aria-hidden="true"><LifeBuoy size={18} /></span>
+                    <div>
+                      <strong>一次性恢复码</strong>
+                      <p>恢复码用于在无法使用身份验证器或通行密钥时登录。每枚恢复码仅可使用一次，成功登录后立即失效。</p>
+                    </div>
+                  </div>
+                  <div className="id-field">
+                    <label className="id-field-label" htmlFor="login-recovery-code">恢复码</label>
+                    <span className="id-input-wrap">
+                      <span className="id-input-icon" aria-hidden="true"><KeyRound size={16} /></span>
+                      <input
+                        ref={recoveryInputRef}
+                        id="login-recovery-code"
+                        data-autofocus
+                        className="id-input id-mono login-mfa-code is-recovery"
+                        type="text"
+                        name="recoveryCode"
+                        value={recoveryCode}
+                        onChange={(event) => {
+                          setRecoveryCode(normalizeRecoveryCodeInput(event.target.value));
+                          if (recoveryError) setRecoveryError(null);
+                          if (passkeyError) setPasskeyError(null);
+                        }}
+                        placeholder="XXXX-XXXX-XXXX"
+                        inputMode="text"
+                        autoCapitalize="characters"
+                        maxLength={14}
+                        autoComplete="one-time-code"
+                        autoFocus
+                        spellCheck={false}
+                        autoCorrect="off"
+                        aria-describedby="login-recovery-hint"
+                        aria-invalid={Boolean(recoveryError) || challengeExpired}
+                        disabled={mfaBusy || challengeExpired}
+                      />
+                    </span>
+                  </div>
+                  <p className="login-mfa-hint" id="login-recovery-hint">输入保存的 12 位恢复码，格式为 XXXX-XXXX-XXXX；每枚仅可登录一次，成功使用后立即失效。</p>
+                  {recoveryError && !challengeExpired && (
+                    <div className="login-error" role="alert">{recoveryError}</div>
+                  )}
+                  <button type="submit" className="id-btn primary id-btn-block login-submit" disabled={mfaBusy || challengeExpired}>
+                    {recoverySubmitting ? <LoaderCircle size={16} className="identity-spin" aria-hidden="true" /> : <LifeBuoy size={16} aria-hidden="true" />}
+                    {recoverySubmitting ? '正在验证恢复码…' : '使用恢复码登录'}
+                    {!mfaBusy && <ArrowRight size={16} className="login-submit-trail" aria-hidden="true" />}
+                  </button>
+                </form>
+              )}
+
+              {mfaStage === 'passkey' && hasPasskey && (
+                <div className="login-mfa-passkey-only">
+                  <div className="identity-mfa-intro">
+                    <span className="identity-mfa-intro-icon" aria-hidden="true"><Fingerprint size={18} /></span>
+                    <div>
+                      <strong>通行密钥验证</strong>
+                      <p>该账号使用已注册的通行密钥完成第二步验证。点击下方按钮后，按照浏览器或系统提示使用设备生物识别、系统 PIN 或硬件安全密钥。</p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="id-btn primary id-btn-block login-submit login-passkey-verify"
+                    onClick={() => void handlePasskeyVerify()}
+                    disabled={mfaBusy || challengeExpired}
+                  >
+                    {passkeySubmitting ? <LoaderCircle size={16} className="identity-spin" aria-hidden="true" /> : <Fingerprint size={16} aria-hidden="true" />}
+                    {passkeySubmitting ? '正在等待通行密钥验证…' : '使用通行密钥验证'}
+                  </button>
+                </div>
+              )}
+
+              {passkeyError && !challengeExpired && (
+                <div className="login-error" role="alert">{passkeyError}</div>
+              )}
+
+              {((hasPasskey && mfaStage !== 'passkey') || (mfaStage === 'recovery' && hasTotp) || (hasRecovery && (mfaStage === 'totp' || mfaStage === 'passkey'))) && (
+                <div className="login-mfa-alt">
+                  {hasPasskey && (
+                    <button
+                      type="button"
+                      className="id-btn secondary id-btn-block login-alt-button login-passkey-verify-alt"
+                      onClick={() => void handlePasskeyVerify()}
+                      disabled={mfaBusy || challengeExpired}
+                    >
+                      {passkeySubmitting ? <LoaderCircle size={16} className="identity-spin" aria-hidden="true" /> : <Fingerprint size={16} aria-hidden="true" />}
+                      {passkeySubmitting ? '正在等待通行密钥验证…' : '使用通行密钥验证'}
+                    </button>
+                  )}
+                  {mfaStage === 'recovery' && hasTotp && (
+                    <button
+                      type="button"
+                      className="id-btn secondary id-btn-block login-alt-button"
+                      onClick={() => switchMfaStage('totp')}
+                      disabled={mfaBusy || challengeExpired}
+                    >
+                      <KeyRound size={16} aria-hidden="true" /> 使用身份验证器动态码
+                    </button>
+                  )}
+                  {(mfaStage === 'totp' || mfaStage === 'passkey') && hasRecovery && (
+                    <button
+                      type="button"
+                      className="id-btn secondary id-btn-block login-alt-button"
+                      onClick={() => switchMfaStage('recovery')}
+                      disabled={mfaBusy || challengeExpired}
+                    >
+                      <LifeBuoy size={16} aria-hidden="true" /> 使用恢复码
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <button type="button" className="id-btn secondary id-btn-block login-totp-back" onClick={backToCredentials} disabled={mfaBusy}>
                 返回登录
               </button>
-            </form>
+            </div>
           )}
 
           <div className="login-footnote">
-            <LockKeyhole size={12} />
+            <LockKeyhole size={12} aria-hidden="true" />
             <span>会话由 HttpOnly Cookie、CSRF 校验与操作审计保护</span>
           </div>
         </div>
-      </section>
+      </main>
     </div>
   );
 }

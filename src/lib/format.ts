@@ -144,22 +144,22 @@ export const CHANGE_STATUS_META: Record<ChangeStatus, { label: string; tone: str
 };
 
 export const CATEGORY_COLORS: Record<string, string> = {
-  视频会议: '#229c8b',
-  影音娱乐: '#8068e8',
-  办公协作: '#3e86ef',
-  云盘备份: '#1fa3c4',
-  网页浏览: '#e2a23b',
-  网络基础: '#8a9f99',
-  系统服务: '#5a88d6',
-  可疑流量: '#df5a50',
-  远程访问: '#d17bb6',
-  安全隧道: '#1d9c7c',
-  其他: '#9ca9a4',
+  视频会议: '#3f6b5b',
+  影音娱乐: '#627782',
+  办公协作: '#77858d',
+  云盘备份: '#5c7b78',
+  网页浏览: '#946629',
+  网络基础: '#7d8780',
+  系统服务: '#4f6472',
+  可疑流量: '#a63a32',
+  远程访问: '#77736f',
+  安全隧道: '#527d6d',
+  其他: '#8a938c',
 };
 
 export function categoryColor(name: string, index = 0): string {
   if (Object.prototype.hasOwnProperty.call(CATEGORY_COLORS, name)) return CATEGORY_COLORS[name];
-  const fallback = ['#4d8bea', '#24a88e', '#e6a342', '#8b6fe2', '#e1655a', '#50a5bf'];
+  const fallback = ['#3f6b5b', '#627782', '#946629', '#a63a32', '#6f7c76', '#77736f'];
   return fallback[index % fallback.length];
 }
 

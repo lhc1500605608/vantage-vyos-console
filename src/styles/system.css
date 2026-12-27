@@ -23,15 +23,15 @@
   width: 48px;
   height: 48px;
   flex-shrink: 0;
-  border-radius: 15px;
+  border-radius: var(--radius-card);
   color: var(--accent-strong);
   background: var(--accent-soft);
 }
 
 .device-identity h2 {
-  font-size: 19px;
-  font-weight: 780;
-  letter-spacing: -0.03em;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
   line-height: 1.3;
   color: var(--ink);
 }
@@ -47,7 +47,7 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   margin-top: 15px;
   overflow: hidden;
-  border-radius: 13px;
+  border-radius: var(--radius-card);
   background: var(--surface-soft);
   border: 1px solid var(--line);
 }
@@ -116,20 +116,20 @@
 .device-health-track {
   height: 5px;
   overflow: hidden;
-  border-radius: 99px;
+  border-radius: var(--radius-badge);
   background: var(--surface-tint);
 }
 
 .device-health-track span {
   display: block;
   height: 100%;
-  border-radius: 99px;
+  border-radius: var(--radius-badge);
 }
 
-.device-health-track .tone-green { background: linear-gradient(90deg, var(--accent), #63dcb0); }
-.device-health-track .tone-blue { background: linear-gradient(90deg, var(--blue), #7cb2ff); }
-.device-health-track .tone-amber { background: linear-gradient(90deg, var(--amber), #f3c36e); }
-.device-health-track .tone-orange { background: linear-gradient(90deg, var(--orange), #ffb07e); }
+.device-health-track .tone-green { background: var(--accent); }
+.device-health-track .tone-blue { background: var(--blue); }
+.device-health-track .tone-amber { background: var(--amber); }
+.device-health-track .tone-orange { background: var(--orange); }
 
 .services-body {
   display: flex;
@@ -155,7 +155,7 @@
   width: 34px;
   height: 34px;
   flex-shrink: 0;
-  border-radius: 11px;
+  border-radius: var(--radius-card);
 }
 
 .service-icon.service-running { color: var(--accent-strong); background: var(--accent-soft); }
@@ -198,8 +198,8 @@
   align-items: flex-start;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 14px;
-  padding: 20px 22px 16px;
+  gap: 16px;
+  padding: 20px 24px 16px;
   border-bottom: 1px solid var(--line);
 }
 
@@ -250,7 +250,7 @@
 .audit-result.failure { color: var(--tone-danger-fg); }
 
 .config-panel {
-  padding: 16px 20px 20px;
+  padding: 16px 24px 24px;
 }
 
 .config-toolbar {
@@ -290,13 +290,13 @@
   display: flex;
   max-height: 540px;
   overflow: auto;
-  border-radius: 14px;
-  background: #0b1c16;
-  border: 1px solid rgba(255, 255, 255, 0.06);
-  color: #d3e2d9;
+  border-radius: var(--radius-card);
+  background: #202421;
+  border: 1px solid #343a35;
+  color: #d8ddd7;
   font-family: var(--font-mono);
-  font-size: 11.5px;
-  line-height: 1.75;
+  font-size: 12px;
+  line-height: 1.7;
 }
 
 .config-gutter {
@@ -307,9 +307,9 @@
   flex-shrink: 0;
   padding: 14px 10px 14px 12px;
   text-align: right;
-  color: #527365;
-  background: #091812;
-  border-right: 1px solid rgba(255, 255, 255, 0.055);
+  color: #8e9790;
+  background: #1a1d1b;
+  border-right: 1px solid #343a35;
   user-select: none;
   font-variant-numeric: tabular-nums;
 }

@@ -3,6 +3,7 @@ import type { NextFunction, Request, Response } from 'express';
 import type { AppConfig } from './config';
 import { withTransaction, type Db } from './db';
 import { AppError } from './errors';
+import { isMfaEnrollmentRequired } from './mfa-policy';
 import { PERMISSIONS, defaultPermissionsForRole, hasPermission, isPermission, type Permission } from '../shared/permissions';
 import type { Role, SessionUser } from '../shared/types';
 
@@ -58,6 +59,65 @@ export function revokeUserSessions(db: Db, userId: number): void {
   db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
 }
 
+export interface UserMfaFacts {
+  totpEnabled: boolean;
+  passkeyCount: number;
+  recoveryCodesRemaining: number;
+  /** Primary-factor status: TOTP or at least one passkey. Recovery codes alone never enable MFA. */
+  mfaEnabled: boolean;
+}
+
+/** Loads current MFA enrollment facts. Pass `totpEnabled` when the caller already selected `users.totp_enabled`. */
+export function loadUserMfaFacts(db: Db, userId: number, totpEnabled?: boolean | number): UserMfaFacts {
+  let totp = typeof totpEnabled === 'boolean' ? totpEnabled : totpEnabled === 1;
+  if (totpEnabled === undefined) {
+    const row = db.prepare('SELECT totp_enabled FROM users WHERE id = ?').get(userId) as { totp_enabled: number } | undefined;
+    totp = row?.totp_enabled === 1;
+  }
+  const passkeys = db.prepare('SELECT COUNT(*) AS n FROM webauthn_credentials WHERE user_id = ?').get(userId) as { n: number };
+  const recovery = db
+    .prepare('SELECT COUNT(*) AS n FROM mfa_recovery_codes WHERE user_id = ? AND used_at IS NULL')
+    .get(userId) as { n: number };
+  const passkeyCount = Number(passkeys.n);
+  return {
+    totpEnabled: totp,
+    passkeyCount,
+    recoveryCodesRemaining: Number(recovery.n),
+    mfaEnabled: totp || passkeyCount > 0,
+  };
+}
+
+/**
+ * Builds the canonical SessionUser from current database state, including MFA enrollment and policy
+ * requirement. Callers remain responsible for session/password/challenge checks.
+ */
+export function buildSessionUser(db: Db, config: Pick<AppConfig, 'mfaPolicy'>, userId: number): SessionUser | null {
+  const row = db
+    .prepare('SELECT id, username, display_name, role, enabled, totp_enabled FROM users WHERE id = ?')
+    .get(userId) as
+    | { id: number; username: string; display_name: string; role: Role; enabled: number; totp_enabled: number }
+    | undefined;
+  if (!row) return null;
+  const facts = loadUserMfaFacts(db, row.id, row.totp_enabled === 1);
+  const permissions = loadUserPermissions(db, row.id, row.role);
+  const enabled = row.enabled === 1;
+  return {
+    id: row.id,
+    username: row.username,
+    displayName: row.display_name,
+    role: row.role,
+    enabled,
+    permissions,
+    mfaEnabled: facts.mfaEnabled,
+    mfaEnrollmentRequired: isMfaEnrollmentRequired(config.mfaPolicy, {
+      role: row.role,
+      permissions,
+      enabled,
+      mfaEnabled: facts.mfaEnabled,
+    }),
+  };
+}
+
 /**
  * Seeds demo accounts or the live bootstrap administrator. `migratedFromDemo` is true only when
  * prepareDatabaseMode detected a demo→live transition; normal live restarts keep custom users and sessions.
@@ -98,6 +158,9 @@ export function seedUsers(db: Db, config: AppConfig, migratedFromDemo = false): 
            WHERE id = ?`,
         ).run(hashPassword(bootstrapPassword), '路由器管理员', now, existing.id);
         db.prepare('DELETE FROM mfa_challenges WHERE user_id = ?').run(existing.id);
+        db.prepare('DELETE FROM mfa_recovery_codes WHERE user_id = ?').run(existing.id);
+        db.prepare('DELETE FROM webauthn_credentials WHERE user_id = ?').run(existing.id);
+        db.prepare('DELETE FROM webauthn_action_tokens WHERE user_id = ?').run(existing.id);
         revokeUserSessions(db, existing.id);
       } else if (existing.role !== 'admin' || existing.enabled !== 1) {
         db.prepare(`UPDATE users SET role = 'admin', enabled = 1, updated_at = ? WHERE id = ?`).run(now, existing.id);
@@ -166,15 +229,7 @@ export class AuthService {
     }
     if (!verifyPassword(password, row.password_hash)) return null;
     if (row.enabled !== 1) return null;
-    return {
-      id: row.id,
-      username: row.username,
-      displayName: row.display_name,
-      role: row.role,
-      enabled: true,
-      permissions: loadUserPermissions(this.db, row.id, row.role),
-      mfaEnabled: row.totp_enabled === 1,
-    };
+    return buildSessionUser(this.db, this.config, row.id);
   }
 
   createSession(user: SessionUser, req: Request, res: Response): void {
@@ -212,16 +267,13 @@ export class AuthService {
       this.db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
       return null;
     }
-    // Grants and MFA state are reloaded on every request so changes take effect immediately.
-    return {
-      id: row.id,
-      username: row.username,
-      displayName: row.display_name,
-      role: row.role,
-      enabled: true,
-      permissions: loadUserPermissions(this.db, row.id, row.role),
-      mfaEnabled: row.totp_enabled === 1,
-    };
+    // Grants, MFA state and policy requirements are reloaded on every request so changes take effect immediately.
+    const user = buildSessionUser(this.db, this.config, row.id);
+    if (!user) {
+      this.db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
+      return null;
+    }
+    return user;
   }
 
   destroySession(req: Request, res: Response): void {

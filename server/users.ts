@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { hashPassword, loadUserPermissions, revokeUserSessions } from './auth';
+import { hashPassword, loadUserMfaFacts, loadUserPermissions, revokeUserSessions } from './auth';
 import { withTransaction, type Db } from './db';
 import { AppError, errorMessage } from './errors';
 import {
@@ -121,6 +121,7 @@ export class UserService {
   }
 
   private toManagedUser(row: UserRow, now: number): ManagedUser {
+    const facts = loadUserMfaFacts(this.db, row.id, row.totp_enabled === 1);
     return {
       id: row.id,
       username: row.username,
@@ -131,7 +132,10 @@ export class UserService {
       createdAt: row.created_at,
       updatedAt: row.updated_at,
       sessionCount: this.sessionCount(row.id, now),
-      mfaEnabled: row.totp_enabled === 1,
+      mfaEnabled: facts.mfaEnabled,
+      totpEnabled: facts.totpEnabled,
+      passkeyCount: facts.passkeyCount,
+      recoveryCodesRemaining: facts.recoveryCodesRemaining,
     };
   }
 

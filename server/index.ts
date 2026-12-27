@@ -1,8 +1,13 @@
 import { createApplication } from './app';
 import { loadConfig } from './config';
+import { resolveDataKeyMaterialDetailed } from './key-provider';
 
 async function main(): Promise<void> {
   const config = loadConfig();
+  // Resolve the provider before createApplication so Vault, MFA and stacks all receive the same material.
+  const dataKey = await resolveDataKeyMaterialDetailed();
+  config.vantageDataKey = dataKey.material;
+  if (dataKey.material !== null) process.stdout.write(`[vantage] data key source: ${dataKey.source}\n`);
   const application = await createApplication(config);
   const server = application.app.listen(config.port, config.host, () => {
     const shownHost = config.host === '0.0.0.0' || config.host === '::' ? '127.0.0.1' : config.host;

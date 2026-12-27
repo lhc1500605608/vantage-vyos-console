@@ -1,5 +1,5 @@
 import { BrowserRouter, Link, Navigate, Route, Routes, useLocation } from 'react-router-dom';
-import { Compass, RefreshCw, ShieldCheck } from 'lucide-react';
+import { Compass, Network, RefreshCw, ShieldCheck } from 'lucide-react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ToastProvider } from './context/ToastContext';
 import { ChangesProvider } from './context/ChangesContext';
@@ -29,19 +29,8 @@ function BootScreen({ error, onRetry }: { error?: string | null; onRetry?: () =>
   return (
     <div className="boot-screen">
       <div className="boot-card">
-        <span className="boot-mark">
-          <svg viewBox="0 0 36 36" width="44" height="44">
-            <rect width="36" height="36" rx="11" fill="url(#bootGradient)" />
-            <defs>
-              <linearGradient id="bootGradient" x1="0" y1="0" x2="36" y2="36" gradientUnits="userSpaceOnUse">
-                <stop stopColor="#d7fa7d" />
-                <stop offset="1" stopColor="#54d4a4" />
-              </linearGradient>
-            </defs>
-            <path d="M9.5 23.5c5.3-.6 4.1-10.7 10.6-10.7h5.3" fill="none" stroke="#0c241c" strokeWidth="2.8" strokeLinecap="round" />
-            <circle cx="9.5" cy="23.5" r="3" fill="#0c241c" />
-            <circle cx="25.7" cy="12.8" r="3" fill="#0c241c" />
-          </svg>
+        <span className="boot-mark brand-mark" aria-hidden="true">
+          <Network size={20} strokeWidth={2.2} />
         </span>
         {error ? (
           <>

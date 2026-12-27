@@ -9,6 +9,7 @@ import { closeDatabase, openDatabase, prepareDatabaseMode, secureDatabaseFiles, 
 import { AppError, errorMessage } from './errors';
 import { AuthService, LoginRateGate, LoginThrottle, requireAuth, requirePermission, requireRole, seedUsers } from './auth';
 import { UserService } from './users';
+import { OidcService, loadOidcOptions } from './oidc';
 import {
   canUseContainer,
   containerForUser,
@@ -32,6 +33,8 @@ import { DemoDockerBackend } from './docker/demo';
 import { LiveDockerBackend } from './docker/engine';
 import { ImagePullService } from './docker/pulls';
 import { MfaService } from './mfa';
+import { RecoveryService } from './recovery';
+import { WebAuthnService } from './webauthn';
 import { SecretVault } from './secret-vault';
 import { StacksService } from './stacks/service';
 import { COMPOSE_EXAMPLES } from './stacks/samples';
@@ -56,6 +59,17 @@ const loginTotpSchema = z
 const mfaCodeSchema = z.object({ code: z.string().min(1).max(32) }).strict();
 const mfaDisableSchema = z.object({ password: z.string().min(1).max(256), code: z.string().min(1).max(32) }).strict();
 const mfaActionSchema = z.object({ totpCode: z.string() }).strict();
+const recoveryLoginSchema = z
+  .object({ challengeToken: z.string().min(20).max(256), recoveryCode: z.string().min(1).max(128) })
+  .strict();
+const passwordConfirmSchema = z.object({ password: z.string().min(1).max(256) }).strict();
+const webauthnRegisterOptionsSchema = z.object({ name: z.string().max(500).optional() }).strict();
+const webauthnRegisterVerifySchema = z.object({ response: z.unknown(), name: z.string().max(500).optional() }).strict();
+const webauthnRenameSchema = z.object({ name: z.string().max(500) }).strict();
+const webauthnAuthOptionsSchema = z.object({ challengeToken: z.string().min(1).max(256).optional() }).strict();
+const webauthnAuthVerifySchema = z.object({ challengeId: z.string().min(1).max(256), response: z.unknown() }).strict();
+const webauthnStepUpOptionsSchema = z.object({}).strict();
+const passkeyActionSchema = z.object({ passkeyToken: z.string().min(1).max(256) }).strict();
 const secretUpsertSchema = z
   .object({
     value: z
@@ -131,6 +145,15 @@ function userIdParam(value: unknown): number {
   return id;
 }
 
+/**
+ * Phase 2 clients that send only a wildcard Accept header keep the legacy two-field MFA status and
+ * enable result. Clients that explicitly negotiate JSON (including the web UI) also receive the
+ * additive Phase 3 fields such as method inventory and one-time recovery codes.
+ */
+function wantsExtendedMfaJson(req: Request): boolean {
+  return (req.get('accept') ?? '').toLowerCase().includes('application/json');
+}
+
 function permissionAuditDetail(role: Role, permissions: readonly Permission[]): string {
   if (role === 'admin') return '管理员隐式拥有全部权限';
   return permissions.length > 0 ? sortPermissions(permissions).join(', ') : '无附加权限';
@@ -170,7 +193,9 @@ export async function createApplication(config: AppConfig): Promise<Application>
   const auth = new AuthService(db, config);
   const users = new UserService(db);
   const vault = new SecretVault(db, config);
-  const mfa = new MfaService(db, config);
+  const recovery = new RecoveryService(db);
+  const mfa = new MfaService(db, config, recovery);
+  const webauthn = new WebAuthnService(db, config, recovery);
   const sourceAccountThrottle = new LoginThrottle(5);
   const ipFailureThrottle = new LoginThrottle(20);
   const accountThrottle = new LoginThrottle(20);
@@ -180,6 +205,8 @@ export async function createApplication(config: AppConfig): Promise<Application>
   type SecurityAuditAction =
     | 'auth.login.throttled'
     | 'auth.login.mfa.failure'
+    | 'auth.login.webauthn.failure'
+    | 'auth.webauthn.step_up.failure'
     | 'authz.denied'
     | 'csrf.rejected'
     | 'ingest.auth.failure'
@@ -289,6 +316,7 @@ export async function createApplication(config: AppConfig): Promise<Application>
     try {
       audit.cleanup();
       mfa.cleanupExpired();
+      webauthn.cleanup();
       pruneAuditLog(db, { retentionDays: config.auditRetentionDays, maxRows: config.auditMaxRows });
       secureDatabaseFiles(config.dbPath);
     } catch {
@@ -324,6 +352,11 @@ export async function createApplication(config: AppConfig): Promise<Application>
     req.user = auth.resolveSession(req);
     next();
   });
+
+  // Generic OIDC Authorization Code + PKCE. Disabled by default; GET-only routes are mounted
+  // before cookie-session auth and use short-lived OIDC state binding plus their own audit bounds.
+  const oidc = new OidcService(db, loadOidcOptions(), auth, trail);
+  app.use('/api/auth/oidc', oidc.router());
 
   // Machine-to-machine telemetry ingestion authenticates with a bearer token, not a browser cookie,
   // and is mounted before the browser CSRF middleware so it is exempt from the custom client header.
@@ -399,6 +432,11 @@ export async function createApplication(config: AppConfig): Promise<Application>
     res.json(meta);
   });
 
+  // Public capability probe for the login page; never enumerates users or credentials.
+  app.get('/api/auth/webauthn/status', (_req, res) => {
+    res.json({ enabled: webauthn.available() });
+  });
+
   app.get('/api/auth/me', (req, res) => {
     const info: AuthInfo = { user: req.user ?? null, mode: config.mode };
     res.json(info);
@@ -450,7 +488,13 @@ export async function createApplication(config: AppConfig): Promise<Application>
         detail: '密码校验通过，等待动态码验证',
         ip: ipOf(req),
       });
-      const challenge: LoginChallenge = { mfaRequired: true, challengeToken: token, expiresAt, mode: config.mode };
+      const challenge: LoginChallenge = {
+        mfaRequired: true,
+        challengeToken: token,
+        expiresAt,
+        mode: config.mode,
+        methods: mfa.status(user.id).mfaMethods,
+      };
       res.json(challenge);
       return;
     }
@@ -502,6 +546,89 @@ export async function createApplication(config: AppConfig): Promise<Application>
     }
   });
 
+  app.post('/api/auth/login/recovery', (req, res) => {
+    try {
+      loginGate.consume(clientIp(req));
+    } catch (error) {
+      logSecurityEvent(req, 'auth.login.throttled', 'login:mfa:recovery', errorMessage(error));
+      throw error;
+    }
+    const parsed = recoveryLoginSchema.safeParse(req.body);
+    if (!parsed.success) throw new AppError(400, 'VALIDATION_ERROR', '请提供有效的 MFA 挑战令牌与恢复码。');
+    try {
+      const user = mfa.verifyRecoveryChallenge(parsed.data.challengeToken, parsed.data.recoveryCode);
+      auth.createSession(user, req, res);
+      trail.log({
+        actorId: user.id,
+        actorName: user.displayName,
+        action: 'auth.login.mfa.recovery.success',
+        target: user.username,
+        detail: '密码与一次性恢复码验证通过；该恢复码已失效',
+        ip: ipOf(req),
+      });
+      const info: AuthInfo = { user, mode: config.mode };
+      res.json(info);
+    } catch (error) {
+      if (error instanceof AppError && ['MFA_INVALID_CODE', 'MFA_CHALLENGE_INVALID'].includes(error.code)) {
+        // Bounded per source; never include the submitted code, token or digest.
+        logSecurityEvent(
+          req,
+          'auth.login.mfa.failure',
+          'login:mfa:recovery',
+          error.code === 'MFA_INVALID_CODE' ? '恢复码校验失败' : '验证请求无效或已过期',
+        );
+      }
+      throw error;
+    }
+  });
+
+  app.post('/api/auth/webauthn/authenticate/options', async (req, res) => {
+    try {
+      loginGate.consume(clientIp(req));
+    } catch (error) {
+      logSecurityEvent(req, 'auth.login.throttled', 'login:webauthn', errorMessage(error));
+      throw error;
+    }
+    const parsed = webauthnAuthOptionsSchema.safeParse(req.body ?? {});
+    if (!parsed.success) throw new AppError(400, 'VALIDATION_ERROR', '通行密钥登录参数无效。');
+    res.json(await webauthn.beginAuthentication(parsed.data.challengeToken));
+  });
+
+  app.post('/api/auth/webauthn/authenticate/verify', async (req, res) => {
+    try {
+      loginGate.consume(clientIp(req));
+    } catch (error) {
+      logSecurityEvent(req, 'auth.login.throttled', 'login:webauthn', errorMessage(error));
+      throw error;
+    }
+    const parsed = webauthnAuthVerifySchema.safeParse(req.body);
+    if (!parsed.success) throw new AppError(400, 'VALIDATION_ERROR', '请提供有效的通行密钥验证响应。');
+    try {
+      const user = await webauthn.finishAuthentication(parsed.data.challengeId, parsed.data.response);
+      auth.createSession(user, req, res);
+      trail.log({
+        actorId: user.id,
+        actorName: user.displayName,
+        action: 'auth.login.webauthn.success',
+        target: user.username,
+        detail: '通行密钥验证通过',
+        ip: ipOf(req),
+      });
+      const info: AuthInfo = { user, mode: config.mode };
+      res.json(info);
+    } catch (error) {
+      if (error instanceof AppError && ['WEBAUTHN_LOGIN_FAILED', 'MFA_CHALLENGE_INVALID', 'WEBAUTHN_UNAVAILABLE'].includes(error.code)) {
+        logSecurityEvent(
+          req,
+          'auth.login.webauthn.failure',
+          'login:webauthn',
+          error.code === 'WEBAUTHN_UNAVAILABLE' ? '通行密钥服务不可用' : '通行密钥验证失败',
+        );
+      }
+      throw error;
+    }
+  });
+
   app.post('/api/auth/logout', (req, res) => {
     if (req.user) {
       trail.log({ actorId: req.user.id, actorName: req.user.displayName, action: 'auth.logout', target: req.user.username, ip: ipOf(req) });
@@ -513,9 +640,11 @@ export async function createApplication(config: AppConfig): Promise<Application>
   // ── Read APIs ─────────────────────────────────────────────────────────────
   app.use('/api', requireAuth);
 
-  // ── TOTP MFA enrollment and self-service (authenticated; secrets/codes are never logged) ──
+  // ── TOTP / recovery-code MFA enrollment and self-service (authenticated; secrets/codes are never logged) ──
   app.get('/api/auth/mfa', (req, res) => {
-    res.json(mfa.status(req.user!.id));
+    const status = mfa.status(req.user!.id);
+    // Wildcard-only clients keep the Phase 2 two-field shape; explicit JSON clients get the full inventory.
+    res.json(wantsExtendedMfaJson(req) ? status : { available: status.available, enabled: status.enabled });
   });
   app.post('/api/auth/mfa/setup', (req, res) => {
     // The raw secret and otpauth URI are returned only in this response and never persisted or audited.
@@ -530,7 +659,23 @@ export async function createApplication(config: AppConfig): Promise<Application>
       actorName: req.user!.displayName,
       action: 'auth.mfa.enabled',
       target: req.user!.username,
-      detail: '已启用 TOTP 多因素认证',
+      detail: result.recoveryCodes
+        ? `已启用 TOTP 多因素认证并生成 ${result.recoveryCodes.length} 个一次性恢复码`
+        : '已启用 TOTP 多因素认证',
+      ip: ipOf(req),
+    });
+    res.json(wantsExtendedMfaJson(req) ? result : { ok: true, enabled: true });
+  });
+  app.post('/api/auth/mfa/recovery-codes/regenerate', (req, res) => {
+    const parsed = passwordConfirmSchema.safeParse(req.body);
+    if (!parsed.success) throw new AppError(400, 'VALIDATION_ERROR', '请输入当前密码以重新生成恢复码。');
+    const result = mfa.regenerateRecoveryCodes(req.user!.id, parsed.data.password);
+    trail.log({
+      actorId: req.user!.id,
+      actorName: req.user!.displayName,
+      action: 'auth.mfa.recovery_codes.regenerated',
+      target: req.user!.username,
+      detail: `已重新生成 ${result.remaining} 个一次性恢复码，旧恢复码全部失效`,
       ip: ipOf(req),
     });
     res.json(result);
@@ -539,15 +684,113 @@ export async function createApplication(config: AppConfig): Promise<Application>
     const parsed = mfaDisableSchema.safeParse(req.body);
     if (!parsed.success) throw new AppError(400, 'VALIDATION_ERROR', '请提供当前密码与动态验证码。');
     const result = mfa.disable(req.user!.id, parsed.data.password, parsed.data.code);
+    if (!result.enabled) webauthn.clearUserChallenges(req.user!.id);
     trail.log({
       actorId: req.user!.id,
       actorName: req.user!.displayName,
       action: 'auth.mfa.disabled',
       target: req.user!.username,
-      detail: '已停用 TOTP 多因素认证；当前会话保留',
+      detail: result.enabled ? '已停用 TOTP 多因素认证；仍保留通行密钥，当前会话保留' : '已停用 TOTP 多因素认证并清除恢复码；当前会话保留',
       ip: ipOf(req),
     });
     res.json(result);
+  });
+
+  // ── WebAuthn / passkey self-service (authenticated; public keys are never returned by the API) ──
+  app.get('/api/auth/webauthn/credentials', (req, res) => {
+    res.json({ available: webauthn.available(), credentials: webauthn.list(req.user!.id) });
+  });
+  app.post('/api/auth/webauthn/register/options', async (req, res) => {
+    const parsed = webauthnRegisterOptionsSchema.safeParse(req.body ?? {});
+    if (!parsed.success) throw new AppError(400, 'VALIDATION_ERROR', '通行密钥名称参数无效。');
+    // Returned directly as PublicKeyCredentialCreationOptionsJSON for @simplewebauthn/browser.
+    res.json(await webauthn.beginRegistration(req.user!.id, parsed.data.name));
+  });
+  app.post('/api/auth/webauthn/register/verify', async (req, res) => {
+    const parsed = webauthnRegisterVerifySchema.safeParse(req.body);
+    if (!parsed.success) throw new AppError(400, 'VALIDATION_ERROR', '请提供有效的通行密钥注册响应。');
+    const result = await webauthn.finishRegistration(req.user!.id, parsed.data.response, parsed.data.name);
+    trail.log({
+      actorId: req.user!.id,
+      actorName: req.user!.displayName,
+      action: 'auth.webauthn.registered',
+      target: req.user!.username,
+      detail: `已绑定通行密钥「${result.credential.name}」 (${result.credential.id.slice(0, 12)}…)${result.recoveryCodes ? '，并生成一次性恢复码' : ''}`.slice(0, 300),
+      ip: ipOf(req),
+    });
+    res.json(result);
+  });
+  app.post('/api/auth/webauthn/step-up/options', async (req, res) => {
+    const parsed = webauthnStepUpOptionsSchema.safeParse(req.body ?? {});
+    if (!parsed.success) throw new AppError(400, 'VALIDATION_ERROR', '通行密钥验证参数无效。');
+    res.json(await webauthn.beginStepUp(req.user!.id));
+  });
+  app.post('/api/auth/webauthn/step-up/verify', async (req, res) => {
+    const parsed = webauthnAuthVerifySchema.safeParse(req.body);
+    if (!parsed.success) throw new AppError(400, 'VALIDATION_ERROR', '请提供有效的通行密钥验证响应。');
+    try {
+      const result = await webauthn.finishStepUp(req.user!.id, parsed.data.challengeId, parsed.data.response);
+      trail.log({
+        actorId: req.user!.id,
+        actorName: req.user!.displayName,
+        action: 'auth.webauthn.step_up.success',
+        target: req.user!.username,
+        detail: '已通过通行密钥完成高风险操作验证；仅限应用路由器变更，2 分钟内单次有效',
+        ip: ipOf(req),
+      });
+      res.json(result);
+    } catch (error) {
+      if (error instanceof AppError && ['WEBAUTHN_STEP_UP_FAILED', 'MFA_NOT_ENABLED'].includes(error.code)) {
+        logSecurityEvent(
+          req,
+          'auth.webauthn.step_up.failure',
+          'webauthn:step-up',
+          error.code === 'MFA_NOT_ENABLED' ? '账号未绑定通行密钥' : '通行密钥高风险验证失败',
+        );
+      }
+      throw error;
+    }
+  });
+  app.post('/api/auth/webauthn/credentials/:id/rename', (req, res) => {
+    const parsed = webauthnRenameSchema.safeParse(req.body);
+    if (!parsed.success) throw new AppError(400, 'VALIDATION_ERROR', '请输入 1–40 个字符的通行密钥名称。');
+    const id = paramString(req.params.id);
+    const metadata = webauthn.renameCredential(req.user!.id, id, parsed.data.name);
+    trail.log({
+      actorId: req.user!.id,
+      actorName: req.user!.displayName,
+      action: 'auth.webauthn.renamed',
+      target: req.user!.username,
+      detail: `已重命名通行密钥 ${id.slice(0, 12)}… 为「${metadata.name}」`.slice(0, 300),
+      ip: ipOf(req),
+    });
+    res.json(metadata);
+  });
+  app.post('/api/auth/webauthn/credentials/:id/delete', (req, res) => {
+    const parsed = passwordConfirmSchema.safeParse(req.body);
+    if (!parsed.success) throw new AppError(400, 'VALIDATION_ERROR', '请输入当前密码以移除通行密钥。');
+    const id = paramString(req.params.id);
+    const result = webauthn.removeCredential(req.user!.id, id, parsed.data.password);
+    trail.log({
+      actorId: req.user!.id,
+      actorName: req.user!.displayName,
+      action: 'auth.webauthn.removed',
+      target: req.user!.username,
+      detail: `已移除通行密钥 ${id.slice(0, 12)}…；${result.mfaEnabled ? '仍保留其他多因素认证方式' : '已停用多因素认证并清除恢复码'}`,
+      ip: ipOf(req),
+    });
+    res.json(result);
+  });
+
+  // MFA enrollment enforcement runs after requireAuth and the self-service routes above. Accounts
+  // that still owe enrollment under the configured policy can only reach those routes, /auth/me and
+  // logout; every other authenticated API is rejected until TOTP or a passkey is enrolled.
+  app.use('/api', (req, _res, next) => {
+    if (req.user?.mfaEnrollmentRequired === true) {
+      next(new AppError(403, 'MFA_ENROLLMENT_REQUIRED', '当前安全策略要求先绑定多因素认证。', { enrollmentRequired: true }));
+      return;
+    }
+    next();
   });
 
   app.get('/api/overview', async (req, res) => {
@@ -680,12 +923,13 @@ export async function createApplication(config: AppConfig): Promise<Application>
     const id = userIdParam(req.params.id);
     const target = users.get(id);
     mfa.reset(id);
+    webauthn.clearUserChallenges(id);
     trail.log({
       actorId: req.user!.id,
       actorName: req.user!.displayName,
       action: 'user.mfa.reset',
       target: target.username,
-      detail: `操作人 ${req.user!.displayName} (#${req.user!.id}) 重置多因素认证，清除 TOTP 配置并撤销该账号全部会话`,
+      detail: `操作人 ${req.user!.displayName} (#${req.user!.id}) 重置多因素认证，清除 TOTP、通行密钥与恢复码并撤销该账号全部会话`,
       ip: ipOf(req),
     });
     res.json({ ok: true, id });
@@ -992,19 +1236,29 @@ export async function createApplication(config: AppConfig): Promise<Application>
   });
   app.post('/api/changes/:id/apply', requirePermission('changes.apply'), async (req, res) => {
     if (req.user!.mfaEnabled === true) {
-      // High-risk apply is gated for MFA-enabled users. The TOTP time step is consumed before the
-      // change is attempted, so a failed apply still burns the code. Confirm is not re-gated.
+      // High-risk apply is gated for MFA-enabled users with either a TOTP code or a passkey-issued
+      // single-use action token. The proof is consumed before the change is attempted, so a failed
+      // apply still burns it. Confirm is not re-gated.
       const candidate = req.body !== null && typeof req.body === 'object' && !Array.isArray(req.body)
         ? (req.body as Record<string, unknown>)
         : {};
-      const supplied = candidate.totpCode;
-      const missing = supplied === undefined || supplied === null || (typeof supplied === 'string' && supplied.trim() === '');
-      if (missing) {
+      const suppliedTotp = candidate.totpCode;
+      const totpMissing = suppliedTotp === undefined || suppliedTotp === null || (typeof suppliedTotp === 'string' && suppliedTotp.trim() === '');
+      const suppliedPasskey = candidate.passkeyToken;
+      const passkeyMissing = suppliedPasskey === undefined || suppliedPasskey === null || (typeof suppliedPasskey === 'string' && suppliedPasskey.trim() === '');
+      if (totpMissing && passkeyMissing) {
         throw new AppError(403, 'MFA_REQUIRED', '此高风险操作需要身份验证器动态码。', { mfaRequired: true });
       }
-      const parsed = mfaActionSchema.safeParse(req.body);
-      if (!parsed.success) throw new AppError(400, 'MFA_INVALID_CODE', '请输入身份验证器中的 6 位动态码。');
-      mfa.verifyForAction(req.user!.id, parsed.data.totpCode);
+      if (!totpMissing) {
+        const parsed = mfaActionSchema.safeParse(req.body);
+        if (!parsed.success) throw new AppError(400, 'MFA_INVALID_CODE', '请输入身份验证器中的 6 位动态码。');
+        mfa.verifyForAction(req.user!.id, parsed.data.totpCode);
+      } else {
+        const parsed = passkeyActionSchema.safeParse(req.body);
+        if (!parsed.success || !webauthn.consumeActionToken(parsed.data.passkeyToken, req.user!.id, 'changes.apply')) {
+          throw new AppError(400, 'MFA_PASSKEY_INVALID', '通行密钥验证已失效或已使用，请重新验证。');
+        }
+      }
     }
     const change = await changes.apply(paramString(req.params.id), req.user!, ipOf(req));
     res.json({ change });

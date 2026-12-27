@@ -126,19 +126,7 @@ const SEARCH_PAGES: { path: string; title: string; group: string; icon: LucideIc
 function BrandMark() {
   return (
     <span className="brand-mark" aria-hidden="true">
-      <svg viewBox="0 0 36 36" width="34" height="34">
-        <rect width="36" height="36" rx="11" fill="url(#brandGradient)" />
-        <defs>
-          <linearGradient id="brandGradient" x1="0" y1="0" x2="36" y2="36" gradientUnits="userSpaceOnUse">
-            <stop stopColor="#d7fa7d" />
-            <stop offset="1" stopColor="#54d4a4" />
-          </linearGradient>
-        </defs>
-        <path d="M9.5 23.5c5.3-.6 4.1-10.7 10.6-10.7h5.3" fill="none" stroke="#0c241c" strokeWidth="2.8" strokeLinecap="round" />
-        <circle cx="9.5" cy="23.5" r="3" fill="#0c241c" />
-        <circle cx="25.7" cy="12.8" r="3" fill="#0c241c" />
-        <circle cx="17.8" cy="17.8" r="1.9" fill="#0c241c" />
-      </svg>
+      <Route size={18} strokeWidth={2.2} />
     </span>
   );
 }

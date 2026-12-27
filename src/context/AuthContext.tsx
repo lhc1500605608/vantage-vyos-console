@@ -1,10 +1,17 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api, errorMessage } from '../api';
 import type { AuthInfo, LoginChallenge, LoginResponse, Meta, SessionUser } from '../../shared/types';
+import {
+  getPasskeyAssertion,
+  normalizeMfaMethods,
+  type IdentitySessionUser,
+  type MfaMethod,
+  type PasskeyLoginOptionsResult,
+} from '../lib/passkeys';
 
 export type LoginResult =
-  | { status: 'authenticated'; user: SessionUser }
-  | { status: 'mfa_required'; challengeToken: string; expiresAt: number };
+  | { status: 'authenticated'; user: IdentitySessionUser }
+  | { status: 'mfa_required'; challengeToken: string; expiresAt: number; methods: MfaMethod[] };
 
 interface AuthContextValue {
   user: SessionUser | null;
@@ -14,6 +21,9 @@ interface AuthContextValue {
   loadError: string | null;
   login: (username: string, password: string) => Promise<LoginResult>;
   completeMfaLogin: (challengeToken: string, code: string) => Promise<SessionUser>;
+  completeRecoveryLogin: (challengeToken: string, recoveryCode: string) => Promise<SessionUser>;
+  completePasskeyLogin: (challengeToken: string) => Promise<SessionUser>;
+  loginWithPasskey: () => Promise<SessionUser>;
   refreshUser: () => Promise<SessionUser | null>;
   logout: () => Promise<void>;
   reload: () => Promise<void>;
@@ -54,8 +64,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const userRef = useRef<SessionUser | null>(user);
   userRef.current = user;
 
-  // Grants, role changes and session revocations take effect server-side immediately; keep the
-  // permission-aware UI in sync without forcing the user to sign out and back in.
+  // Grants, role changes, MFA policy changes and session revocations take effect server-side
+  // immediately; keep the permission-aware UI in sync without forcing the user to sign in again.
   useEffect(() => {
     let cancelled = false;
     const syncUser = async () => {
@@ -64,17 +74,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       try {
         const info = await api<AuthInfo>('/auth/me');
         if (cancelled || userRef.current !== previous) return;
+        const next = info.user as IdentitySessionUser | null;
+        const current = previous as IdentitySessionUser | null;
         if (
-          info.user?.id !== previous?.id ||
-          info.user?.role !== previous?.role ||
-          info.user?.enabled !== previous?.enabled ||
-          Boolean(info.user?.mfaEnabled) !== Boolean(previous?.mfaEnabled)
+          next?.id !== previous?.id ||
+          next?.role !== previous?.role ||
+          next?.enabled !== previous?.enabled ||
+          Boolean(next?.mfaEnabled) !== Boolean(previous?.mfaEnabled) ||
+          Boolean(next?.mfaEnrollmentRequired) !== Boolean(current?.mfaEnrollmentRequired)
         ) {
-          setUser(info.user);
+          setUser(next);
           return;
         }
-        if (info.user && previous && info.user.permissions.join('|') !== previous.permissions.join('|')) {
-          setUser(info.user);
+        if (next && previous && next.permissions.join('|') !== previous.permissions.join('|')) {
+          setUser(next);
         }
       } catch {
         // Keep the last known session view; a real 401 is handled by the unauthorized event.
@@ -93,26 +106,64 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  const acceptAuthInfo = useCallback((info: AuthInfo): IdentitySessionUser => {
+    const next = info?.user as IdentitySessionUser | null | undefined;
+    if (!next) throw new Error('登录响应无效。');
+    setUser(next);
+    return next;
+  }, []);
+
   const login = useCallback(async (username: string, password: string): Promise<LoginResult> => {
     const info = await api<LoginResponse>('/auth/login', { method: 'POST', body: { username, password } });
     if (info.mfaRequired) {
-      const challenge = info as LoginChallenge;
-      if (!challenge.challengeToken) throw new Error('双因素认证响应无效，请重试。');
-      // Password accepted, but no session exists until the TOTP step succeeds.
-      return { status: 'mfa_required', challengeToken: challenge.challengeToken, expiresAt: challenge.expiresAt };
+      const raw = info as Partial<LoginChallenge> & { methods?: unknown };
+      if (!raw.challengeToken || typeof raw.expiresAt !== 'number') throw new Error('双因素认证响应无效，请重试。');
+      // The password was accepted, but no session exists until a second factor succeeds.
+      return {
+        status: 'mfa_required',
+        challengeToken: raw.challengeToken,
+        expiresAt: raw.expiresAt,
+        methods: normalizeMfaMethods(raw.methods),
+      };
     }
-    const auth = info as AuthInfo;
-    if (!auth.user) throw new Error('登录响应无效。');
-    setUser(auth.user);
-    return { status: 'authenticated', user: auth.user };
-  }, []);
+    return { status: 'authenticated', user: acceptAuthInfo(info as AuthInfo) };
+  }, [acceptAuthInfo]);
 
   const completeMfaLogin = useCallback(async (challengeToken: string, code: string) => {
     const info = await api<AuthInfo>('/auth/login/totp', { method: 'POST', body: { challengeToken, code } });
-    if (!info.user) throw new Error('登录响应无效。');
-    setUser(info.user);
-    return info.user;
-  }, []);
+    return acceptAuthInfo(info);
+  }, [acceptAuthInfo]);
+
+  const completeRecoveryLogin = useCallback(async (challengeToken: string, recoveryCode: string) => {
+    const info = await api<AuthInfo>('/auth/login/recovery', { method: 'POST', body: { challengeToken, recoveryCode } });
+    return acceptAuthInfo(info);
+  }, [acceptAuthInfo]);
+
+  const finishPasskeyLogin = useCallback(async (optionsResult: PasskeyLoginOptionsResult) => {
+    if (!optionsResult?.challengeId || !optionsResult.options) throw new Error('通行密钥登录响应无效，请重试。');
+    const response = await getPasskeyAssertion(optionsResult.options);
+    const info = await api<AuthInfo>('/auth/webauthn/authenticate/verify', {
+      method: 'POST',
+      body: { challengeId: optionsResult.challengeId, response },
+    });
+    return acceptAuthInfo(info);
+  }, [acceptAuthInfo]);
+
+  const completePasskeyLogin = useCallback(async (challengeToken: string) => {
+    const optionsResult = await api<PasskeyLoginOptionsResult>('/auth/webauthn/authenticate/options', {
+      method: 'POST',
+      body: { challengeToken },
+    });
+    return finishPasskeyLogin(optionsResult);
+  }, [finishPasskeyLogin]);
+
+  const loginWithPasskey = useCallback(async () => {
+    const optionsResult = await api<PasskeyLoginOptionsResult>('/auth/webauthn/authenticate/options', {
+      method: 'POST',
+      body: {},
+    });
+    return finishPasskeyLogin(optionsResult);
+  }, [finishPasskeyLogin]);
 
   const refreshUser = useCallback(async () => {
     const info = await api<AuthInfo>('/auth/me');
@@ -130,8 +181,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const value = useMemo<AuthContextValue>(
-    () => ({ user, mode: meta?.mode ?? null, meta, loading, loadError, login, completeMfaLogin, refreshUser, logout, reload }),
-    [user, meta, loading, loadError, login, completeMfaLogin, refreshUser, logout, reload],
+    () => ({
+      user,
+      mode: meta?.mode ?? null,
+      meta,
+      loading,
+      loadError,
+      login,
+      completeMfaLogin,
+      completeRecoveryLogin,
+      completePasskeyLogin,
+      loginWithPasskey,
+      refreshUser,
+      logout,
+      reload,
+    }),
+    [user, meta, loading, loadError, login, completeMfaLogin, completeRecoveryLogin, completePasskeyLogin, loginWithPasskey, refreshUser, logout, reload],
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

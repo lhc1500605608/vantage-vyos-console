@@ -1,25 +1,32 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import {
+  AlertTriangle,
   Check,
   CheckCircle2,
   Clock3,
   Copy,
+  Fingerprint,
   KeyRound,
   LifeBuoy,
+  LoaderCircle,
   LockKeyhole,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
+  Smartphone,
 } from 'lucide-react';
-import { Badge, ErrorState, LoadingState, Notice, PageHeader, Spinner } from '../components/ui';
 import { api, ApiRequestError, errorMessage } from '../api';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { useApi } from '../hooks/useApi';
 import { useDocumentTitle } from '../components/AppShell';
+import { RecoveryCodesPanel } from '../components/RecoveryCodesPanel';
+import { PasskeyPanel } from '../components/PasskeyPanel';
 import { formatCountdown, formatDateTime, initials, roleLabel } from '../lib/format';
-import type { MfaDisableResult, MfaEnableResult, MfaSetupResult, MfaStatus } from '../../shared/types';
+import type { IdentityMfaStatus } from '../lib/passkeys';
+import type { MfaDisableResult, MfaEnableResult, MfaSetupResult } from '../../shared/types';
+import '../styles/identity.css';
 
 function groupSecret(secret: string): string {
   return (secret.match(/.{1,4}/g) ?? [secret]).join(' ');
@@ -29,13 +36,14 @@ export function AccountSecurityPage() {
   useDocumentTitle('账户安全');
   const { user, refreshUser } = useAuth();
   const toast = useToast();
-  const { data: status, error: statusError, loading: statusLoading, refreshing: statusRefreshing, refetch, setData } = useApi<MfaStatus>('/auth/mfa');
+  const { data: status, error: statusError, loading: statusLoading, refreshing: statusRefreshing, refetch, setData } = useApi<IdentityMfaStatus>('/auth/mfa');
 
   const [notice, setNotice] = useState<string | null>(null);
-  // The raw enrollment secret lives only in component state and is dropped on success, expiry or unmount.
+  // Raw enrollment secrets and recovery codes live only in component memory and are dropped on success, acknowledgement, expiry or unmount.
   const [setup, setSetup] = useState<MfaSetupResult | null>(null);
   const [setupBusy, setSetupBusy] = useState(false);
   const [setupError, setSetupError] = useState<string | null>(null);
+  const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
   const [copied, setCopied] = useState<'secret' | 'uri' | null>(null);
   const [now, setNow] = useState(() => Date.now());
 
@@ -53,6 +61,11 @@ export function AccountSecurityPage() {
   const disableBusyRef = useRef(false);
   const enableInputRef = useRef<HTMLInputElement>(null);
   const copiedTimerRef = useRef<number | null>(null);
+
+  const totpEnabled = Boolean(status?.totpEnabled);
+  const passkeyCount = status?.passkeyCount ?? 0;
+  const recoveryRemaining = status?.recoveryCodesRemaining ?? 0;
+  const enrollmentRequired = Boolean(user?.mfaEnrollmentRequired);
 
   useEffect(() => {
     if (!setup) return;
@@ -79,6 +92,32 @@ export function AccountSecurityPage() {
     [],
   );
 
+  const issueRecoveryCodes = (codes: string[], remaining = codes.length) => {
+    if (!codes.length) return;
+    setRecoveryCodes(codes);
+    setData((previous) => previous ? {
+      ...previous,
+      recoveryCodesRemaining: remaining,
+      mfaMethods: previous.mfaMethods?.includes('recovery') ? previous.mfaMethods : [...(previous.mfaMethods ?? []), 'recovery'],
+    } : previous);
+  };
+
+  const acknowledgeRecoveryCodes = () => {
+    setRecoveryCodes(null);
+  };
+
+  const syncIdentity = (options?: { mfaDisabled?: boolean }) => {
+    if (options?.mfaDisabled) {
+      setRecoveryCodes(null);
+      setSetup(null);
+      setEnableCode('');
+      setEnableError(null);
+      setSetupError(null);
+    }
+    refetch();
+    void refreshUser().catch(() => undefined);
+  };
+
   const copyText = async (text: string, kind: 'secret' | 'uri') => {
     try {
       if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable');
@@ -93,7 +132,7 @@ export function AccountSecurityPage() {
   };
 
   const startSetup = async () => {
-    if (setupBusyRef.current || !status?.available || status.enabled) return;
+    if (setupBusyRef.current || !status?.available || totpEnabled) return;
     setupBusyRef.current = true;
     setSetupBusy(true);
     setSetupError(null);
@@ -110,7 +149,12 @@ export function AccountSecurityPage() {
       setSetup(null);
       setSetupError(errorMessage(err));
       if (err instanceof ApiRequestError && err.code === 'MFA_ALREADY_ENABLED') {
-        setData((previous) => (previous ? { ...previous, enabled: true } : previous));
+        setData((previous) => previous ? {
+          ...previous,
+          enabled: true,
+          totpEnabled: true,
+          mfaMethods: previous.mfaMethods?.includes('totp') ? previous.mfaMethods : [...(previous.mfaMethods ?? []), 'totp'],
+        } : previous);
         void refreshUser().catch(() => undefined);
         refetch();
       }
@@ -144,7 +188,7 @@ export function AccountSecurityPage() {
     setEnableBusy(true);
     setEnableError(null);
     try {
-      await api<MfaEnableResult>('/auth/mfa/enable', { method: 'POST', body: { code } });
+      const result = await api<MfaEnableResult>('/auth/mfa/enable', { method: 'POST', body: { code } });
       setSetup(null);
       setEnableCode('');
       setEnableError(null);
@@ -152,8 +196,16 @@ export function AccountSecurityPage() {
       setDisablePassword('');
       setDisableCode('');
       setDisableError(null);
-      setData((previous) => (previous ? { ...previous, enabled: true } : previous));
-      setNotice('双因素认证已启用。下次登录时输入密码后还需输入身份验证器动态码；应用暂存的高风险变更时也会再次要求当期动态码。');
+      setData((previous) => previous ? {
+        ...previous,
+        enabled: true,
+        totpEnabled: true,
+        mfaMethods: previous.mfaMethods?.includes('totp') ? previous.mfaMethods : [...(previous.mfaMethods ?? []), 'totp'],
+      } : previous);
+      if (result.recoveryCodes?.length) issueRecoveryCodes(result.recoveryCodes, result.recoveryCodes.length);
+      setNotice(result.recoveryCodes?.length
+        ? '双因素认证已启用。一次性恢复码已在下方显示，请立即离线保存；离开或确认保存后无法再次查看。'
+        : '双因素认证已启用。下次登录时需使用身份验证器动态码或已注册的通行密钥完成验证。');
       toast.success('双因素认证已启用，下次登录及高风险操作需要动态码。', 'MFA 已启用');
       await refreshUser().catch(() => undefined);
       refetch();
@@ -164,8 +216,13 @@ export function AccountSecurityPage() {
         setSetupError('绑定密钥已过期或已失效，请重新生成绑定密钥。');
       } else if (err instanceof ApiRequestError && err.code === 'MFA_ALREADY_ENABLED') {
         setSetup(null);
-        setData((previous) => (previous ? { ...previous, enabled: true } : previous));
-        setNotice('双因素认证已启用。');
+        setData((previous) => previous ? {
+          ...previous,
+          enabled: true,
+          totpEnabled: true,
+          mfaMethods: previous.mfaMethods?.includes('totp') ? previous.mfaMethods : [...(previous.mfaMethods ?? []), 'totp'],
+        } : previous);
+        setNotice('身份验证器（TOTP）已启用。');
         void refreshUser().catch(() => undefined);
         refetch();
       } else {
@@ -195,7 +252,8 @@ export function AccountSecurityPage() {
     setDisableError(null);
     setNotice(null);
     try {
-      await api<MfaDisableResult>('/auth/mfa/disable', { method: 'POST', body: { password: disablePassword, code } });
+      const result = await api<MfaDisableResult>('/auth/mfa/disable', { method: 'POST', body: { password: disablePassword, code } });
+      const stillEnabled = result.enabled === true;
       setDisablePassword('');
       setDisableCode('');
       setDisableError(null);
@@ -203,16 +261,23 @@ export function AccountSecurityPage() {
       setEnableCode('');
       setEnableError(null);
       setSetupError(null);
-      setData((previous) => (previous ? { ...previous, enabled: false } : previous));
-      setNotice('双因素认证已停用，当前会话保持不变。下次登录仅需用户名与密码；如需重新启用，请重新生成绑定密钥。');
-      toast.success('双因素认证已停用，当前会话保留。', 'MFA 已停用');
+      setData((previous) => previous ? {
+        ...previous,
+        enabled: stillEnabled,
+        totpEnabled: false,
+        recoveryCodesRemaining: stillEnabled ? previous.recoveryCodesRemaining : 0,
+        mfaMethods: (previous.mfaMethods ?? []).filter((method) => method !== 'totp' && (stillEnabled || method !== 'recovery')),
+      } : previous);
+      if (!stillEnabled) setRecoveryCodes(null);
+      setNotice(stillEnabled
+        ? '身份验证器（TOTP）已停用，当前会话保持不变。已注册的通行密钥仍启用多因素认证，恢复码继续有效；如需完全停用，请移除全部通行密钥。'
+        : '双因素认证已停用，恢复码已全部失效，当前会话保持不变。下次登录仅需用户名与密码；如需重新启用，请重新生成绑定密钥。');
+      toast.success(stillEnabled ? '身份验证器已停用，已注册的通行密钥仍保持启用。' : '双因素认证已停用，当前会话保留。', stillEnabled ? 'TOTP 已停用' : 'MFA 已停用');
       await refreshUser().catch(() => undefined);
       refetch();
     } catch (err) {
       setDisableCode('');
       if (err instanceof ApiRequestError && err.code === 'MFA_NOT_ENABLED') {
-        setSetup(null);
-        setData((previous) => (previous ? { ...previous, enabled: false } : previous));
         void refreshUser().catch(() => undefined);
         refetch();
       }
@@ -223,219 +288,209 @@ export function AccountSecurityPage() {
     }
   };
 
-  const statusTone = status ? (status.enabled ? 'success' : status.available ? 'neutral' : 'warning') : 'neutral';
+  const overallTone = status?.enabled ? 'is-success' : (status?.available || passkeyCount > 0) ? 'is-muted' : 'is-warning';
 
   return (
-    <div className="page account-security-page">
-      <PageHeader
-        eyebrow={<><ShieldCheck size={13} /> ACCOUNT SECURITY · TOTP MFA</>}
-        title="账户安全"
-        description="管理当前账号的多因素认证（MFA）。启用基于时间的一次性动态码（TOTP）后，登录以及应用暂存的高风险配置变更都需要额外输入身份验证器中显示的 6 位动态码。"
-        actions={
-          <button type="button" className="btn btn-secondary" onClick={refetch} disabled={statusRefreshing || (statusLoading && !status)}>
-            <RefreshCw size={15} className={statusRefreshing ? 'spin' : undefined} /> 刷新状态
+    <div className="page account-security-page identity-account">
+      <header className="identity-page-head">
+        <div className="identity-page-head-copy">
+          <div className="identity-eyebrow"><ShieldCheck size={14} aria-hidden="true" /><span>ACCOUNT SECURITY · 账户安全</span></div>
+          <h1>账户安全</h1>
+          <p>管理当前账号的登录验证方式、通行密钥与一次性恢复码。</p>
+        </div>
+        <div className="identity-page-actions">
+          <button type="button" className="id-btn secondary" onClick={refetch} disabled={statusRefreshing || (statusLoading && !status)}>
+            <RefreshCw size={15} className={statusRefreshing ? 'identity-spin' : undefined} aria-hidden="true" /> 刷新状态
           </button>
-        }
-      />
+        </div>
+      </header>
+
+      {enrollmentRequired && (
+        <div className="identity-enforcement" role="alert">
+          <AlertTriangle size={20} aria-hidden="true" />
+          <div>
+            <strong>当前安全策略要求先绑定多因素认证</strong>
+            <p>在完成绑定前，你对此控制台受保护资源的访问将受到限制。请立即启用身份验证器（TOTP）或添加通行密钥，完成后即可恢复访问。</p>
+          </div>
+        </div>
+      )}
 
       {notice && (
-        <Notice tone="success" compact title="操作成功">
-          {notice}
-        </Notice>
-      )}
-
-      <section className="card account-security-card security-identity" aria-label="当前账号">
-        <span className="account-security-avatar" aria-hidden="true">{initials(user?.displayName ?? user?.username ?? 'U')}</span>
-        <div className="account-security-identity">
-          <strong>{user?.displayName}</strong>
-          <span className="mono">@{user?.username} · {user ? roleLabel(user.role) : ''}</span>
+        <div className="identity-inline-alert is-success identity-operation-notice" role="status">
+          <CheckCircle2 size={16} aria-hidden="true" />
+          <div><strong>操作成功</strong><p>{notice}</p></div>
         </div>
-        {status && (
-          <Badge tone={statusTone} dot>
-            {status.enabled ? '已启用 MFA' : status.available ? '未启用 MFA' : 'MFA 不可用'}
-          </Badge>
-        )}
-      </section>
-
-      {statusLoading && !status && <LoadingState label="正在读取多因素认证状态…" rows={2} />}
-      {statusError && !status && <ErrorState message={statusError} onRetry={refetch} />}
-      {statusError && status && (
-        <Notice tone="warning" compact title="刷新 MFA 状态失败">
-          {statusError} 当前显示的是上次读取的数据，可稍后点击“刷新状态”重试。
-        </Notice>
       )}
 
-      {status && (
-        <>
-          {!status.available && (
-            <Notice tone="warning" title="多因素认证当前不可用">
-              管理员尚未在服务端配置有效的数据加密密钥 <code>VANTAGE_DATA_KEY</code>，因此无法加密保存或校验 TOTP 绑定密钥。请联系管理员配置 <code>VANTAGE_DATA_KEY</code> 并重启 Vantage 服务后，再刷新本页启用多因素认证。
-            </Notice>
-          )}
-
-          <section className="card account-security-card mfa-card" aria-labelledby="mfa-section-title">
-            <header className="mfa-card-head">
-              <span className="mfa-card-icon" aria-hidden="true"><ShieldCheck size={19} /></span>
-              <div className="mfa-card-title">
-                <h2 id="mfa-section-title">双因素认证</h2>
-                <p>基于时间的一次性密码（TOTP），每 30 秒生成一个新的 6 位动态码，兼容 Google Authenticator、Microsoft Authenticator、1Password、Bitwarden 等身份验证器应用。</p>
+      <div className="identity-account-grid">
+        <aside className="identity-account-aside" aria-label="账号与认证方式概览">
+          <section className="identity-panel identity-account-summary">
+            <div className="identity-account-person">
+              <span className="identity-avatar" aria-hidden="true">{initials(user?.displayName ?? user?.username ?? 'U')}</span>
+              <div className="identity-account-identity">
+                <strong>{user?.displayName}</strong>
+                <span>@{user?.username} · {user ? roleLabel(user.role) : ''}</span>
               </div>
-              <Badge tone={status.enabled ? 'success' : status.available ? 'neutral' : 'warning'} dot>
-                {status.enabled ? '已启用' : status.available ? '未启用' : '不可用'}
-              </Badge>
-            </header>
+            </div>
+            {status && (
+              <div className="identity-account-status">
+                <span className={`identity-tag ${overallTone}`}>
+                  <span className="identity-status-dot" aria-hidden="true" />
+                  {status.enabled ? '已启用 MFA' : '未启用 MFA'}
+                </span>
+              </div>
+            )}
 
-            {status.enabled ? (
-              <div className="mfa-enabled-panel">
-                <div className="mfa-status-success" role="status">
-                  <CheckCircle2 size={19} aria-hidden="true" />
-                  <div>
-                    <strong>双因素认证已启用</strong>
-                    <p>下次登录时，输入密码后还需输入身份验证器中为 Vantage 生成的 6 位动态码。应用暂存的高风险变更时也会再次要求输入当期动态码（同一动态码仅可使用一次）；确认保留或放弃更改无需重复验证。</p>
-                  </div>
+            <div className="identity-overview">
+              <h2 className="identity-overview-title">认证方式</h2>
+              {status ? (
+                <ul className="identity-method-list">
+                  <li>
+                    <span className="identity-method-icon" aria-hidden="true"><Smartphone size={16} /></span>
+                    <div className="identity-method-copy">
+                      <strong>身份验证器</strong>
+                      <span>TOTP · 6 位动态码</span>
+                    </div>
+                    <span className={`identity-method-value ${totpEnabled ? 'is-on' : ''}`}>
+                      {totpEnabled ? '已启用' : status.available ? '未启用' : '不可用'}
+                    </span>
+                  </li>
+                  <li>
+                    <span className="identity-method-icon" aria-hidden="true"><Fingerprint size={16} /></span>
+                    <div className="identity-method-copy">
+                      <strong>通行密钥</strong>
+                      <span>WebAuthn / Passkeys</span>
+                    </div>
+                    <span className={`identity-method-value ${passkeyCount > 0 ? 'is-on' : ''}`}>{passkeyCount} 个</span>
+                  </li>
+                  <li>
+                    <span className="identity-method-icon" aria-hidden="true"><LifeBuoy size={16} /></span>
+                    <div className="identity-method-copy">
+                      <strong>恢复码</strong>
+                      <span>每枚仅可登录一次</span>
+                    </div>
+                    <span className={`identity-method-value ${recoveryRemaining === 0 ? 'is-warn' : 'is-on'}`}>剩余 {recoveryRemaining} 个</span>
+                  </li>
+                </ul>
+              ) : statusLoading ? (
+                <div className="identity-loading-row" role="status">
+                  <LoaderCircle size={15} className="identity-spin" aria-hidden="true" /> 正在读取状态…
                 </div>
-                {status.available && (
-                  <form id="mfa-disable-form" className="form-stack mfa-disable-form" onSubmit={(event) => void handleDisable(event)} noValidate>
-                    <div className="form-section-label">
-                      <LockKeyhole size={14} /> 停用双因素认证 <span>需要验证当前密码与动态码</span>
-                    </div>
-                    <p className="mfa-form-lead">停用后当前会话保持登录，之后仅凭密码即可登录控制台。为确认是账号本人操作，请输入当前账号密码与身份验证器中的 6 位动态码。</p>
-                    <div className="form-grid">
-                      <label className="field">
-                        <span className="field-label">当前密码 <em>*</em></span>
-                        <input
-                          id="mfa-disable-password"
-                          className="input"
-                          type="password"
-                          name="current-password"
-                          value={disablePassword}
-                          onChange={(event) => {
-                            setDisablePassword(event.target.value);
-                            if (disableError) setDisableError(null);
-                          }}
-                          placeholder="输入当前登录密码"
-                          maxLength={256}
-                          autoComplete="current-password"
-                          spellCheck={false}
-                          disabled={disableBusy}
-                        />
-                      </label>
-                      <label className="field">
-                        <span className="field-label">6 位动态验证码 <em>*</em></span>
-                        <input
-                          id="mfa-disable-code"
-                          className="input mono mfa-code-input"
-                          type="text"
-                          name="totp"
-                          value={disableCode}
-                          onChange={(event) => {
-                            setDisableCode(event.target.value.replace(/\D/g, '').slice(0, 6));
-                            if (disableError) setDisableError(null);
-                          }}
-                          placeholder="000000"
-                          inputMode="numeric"
-                          pattern="[0-9]*"
-                          maxLength={6}
-                          autoComplete="one-time-code"
-                          spellCheck={false}
-                          autoCorrect="off"
-                          disabled={disableBusy}
-                          aria-describedby="mfa-disable-code-hint"
-                        />
-                        <span className="field-hint" id="mfa-disable-code-hint">输入身份验证器中当前显示的 6 位动态码；每个动态码仅可使用一次。</span>
-                      </label>
-                    </div>
-                    {disableError && <Notice tone="danger" compact>{disableError}</Notice>}
-                    <div className="mfa-form-actions">
-                      <button type="submit" className="btn btn-danger" disabled={disableBusy || !status.available}>
-                        {disableBusy ? <Spinner size={15} /> : <ShieldAlert size={15} />}
-                        {disableBusy ? '正在停用…' : '停用 MFA'}
-                      </button>
-                    </div>
-                  </form>
-                )}
+              ) : (
+                <p className="identity-overview-empty">暂无法读取认证方式状态。</p>
+              )}
+            </div>
+            <p className="identity-account-policy">
+              {enrollmentRequired
+                ? '安全策略：当前账号必须先完成多因素认证绑定。'
+                : '安全策略：当前账号可选择启用多因素认证，以增强登录保护。'}
+            </p>
+          </section>
+        </aside>
+
+        <div className="identity-account-main">
+          {statusLoading && !status && (
+            <div className="identity-panel identity-status-placeholder" role="status">
+              <div className="identity-loading-row">
+                <LoaderCircle size={16} className="identity-spin" aria-hidden="true" /> 正在读取多因素认证状态…
               </div>
-            ) : status.available ? (
-              <div className="mfa-setup-panel">
-                <div className="mfa-setup-lead">
-                  <div>
-                    <strong>绑定身份验证器</strong>
-                    <p>点击“生成绑定密钥”获取一次性显示的 Base32 密钥，将其添加到身份验证器应用，再输入应用生成的 6 位动态码完成启用。</p>
-                  </div>
-                  <button type="button" className="btn btn-primary" onClick={() => void startSetup()} disabled={setupBusy}>
-                    {setupBusy ? <Spinner size={15} /> : <KeyRound size={15} />}
-                    {setupBusy ? '正在生成绑定密钥…' : '生成绑定密钥'}
+              <div className="identity-skeleton-line" />
+              <div className="identity-skeleton-line is-short" />
+            </div>
+          )}
+          {statusError && !status && (
+            <div className="identity-panel identity-status-placeholder">
+              <div className="identity-inline-alert is-danger" role="alert">
+                <AlertTriangle size={16} aria-hidden="true" />
+                <div className="identity-alert-content">
+                  <span>无法读取多因素认证状态：{statusError}</span>
+                  <button type="button" className="id-btn secondary id-btn-sm" onClick={refetch}>
+                    <RefreshCw size={14} aria-hidden="true" /> 重试
                   </button>
                 </div>
+              </div>
+            </div>
+          )}
+          {statusError && status && (
+            <div className="identity-inline-alert is-warning" role="status">
+              <AlertTriangle size={15} aria-hidden="true" />
+              <div>刷新 MFA 状态失败：{statusError} 当前显示的是上次读取的数据，可稍后点击“刷新状态”重试。</div>
+            </div>
+          )}
 
-                <Notice tone="info" compact title="启用后的影响">
-                  下次登录需输入动态码；应用暂存的高风险变更时需再次输入当期动态码（同一动态码不可重复使用）；确认保留或放弃更改无需动态码。
-                </Notice>
+          {status && (
+            <>
+              <section className="identity-panel identity-section identity-totp-section" aria-labelledby="mfa-section-title">
+                <header className="identity-section-head">
+                  <div className="identity-section-title">
+                    <span className="identity-section-icon" aria-hidden="true"><ShieldCheck size={18} /></span>
+                    <div>
+                      <h2 id="mfa-section-title">身份验证器（TOTP）</h2>
+                      <p>基于时间的一次性密码，每 30 秒生成一个新的 6 位动态码。兼容 Google Authenticator、Microsoft Authenticator、1Password、Bitwarden 等身份验证器应用。</p>
+                    </div>
+                  </div>
+                  <span className={`identity-tag ${totpEnabled ? 'is-success' : status.available ? 'is-muted' : 'is-warning'}`}>
+                    <span className="identity-status-dot" aria-hidden="true" />
+                    {totpEnabled ? '已启用' : status.available ? '未启用' : '不可用'}
+                  </span>
+                </header>
 
-                {setupError && <Notice tone="danger" compact title="无法开始或继续绑定">{setupError}</Notice>}
+                {!status.available && (
+                  <div className="identity-inline-alert is-warning" role="note">
+                    <AlertTriangle size={15} aria-hidden="true" />
+                    <div>
+                      <strong>身份验证器服务不可用</strong>
+                      <p>管理员尚未在服务端配置有效的数据加密密钥 <code>VANTAGE_DATA_KEY</code>，暂时无法绑定、校验或停用 TOTP。{totpEnabled ? '已注册的通行密钥与恢复码仍可用于登录。' : '配置并重启 Vantage 服务后可刷新本页重试；仍可先添加通行密钥启用多因素认证。'}</p>
+                    </div>
+                  </div>
+                )}
 
-                {setup && (
-                  <div className="mfa-setup-steps">
-                    <div className="mfa-setup-step">
-                      <span className="mfa-step-index" aria-hidden="true">1</span>
-                      <div className="mfa-step-body">
-                        <div className="mfa-step-title">
-                          <strong>在身份验证器中添加账号</strong>
-                          <span className="mfa-secret-timer" title={`有效至 ${formatDateTime(setup.expiresAt, true)}`}>
-                            <Clock3 size={12} aria-hidden="true" /> 绑定密钥剩余有效时间 <code className="mono">{formatCountdown(setupRemaining)}</code>
-                          </span>
-                        </div>
-                        <p>打开身份验证器应用，选择“输入设置密钥”或“手动输入密钥”，输入下方 Base32 绑定密钥，密钥类型选择“基于时间（TOTP）”。绑定密钥仅在本次显示，离开、刷新页面或启用成功后不会保留。</p>
-                        <div className="mfa-secret-box">
-                          <div className="mfa-secret-label">
-                            <span>手动绑定密钥（Base32）</span>
-                            <button type="button" className="btn btn-secondary btn-sm" onClick={() => void copyText(setup.secret, 'secret')}>
-                              {copied === 'secret' ? <Check size={14} /> : <Copy size={14} />}
-                              {copied === 'secret' ? '已复制' : '复制密钥'}
-                            </button>
-                          </div>
-                          <code className="mono mfa-secret-value" aria-label="Base32 绑定密钥">{groupSecret(setup.secret)}</code>
-                          <span className="field-hint">
-                            账号名：<code className="mono">{user?.username}</code> · 签发方：Vantage · 算法：SHA-1 · 6 位 · 30 秒
-                          </span>
-                        </div>
-                        <details className="mfa-uri-details">
-                          <summary>使用 otpauth 链接（可选）</summary>
-                          <div className="mfa-uri-row">
-                            <code className="mono mfa-uri-value">{setup.otpauthUri}</code>
-                            <button type="button" className="btn btn-secondary btn-sm" onClick={() => void copyText(setup.otpauthUri, 'uri')}>
-                              {copied === 'uri' ? <Check size={14} /> : <Copy size={14} />}
-                              {copied === 'uri' ? '已复制' : '复制链接'}
-                            </button>
-                          </div>
-                          <span className="field-hint">otpauth 链接与绑定密钥同等敏感，请勿分享或留存于不安全位置。</span>
-                        </details>
-                        <p className="mfa-secret-warning">
-                          <ShieldAlert size={13} aria-hidden="true" /> 请勿截图、发送给他人或保存在浏览器中；已绑定的密钥无法再次查看。
-                        </p>
+                {totpEnabled ? (
+                  <div className="identity-totp-enabled">
+                    <div className="identity-state-success" role="status">
+                      <CheckCircle2 size={18} aria-hidden="true" />
+                      <div>
+                        <strong>双因素认证已启用</strong>
+                        <p>下次登录时，输入密码后还需输入身份验证器中为 Vantage 生成的 6 位动态码{passkeyCount > 0 ? '，或使用已注册的通行密钥' : ''}。应用暂存的高风险变更时也会再次要求输入当期动态码（同一动态码仅可使用一次）；确认保留或放弃更改无需重复验证。</p>
                       </div>
                     </div>
-
-                    <div className="mfa-setup-step">
-                      <span className="mfa-step-index" aria-hidden="true">2</span>
-                      <div className="mfa-step-body">
-                        <form id="mfa-enable-form" className="form-stack mfa-enable-form" onSubmit={(event) => void handleEnable(event)} noValidate>
-                          <div className="mfa-step-title">
-                            <strong>输入动态码完成验证</strong>
-                          </div>
-                          <p>输入身份验证器应用当前为 Vantage 生成的 6 位动态码。验证通过后双因素认证立即启用。</p>
-                          <label className="field" htmlFor="mfa-setup-code">
-                            <span className="field-label">6 位动态验证码 <em>*</em></span>
+                    {status.available && (
+                      <form id="mfa-disable-form" className="identity-totp-disable-form" onSubmit={(event) => void handleDisable(event)} noValidate>
+                        <div className="identity-form-head">
+                          <div className="identity-subtitle"><LockKeyhole size={14} aria-hidden="true" /> 停用身份验证器 <span className="identity-subtitle-note">需要验证当前密码与动态码</span></div>
+                          <p>停用 TOTP 后当前会话保持登录。{passkeyCount > 0 ? '已注册的通行密钥仍启用多因素认证，恢复码继续有效；' : '恢复码将同时失效，'}之后{passkeyCount > 0 ? '仍可使用通行密钥登录' : '仅凭密码即可登录控制台'}。为确认是账号本人操作，请输入当前账号密码与身份验证器中的 6 位动态码。</p>
+                        </div>
+                        <div className="identity-form-grid">
+                          <label className="id-field" htmlFor="mfa-disable-password">
+                            <span className="id-field-label">当前密码 <em>*</em></span>
                             <input
-                              ref={enableInputRef}
-                              id="mfa-setup-code"
-                              className="input mono mfa-code-input"
+                              id="mfa-disable-password"
+                              className="id-input"
+                              type="password"
+                              name="current-password"
+                              value={disablePassword}
+                              onChange={(event) => {
+                                setDisablePassword(event.target.value);
+                                if (disableError) setDisableError(null);
+                              }}
+                              placeholder="输入当前登录密码"
+                              maxLength={256}
+                              autoComplete="current-password"
+                              spellCheck={false}
+                              disabled={disableBusy}
+                            />
+                          </label>
+                          <label className="id-field" htmlFor="mfa-disable-code">
+                            <span className="id-field-label">6 位动态验证码 <em>*</em></span>
+                            <input
+                              id="mfa-disable-code"
+                              className="id-input id-mono identity-code-input"
                               type="text"
                               name="totp"
-                              value={enableCode}
+                              value={disableCode}
                               onChange={(event) => {
-                                setEnableCode(event.target.value.replace(/\D/g, '').slice(0, 6));
-                                if (enableError) setEnableError(null);
+                                setDisableCode(event.target.value.replace(/\D/g, '').slice(0, 6));
+                                if (disableError) setDisableError(null);
                               }}
                               placeholder="000000"
                               inputMode="numeric"
@@ -444,61 +499,200 @@ export function AccountSecurityPage() {
                               autoComplete="one-time-code"
                               spellCheck={false}
                               autoCorrect="off"
-                              disabled={enableBusy || setupExpired}
-                              aria-describedby="mfa-setup-code-hint"
+                              disabled={disableBusy}
+                              aria-describedby="mfa-disable-code-hint"
                             />
-                            <span className="field-hint" id="mfa-setup-code-hint">动态码每 30 秒刷新一次，每个动态码仅可使用一次。</span>
+                            <span className="id-field-hint" id="mfa-disable-code-hint">输入身份验证器中当前显示的 6 位动态码；每个动态码仅可使用一次。</span>
                           </label>
-                          {enableError && <Notice tone="danger" compact>{enableError}</Notice>}
-                          <div className="mfa-form-actions">
-                            <button type="submit" className="btn btn-primary" disabled={enableBusy || setupExpired}>
-                              {enableBusy ? <Spinner size={15} /> : <ShieldCheck size={15} />}
-                              {enableBusy ? '正在启用…' : '确认启用 MFA'}
-                            </button>
+                        </div>
+                        {disableError && (
+                          <div className="identity-inline-alert is-danger" role="alert">
+                            <AlertTriangle size={15} aria-hidden="true" />
+                            <div>{disableError}</div>
                           </div>
-                        </form>
+                        )}
+                        <div className="identity-actions">
+                          <button type="submit" className="id-btn danger" disabled={disableBusy || !status.available}>
+                            {disableBusy ? <LoaderCircle size={15} className="identity-spin" aria-hidden="true" /> : <ShieldAlert size={15} aria-hidden="true" />}
+                            {disableBusy ? '正在停用…' : '停用 MFA'}
+                          </button>
+                        </div>
+                      </form>
+                    )}
+                  </div>
+                ) : status.available ? (
+                  <div className="identity-totp-setup">
+                    <div className="identity-setup-lead">
+                      <div>
+                        <strong>{status.enabled ? '添加身份验证器作为备用方式' : '绑定身份验证器'}</strong>
+                        <p>
+                          {status.enabled
+                            ? '当前账号已启用多因素认证。你仍可绑定身份验证器（TOTP）作为备用验证方式：'
+                            : '点击“生成绑定密钥”获取一次性显示的 Base32 密钥，将其添加到身份验证器应用，再输入应用生成的 6 位动态码完成启用。'}
+                        </p>
                       </div>
+                      <button type="button" className="id-btn primary" onClick={() => void startSetup()} disabled={setupBusy}>
+                        {setupBusy ? <LoaderCircle size={15} className="identity-spin" aria-hidden="true" /> : <KeyRound size={15} aria-hidden="true" />}
+                        {setupBusy ? '正在生成绑定密钥…' : '生成绑定密钥'}
+                      </button>
+                    </div>
+
+                    <div className="identity-inline-alert is-info" role="note">
+                      <ShieldAlert size={15} aria-hidden="true" />
+                      <div><strong>启用后的影响</strong> 下次登录需使用已绑定的验证方式；应用暂存的高风险变更仍需输入当期 TOTP 动态码（同一动态码不可重复使用）；确认保留或放弃更改无需动态码。</div>
+                    </div>
+
+                    {setupError && (
+                      <div className="identity-inline-alert is-danger" role="alert">
+                        <AlertTriangle size={15} aria-hidden="true" />
+                        <div><strong>无法开始或继续绑定</strong><p>{setupError}</p></div>
+                      </div>
+                    )}
+
+                    {setup && (
+                      <div className="identity-setup-steps">
+                        <div className="identity-setup-step">
+                          <span className="identity-step-index" aria-hidden="true">1</span>
+                          <div className="identity-step-body">
+                            <div className="identity-step-title">
+                              <strong>在身份验证器中添加账号</strong>
+                              <span className="identity-secret-timer" title={`有效至 ${formatDateTime(setup.expiresAt, true)}`}>
+                                <Clock3 size={12} aria-hidden="true" /> 绑定密钥剩余有效时间 <code className="id-mono">{formatCountdown(setupRemaining)}</code>
+                              </span>
+                            </div>
+                            <p>打开身份验证器应用，选择“输入设置密钥”或“手动输入密钥”，输入下方 Base32 绑定密钥，密钥类型选择“基于时间（TOTP）”。绑定密钥仅在本次显示，离开、刷新页面或启用成功后不会保留。</p>
+                            <div className="identity-secret-box">
+                              <div className="identity-secret-label">
+                                <span>手动绑定密钥（Base32）</span>
+                                <button type="button" className="id-btn secondary id-btn-sm" onClick={() => void copyText(setup.secret, 'secret')}>
+                                  {copied === 'secret' ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+                                  {copied === 'secret' ? '已复制' : '复制密钥'}
+                                </button>
+                              </div>
+                              <code className="mfa-secret-value" aria-label="Base32 绑定密钥">{groupSecret(setup.secret)}</code>
+                              <span className="id-field-hint">
+                                账号名：<code className="id-mono">{user?.username}</code> · 签发方：Vantage · 算法：SHA-1 · 6 位 · 30 秒
+                              </span>
+                            </div>
+                            <details className="identity-uri-details">
+                              <summary>使用 otpauth 链接（可选）</summary>
+                              <div className="identity-uri-row">
+                                <code className="id-mono identity-uri-value">{setup.otpauthUri}</code>
+                                <button type="button" className="id-btn secondary id-btn-sm" onClick={() => void copyText(setup.otpauthUri, 'uri')}>
+                                  {copied === 'uri' ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+                                  {copied === 'uri' ? '已复制' : '复制链接'}
+                                </button>
+                              </div>
+                              <span className="id-field-hint">otpauth 链接与绑定密钥同等敏感，请勿分享或留存于不安全位置。</span>
+                            </details>
+                            <p className="identity-secret-warning">
+                              <ShieldAlert size={13} aria-hidden="true" /> 请勿截图、发送给他人或保存在浏览器中；已绑定的密钥无法再次查看。
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="identity-setup-step">
+                          <span className="identity-step-index" aria-hidden="true">2</span>
+                          <div className="identity-step-body">
+                            <form id="mfa-enable-form" className="identity-totp-enable-form" onSubmit={(event) => void handleEnable(event)} noValidate>
+                              <div className="identity-step-title"><strong>输入动态码完成验证</strong></div>
+                              <p>输入身份验证器应用当前为 Vantage 生成的 6 位动态码。验证通过后身份验证器绑定立即生效；若账号尚无恢复码，将同时生成一次性恢复码。</p>
+                              <label className="id-field" htmlFor="mfa-setup-code">
+                                <span className="id-field-label">6 位动态验证码 <em>*</em></span>
+                                <input
+                                  ref={enableInputRef}
+                                  id="mfa-setup-code"
+                                  className="id-input id-mono identity-code-input"
+                                  type="text"
+                                  name="totp"
+                                  value={enableCode}
+                                  onChange={(event) => {
+                                    setEnableCode(event.target.value.replace(/\D/g, '').slice(0, 6));
+                                    if (enableError) setEnableError(null);
+                                  }}
+                                  placeholder="000000"
+                                  inputMode="numeric"
+                                  pattern="[0-9]*"
+                                  maxLength={6}
+                                  autoComplete="one-time-code"
+                                  spellCheck={false}
+                                  autoCorrect="off"
+                                  disabled={enableBusy || setupExpired}
+                                  aria-describedby="mfa-setup-code-hint"
+                                />
+                                <span className="id-field-hint" id="mfa-setup-code-hint">动态码每 30 秒刷新一次，每个动态码仅可使用一次。</span>
+                              </label>
+                              {enableError && (
+                                <div className="identity-inline-alert is-danger" role="alert">
+                                  <AlertTriangle size={15} aria-hidden="true" />
+                                  <div>{enableError}</div>
+                                </div>
+                              )}
+                              <div className="identity-actions">
+                                <button type="submit" className="id-btn primary" disabled={enableBusy || setupExpired}>
+                                  {enableBusy ? <LoaderCircle size={15} className="identity-spin" aria-hidden="true" /> : <ShieldCheck size={15} aria-hidden="true" />}
+                                  {enableBusy ? '正在启用…' : '确认启用 MFA'}
+                                </button>
+                              </div>
+                            </form>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ) : null}
+              </section>
+
+              <RecoveryCodesPanel
+                status={status}
+                recoveryCodes={recoveryCodes}
+                onIssued={issueRecoveryCodes}
+                onAcknowledged={acknowledgeRecoveryCodes}
+              />
+
+              <PasskeyPanel
+                totpEnabled={totpEnabled}
+                passkeyCount={passkeyCount}
+                onRecoveryCodesIssued={issueRecoveryCodes}
+                onIdentityChanged={syncIdentity}
+              />
+
+              <section className="identity-panel identity-section identity-recovery-guide" aria-labelledby="mfa-recovery-title">
+                <header className="identity-section-head">
+                  <div className="identity-section-title">
+                    <span className="identity-section-icon" aria-hidden="true"><LifeBuoy size={18} /></span>
+                    <div>
+                      <h2 id="mfa-recovery-title">恢复与重置</h2>
+                      <p>恢复流程不会显示或恢复旧的绑定密钥、通行密钥或已使用的恢复码；管理员或支持人员不会向你索要动态码、恢复码或绑定密钥。</p>
                     </div>
                   </div>
+                </header>
+                <ul className="identity-guide-list">
+                  <li>
+                    <strong>使用恢复码登录：</strong>在登录页的双因素验证步骤选择“使用恢复码”，输入一枚尚未使用的恢复码。每枚恢复码仅可使用一次，使用后立即失效；剩余数量可在本页查看。恢复码只在生成时显示一次，遗失后无法找回，但可在本页重新生成。
+                  </li>
+                  <li>
+                    <strong>由其他管理员重置：</strong>联系另一位管理员在“用户与权限”中对本账号执行“重置 MFA”。系统会立即清除原绑定密钥、全部通行密钥与恢复码，并撤销该账号的全部现有会话；之后使用密码重新登录，再回到本页重新绑定认证方式。
+                  </li>
+                  <li>
+                    <strong>没有其他可用管理员：</strong>需在服务器上按实时模式的引导密码轮换流程恢复管理员访问，再重新登录并重新绑定。重置与轮换操作均写入服务端安全审计，但不会暴露任何旧的 TOTP 密钥或通行密钥私钥。
+                  </li>
+                  <li>
+                    <strong>仍在登录状态：</strong>如需更换身份验证器且仍能获取当前动态码，可先停用 TOTP 再使用新设备重新绑定；如需更换通行密钥，可先添加新的通行密钥，再移除旧设备。若已无法完成任何验证，请按上述管理员重置流程处理。
+                  </li>
+                </ul>
+                {user?.role === 'admin' && (
+                  <div className="identity-actions">
+                    <Link to="/admin/users" className="id-btn secondary id-btn-sm">
+                      <KeyRound size={14} aria-hidden="true" /> 前往用户与权限管理
+                    </Link>
+                  </div>
                 )}
-              </div>
-            ) : (
-              <div className="mfa-unavailable-note">
-                <ShieldAlert size={16} aria-hidden="true" />
-                <p>当前无法启用或管理双因素认证。管理员配置有效的 <code>VANTAGE_DATA_KEY</code> 并重启服务后，刷新本页即可开始绑定。</p>
-              </div>
-            )}
-          </section>
-
-          <section className="card account-security-card mfa-recovery" aria-labelledby="mfa-recovery-title">
-            <header className="mfa-recovery-head">
-              <span className="mfa-recovery-icon" aria-hidden="true"><LifeBuoy size={18} /></span>
-              <div>
-                <h2 id="mfa-recovery-title">丢失身份验证器或无法获取动态码？</h2>
-                <p>恢复流程不会显示或恢复旧的绑定密钥，管理员或支持人员也不会向你索要动态码或绑定密钥。</p>
-              </div>
-            </header>
-            <ul className="mfa-recovery-list">
-              <li>
-                <strong>由其他管理员重置：</strong>联系另一位管理员在“用户与权限”中对本账号执行“重置 MFA”。系统会立即清除原绑定密钥并撤销该账号的全部现有会话；之后使用密码重新登录，再回到本页重新生成绑定密钥完成绑定。
-              </li>
-              <li>
-                <strong>没有其他可用管理员：</strong>需在服务器上按实时模式的引导密码轮换流程恢复管理员访问，再重新登录并重新绑定身份验证器。重置与轮换操作均写入服务端安全审计，但不会暴露任何旧的 TOTP 密钥。
-              </li>
-              <li>
-                <strong>仍在登录状态：</strong>如果只是更换身份验证器设备且仍能获取当前动态码，可先停用 MFA 再使用新设备重新绑定；若已无法获取动态码，请按上述管理员重置流程处理。
-              </li>
-            </ul>
-            {user?.role === 'admin' && (
-              <div className="mfa-recovery-foot">
-                <Link to="/admin/users" className="btn btn-secondary btn-sm">
-                  <KeyRound size={14} /> 前往用户与权限管理
-                </Link>
-              </div>
-            )}
-          </section>
-        </>
-      )}
+              </section>
+            </>
+          )}
+        </div>
+      </div>
     </div>
   );
 }

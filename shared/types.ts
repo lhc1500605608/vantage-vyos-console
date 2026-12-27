@@ -5,6 +5,8 @@ export type { Permission };
 export type OperatingMode = 'demo' | 'live';
 export type Role = 'admin' | 'operator' | 'viewer';
 export type RiskLevel = 'low' | 'medium' | 'high' | 'critical';
+export type MfaMethod = 'totp' | 'passkey' | 'recovery';
+export type MfaPolicy = 'optional' | 'admins' | 'privileged' | 'all';
 
 export interface SessionUser {
   id: number;
@@ -14,11 +16,13 @@ export interface SessionUser {
   enabled: boolean;
   /** Effective fine-grained permissions; admins implicitly hold all of them. */
   permissions: Permission[];
-  /** Whether TOTP MFA is enabled. Optional for legacy literals; the server always populates it. */
+  /** Whether a primary MFA factor (TOTP or at least one passkey) is enrolled. Optional for legacy literals; the server always populates it. */
   mfaEnabled?: boolean;
+  /** Whether the configured MFA policy requires this user to enroll a primary factor before using protected APIs. */
+  mfaEnrollmentRequired?: boolean;
 }
 
-/** Safe admin-facing user record. Never contains password hashes or TOTP secrets. */
+/** Safe admin-facing user record. Never contains password hashes, TOTP secrets, recovery codes or public keys. */
 export interface ManagedUser {
   id: number;
   username: string;
@@ -30,6 +34,9 @@ export interface ManagedUser {
   updatedAt: number | null;
   sessionCount: number;
   mfaEnabled: boolean;
+  totpEnabled: boolean;
+  passkeyCount: number;
+  recoveryCodesRemaining: number;
 }
 
 export interface DemoAccount {
@@ -55,19 +62,28 @@ export interface AuthInfo {
   expiresAt?: number;
 }
 
-/** Response to POST /api/auth/login when the password was correct but a TOTP code is required. */
+/** Response to POST /api/auth/login when the password was correct but an MFA factor is required. */
 export interface LoginChallenge {
   mfaRequired: true;
   challengeToken: string;
   expiresAt: number;
   mode: OperatingMode;
+  /** Enabled verification methods for this account (recovery only when unused codes remain). */
+  methods?: MfaMethod[];
 }
 
 export type LoginResponse = AuthInfo | LoginChallenge;
 
 export interface MfaStatus {
   available: boolean;
+  /** True when at least one primary factor (TOTP or a passkey) is enrolled. Recovery codes alone never enable MFA. */
   enabled: boolean;
+  totpEnabled: boolean;
+  passkeyCount: number;
+  recoveryCodesRemaining: number;
+  mfaMethods: MfaMethod[];
+  policy: MfaPolicy;
+  enrollmentRequired: boolean;
 }
 
 export interface MfaSetupResult {
@@ -79,11 +95,58 @@ export interface MfaSetupResult {
 export interface MfaEnableResult {
   ok: true;
   enabled: true;
+  /** Returned once when enabling created the account's first set of recovery codes. */
+  recoveryCodes?: string[];
 }
 
 export interface MfaDisableResult {
   ok: true;
-  enabled: false;
+  /** Overall MFA state after disabling TOTP: remains true when a passkey is still enrolled. */
+  enabled: boolean;
+}
+
+export interface MfaRecoveryCodesResult {
+  recoveryCodes: string[];
+  remaining: number;
+}
+
+/** Safe passkey metadata. Credential public keys are never part of this DTO. */
+export interface WebAuthnCredentialMetadata {
+  id: string;
+  name: string;
+  createdAt: number;
+  lastUsedAt: number | null;
+  deviceType: string | null;
+  backedUp: boolean;
+  transports: string[];
+}
+
+export interface WebAuthnStatus {
+  enabled: boolean;
+}
+
+export interface WebAuthnCredentialList {
+  available: boolean;
+  credentials: WebAuthnCredentialMetadata[];
+}
+
+export interface WebAuthnRegistrationResult {
+  verified: true;
+  credential: WebAuthnCredentialMetadata;
+  /** Returned once when this was the account's first primary MFA factor and no recovery codes existed. */
+  recoveryCodes?: string[];
+}
+
+export interface WebAuthnRemoveResult {
+  ok: true;
+  id: string;
+  mfaEnabled: boolean;
+}
+
+/** Short-lived, single-use proof from a passkey assertion for one high-risk action. */
+export interface WebAuthnStepUpResult {
+  passkeyToken: string;
+  expiresAt: number;
 }
 
 // ── Independent encrypted Compose Secrets Vault ─────────────────────────────

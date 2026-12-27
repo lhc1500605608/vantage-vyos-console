@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import type { TrafficPoint } from '../../shared/types';
 import { formatMbps, formatTime } from '../lib/format';
@@ -34,7 +34,6 @@ function buildSmoothPath(points: { x: number; y: number }[]): string {
 }
 
 export function TrafficChart({ data }: { data: TrafficPoint[] }) {
-  const uid = useId().replace(/[^a-zA-Z0-9]/g, '');
   const svgRef = useRef<SVGSVGElement>(null);
   const [hover, setHover] = useState<number | null>(null);
   const width = 760;
@@ -93,17 +92,6 @@ export function TrafficChart({ data }: { data: TrafficPoint[] }) {
         onPointerMove={handleMove}
         onPointerLeave={() => setHover(null)}
       >
-        <defs>
-          <linearGradient id={`downFill-${uid}`} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.27" />
-            <stop offset="70%" stopColor="var(--accent)" stopOpacity="0.06" />
-            <stop offset="100%" stopColor="var(--accent)" stopOpacity="0" />
-          </linearGradient>
-          <linearGradient id={`upFill-${uid}`} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="var(--blue)" stopOpacity="0.12" />
-            <stop offset="100%" stopColor="var(--blue)" stopOpacity="0" />
-          </linearGradient>
-        </defs>
         {ticks.map((ratio) => {
           const y = margin.top + plotHeight * (1 - ratio);
           return (
@@ -126,8 +114,8 @@ export function TrafficChart({ data }: { data: TrafficPoint[] }) {
             {formatTime(data[index].t)}
           </text>
         ))}
-        <path d={`${upPath} L ${upPoints[upPoints.length - 1].x.toFixed(2)} ${baseline} L ${upPoints[0].x.toFixed(2)} ${baseline} Z`} fill={`url(#upFill-${uid})`} />
-        <path d={areaPath} fill={`url(#downFill-${uid})`} />
+        <path d={`${upPath} L ${upPoints[upPoints.length - 1].x.toFixed(2)} ${baseline} L ${upPoints[0].x.toFixed(2)} ${baseline} Z`} fill="var(--blue)" fillOpacity="0.08" />
+        <path d={areaPath} fill="var(--accent)" fillOpacity="0.12" />
         <path d={downPath} fill="none" stroke="var(--accent)" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
         <path d={upPath} fill="none" stroke="var(--blue)" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" strokeDasharray="1 0" />
         <circle cx={downPoints[downPoints.length - 1].x} cy={downPoints[downPoints.length - 1].y} r="4.2" fill="var(--surface)" stroke="var(--accent)" strokeWidth="2.4" />
@@ -138,7 +126,7 @@ export function TrafficChart({ data }: { data: TrafficPoint[] }) {
             <circle cx={xAt(hover)} cy={yAt(active.down)} r="4.5" fill="var(--accent)" stroke="var(--surface)" strokeWidth="2" />
             <circle cx={xAt(hover)} cy={yAt(active.up)} r="4" fill="var(--blue)" stroke="var(--surface)" strokeWidth="2" />
             <g transform={`translate(${tooltipX}, ${margin.top - 4})`}>
-              <rect width={tooltipWidth} height="68" rx="12" className="chart-tooltip-bg" />
+              <rect width={tooltipWidth} height="68" rx="6" className="chart-tooltip-bg" />
               <text x="12" y="19" className="chart-tooltip-title">{formatTime(active.t)} 采样点</text>
               <circle cx="15" cy="35" r="3.2" fill="var(--accent)" />
               <text x="24" y="39" className="chart-tooltip-label">下行</text>
@@ -167,7 +155,6 @@ export function Sparkline({
   height?: number;
   fill?: boolean;
 }) {
-  const uid = useId().replace(/[^a-zA-Z0-9]/g, '');
   if (values.length < 2) return null;
   const min = Math.min(...values);
   const max = Math.max(...values);
@@ -180,13 +167,7 @@ export function Sparkline({
   const area = `${line} L ${points[points.length - 1].x.toFixed(2)} ${height} L ${points[0].x.toFixed(2)} ${height} Z`;
   return (
     <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} aria-hidden="true" className="sparkline">
-      <defs>
-        <linearGradient id={`spark-${uid}`} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor={color} stopOpacity="0.25" />
-          <stop offset="100%" stopColor={color} stopOpacity="0" />
-        </linearGradient>
-      </defs>
-      {fill && <path d={area} fill={`url(#spark-${uid})`} />}
+      {fill && <path d={area} fill={color} fillOpacity="0.12" />}
       <path d={line} fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );

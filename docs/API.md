@@ -89,6 +89,34 @@ const state = await (await fetch('/api/changes', { credentials: 'same-origin' })
 - Compose 环境值支持 `${SECRET:name}`（整值/嵌入/多个；只 environment；不递归）。`POST /api/stacks/validate` 返回 `secretRefs:string[]`；缺失/保险库不可用时保留结构 `valid:true` 并给 warnings。实际 deploy/redeploy 在拆旧栈前解析所有引用并注入内存，缺失 `400 SECRET_NOT_FOUND`、名称/语法非法400、保险库不可用503；保存的 YAML 保留引用。轮换后必须 redeploy 才更新容器。解析值不进入响应/审计/`lastError`；示例占位密码检查覆盖解析后的值。
 - Vault：`vault_secrets` 表存 AES-256-GCM 密文，AAD `vantage.vault.v1`，与 Compose/MFA 域分隔；错误/缺 key 或篡改均 fail-closed，无明文回退。用户 DTO：`SessionUser.mfaEnabled`，`ManagedUser.mfaEnabled`，`ComposeValidationResult.secretRefs`。
 
+### 1.2 恢复码、Passkeys、强制策略、OIDC 与密钥轮换（第三阶段）
+
+完整安全模型、配置和限制见 [PHASE3-SECURITY.md](PHASE3-SECURITY.md)。浏览器 `api()` 发送 `Accept: application/json` 时 `GET /api/auth/mfa` 返回扩展状态 `{available,enabled,totpEnabled,passkeyCount,recoveryCodesRemaining,mfaMethods,policy,enrollmentRequired}`；为兼容旧原始测试客户端，未显式请求 JSON 的 `GET /auth/mfa` 与 `POST /auth/mfa/enable` 保留第二阶段形状。
+
+| 方法与路径 | 权限 | 说明 |
+| --- | --- | --- |
+| `POST /api/auth/mfa/enable {code}` | 已登录 | 成功扩展返回 `recoveryCodes?:string[]`（启用TOTP且无可用恢复码时生成10枚，仅此一次） |
+| `POST /api/auth/mfa/recovery-codes/regenerate {password}` | 已登录 MFA | 验证密码后替换全部恢复码，返回 `{recoveryCodes,remaining:10}`；未启用409 `MFA_NOT_ENABLED`；不依赖数据密钥 |
+| `POST /api/auth/login/recovery {challengeToken,recoveryCode}` | 公开+CSRF | 密码后挑战的第二因素；成功 `AuthInfo`+Cookie，单次消费并剩余减一；无效401 `MFA_INVALID_CODE` 共用5次挑战上限 |
+| `GET /api/auth/webauthn/status` | 公开 | `{enabled:boolean}`；不枚举凭据 |
+| `GET /api/auth/webauthn/credentials` | 已登录 | `{available,credentials:[{id,name,createdAt,lastUsedAt,deviceType,backedUp,transports}]}`，不含公钥 |
+| `POST /api/auth/webauthn/register/options {name?}` | 已登录 | 返回 SimpleWebAuthn `PublicKeyCredentialCreationOptionsJSON`；每用户最新挑战替换旧值，TTL5分钟、单次使用；最大10凭据 |
+| `POST /api/auth/webauthn/register/verify {response,name?}` | 已登录 | 验证证明/UV/来源/RP，返回 `{verified:true,credential,recoveryCodes?}`；首个主因素首次启用可能一次性返回恢复码；失败400 `WEBAUTHN_VERIFICATION_FAILED` |
+| `POST /api/auth/webauthn/credentials/:id/rename {name}` | 已登录 | 仅自己的凭据，名称trim1–40；返回更新元数据；审计 `auth.webauthn.renamed` |
+| `POST /api/auth/webauthn/credentials/:id/delete {password}` | 已登录 | 密码确认后删除自有凭据，返回 `{ok:true,id,mfaEnabled}`；最后主因素移除清恢复码/挑战 |
+| `POST /api/auth/webauthn/authenticate/options {challengeToken?}` | 公开+CSRF | 带挑战令牌→限定该用户凭据的密码后第二因素；不带→discoverable无密码 Passkey。返回 `{challengeId,options}` 供 `startAuthentication({optionsJSON:options})` |
+| `POST /api/auth/webauthn/authenticate/verify {challengeId,response}` | 公开+CSRF+限流 | 单次弹出挑战、验签/UV/计数器，成功 `AuthInfo`+Cookie；失败通用401 `WEBAUTHN_LOGIN_FAILED` |
+| `POST /api/auth/webauthn/step-up/options {}` | 已登录有Passkey | 返回 `{challengeId,options}` 限制为本人凭据，UV required；无Passkey409 `MFA_NOT_ENABLED` |
+| `POST /api/auth/webauthn/step-up/verify {challengeId,response}` | 已登录有Passkey | 返回 `{passkeyToken,expiresAt}`；opaque随机令牌 TTL2分钟，库只存SHA-256绑定用户与 `changes.apply`；失败401 `WEBAUTHN_STEP_UP_FAILED` |
+| `POST /api/changes/:id/apply {passkeyToken}` | 需MFA的高风险操作 | 与 `{totpCode}` 二选一；前条件单次消费动作令牌再执行，无效/过期/跨用户/复用400 `MFA_PASSKEY_INVALID`；缺失两种证明403 `MFA_REQUIRED` |
+| `GET /api/auth/oidc/status` | 公开 | `{enabled,label}`；仅启用时登录页显示SSO入口 |
+| `GET /api/auth/oidc/start` → `/callback` | 公开GET | 302 到 OIDC IdP；Authorization Code+PKCE S256+state+nonce；回调验JWT、绑定state Cookie、可选供应用户并写正常HttpOnly会话Cookie，重定向站内路径；失败只重定向 `/login?sso_error=oidc_failed&reason=<safe>` |
+
+- `MFA_ENFORCEMENT=optional|admins|privileged|all`：不满足的已认证会话仅允许 `/auth/me`、`/auth/mfa*` 自助、`/auth/webauthn/register/*`、凭据管理、`/auth/logout` 与静态资源；其他 API `403 MFA_ENROLLMENT_REQUIRED`，`SessionUser.mfaEnrollmentRequired:true`。恢复码不算已注册强因素。
+- OIDC 环境配置：`OIDC_ENABLED`、`OIDC_ISSUER_URL`、`OIDC_CLIENT_ID`、`OIDC_CLIENT_SECRET`、`OIDC_REDIRECT_URI`、`OIDC_SCOPES`、`OIDC_PROVIDER_LABEL`、`OIDC_ALLOWED_EMAIL_DOMAINS`、`OIDC_AUTO_PROVISION`、`OIDC_DEFAULT_ROLE`、`OIDC_ADMIN_EMAILS`、`OIDC_ADMIN_GROUPS`、`OIDC_GROUP_CLAIM`、`OIDC_REQUIRE_EMAIL_VERIFIED`、`OIDC_POST_LOGIN_PATH`、`OIDC_TIMEOUT_MS`、`OIDC_ALLOW_HTTP`。默认禁用、仅标准授权码+PKCE，无SCIM/单点登出。
+- WebAuthn 环境配置：`WEBAUTHN_ENABLED=true`、`WEBAUTHN_RP_NAME=Vantage`、`WEBAUTHN_RP_ID=localhost`、`WEBAUTHN_ORIGINS=http://localhost:8787,...`、`WEBAUTHN_TIMEOUT_MS=60000`。RP ID须匹配浏览器访问主机，本机Passkey请用 `http://localhost:8787`。
+- 主密钥来源环境：`VANTAGE_KEY_PROVIDER=env|file|vault-kv`、`VANTAGE_KEY_FILE` 或 `VAULT_ADDR/VAULT_TOKEN/VAULT_KV_MOUNT/VAULT_KV_PATH/VAULT_KV_FIELD/VAULT_NAMESPACE/VAULT_CA_CERT_FILE/VAULT_TIMEOUT_MS/VAULT_ALLOW_HTTP`。密钥轮换是停服离线CLI，非HTTP接口。
+
 ## 3. 流量审计、导出与接入
 
 | 方法与路径 | 权限 | 说明 |

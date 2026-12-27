@@ -1,6 +1,7 @@
 import { isIP } from 'node:net';
 import path from 'node:path';
-import type { DemoAccount, OperatingMode, Role } from '../shared/types';
+import type { DemoAccount, MfaPolicy, OperatingMode, Role } from '../shared/types';
+import { isMfaPolicy } from './mfa-policy';
 
 export const BUILTIN_DEMO_PASSWORDS: Record<string, string> = { admin: 'admin', operator: 'ops-demo', viewer: 'view-demo' };
 
@@ -21,6 +22,16 @@ export interface AppConfig {
   confirmSeconds: number;
   /** Optional 32-byte hex/base64 key (or strong passphrase) for encrypting Compose YAML at rest. */
   vantageDataKey: string | null;
+  /** Which accounts must enroll TOTP or a passkey before protected APIs are available. */
+  mfaPolicy: MfaPolicy;
+  /** WebAuthn relying-party settings. Origins are exact scheme://host[:port] values (no path). */
+  webauthn: {
+    enabled: boolean;
+    rpName: string;
+    rpId: string;
+    origins: string[];
+    timeoutMs: number;
+  };
   demoAccounts: DemoAccount[];
   simulate: boolean;
   seedFlows: boolean;
@@ -127,6 +138,50 @@ function int(value: string | undefined, fallback: number): number {
   if (value === undefined || value === '') return fallback;
   const parsed = Number.parseInt(value, 10);
   return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+const DEFAULT_WEBAUTHN_ORIGINS = ['http://localhost:8787', 'http://localhost:8799'];
+const RP_ID_PATTERN = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?))*$/;
+
+function parseWebAuthnConfig(env: Record<string, string | undefined>): AppConfig['webauthn'] {
+  const enabled = bool(env.WEBAUTHN_ENABLED, true);
+  const rpName = (env.WEBAUTHN_RP_NAME ?? '').trim() || 'Vantage';
+  const rawRpId = (env.WEBAUTHN_RP_ID ?? '').trim() || 'localhost';
+  const rpId = rawRpId.toLowerCase();
+  const origins = (env.WEBAUTHN_ORIGINS === undefined ? DEFAULT_WEBAUTHN_ORIGINS.join(',') : env.WEBAUTHN_ORIGINS)
+    .split(',')
+    .map((value) => value.trim())
+    .filter(Boolean);
+  const timeoutMs = clampInt(env.WEBAUTHN_TIMEOUT_MS, 60_000, 10_000, 300_000);
+  if (!enabled) return { enabled, rpName, rpId, origins, timeoutMs };
+  if (rpName.length > 100 || /[\u0000-\u001f\u007f]/.test(rpName)) {
+    throw new Error('WEBAUTHN_RP_NAME 必须是 1–100 个字符且不能包含控制字符。');
+  }
+  if (
+    rawRpId.length > 253 ||
+    /[\s\u0000-\u001f\u007f]/.test(rawRpId) ||
+    rawRpId.includes('://') ||
+    /[/:?#@\\]/.test(rawRpId) ||
+    !RP_ID_PATTERN.test(rpId)
+  ) {
+    throw new Error('WEBAUTHN_RP_ID 必须是有效的主机名（例如 localhost 或 console.example.com），不能包含协议、端口、路径或空白。');
+  }
+  if (origins.length === 0) throw new Error('WEBAUTHN_ORIGINS 至少需要配置一个 http(s) 来源，例如 http://localhost:8787。');
+  for (const origin of origins) {
+    let url: URL;
+    try {
+      url = new URL(origin);
+    } catch {
+      throw new Error(`WEBAUTHN_ORIGINS 包含无效的来源：${origin}`);
+    }
+    if (!['http:', 'https:'].includes(url.protocol)) {
+      throw new Error('WEBAUTHN_ORIGINS 仅支持 http:// 或 https:// 来源。');
+    }
+    if (url.username || url.password || url.pathname !== '/' || url.search || url.hash || origin !== url.origin) {
+      throw new Error('WEBAUTHN_ORIGINS 每项必须是纯来源（scheme://host[:port]），不能包含路径、查询参数、片段、凭据或末尾斜杠。');
+    }
+  }
+  return { enabled, rpName, rpId, origins, timeoutMs };
 }
 
 function isLoopbackHost(host: string): boolean {
@@ -247,6 +302,12 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   const pluginDir = path.resolve(env.PLUGIN_DIR || path.join(process.cwd(), 'plugins'));
   const publicHost = parsePublicHost(env.CONTAINER_PUBLIC_HOST);
   const defaultBindIp = parseDefaultBindIp(env.CONTAINER_DEFAULT_BIND_IP);
+  const rawMfaPolicy = (env.MFA_ENFORCEMENT ?? '').trim().toLowerCase() || 'optional';
+  if (!isMfaPolicy(rawMfaPolicy)) {
+    throw new Error('MFA_ENFORCEMENT 仅支持 optional、admins、privileged 或 all。');
+  }
+  const mfaPolicy: MfaPolicy = rawMfaPolicy;
+  const webauthn = parseWebAuthnConfig(env);
 
   return {
     mode,
@@ -263,6 +324,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     sessionTtlHours: Math.max(1, int(env.SESSION_TTL_HOURS, 12)),
     confirmSeconds,
     vantageDataKey: (env.VANTAGE_DATA_KEY ?? '').trim() || null,
+    mfaPolicy,
+    webauthn,
     demoAccounts,
     simulate: bool(env.DEMO_SIMULATION, true),
     seedFlows: bool(env.DEMO_SEED_FLOWS, true),

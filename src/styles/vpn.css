@@ -29,14 +29,14 @@
 .vpn-tabs {
   gap: 4px;
   padding: 4px;
-  border-radius: 15px;
+  border-radius: var(--radius-control);
 }
 
 .vpn-tabs .segmented-item {
   height: 40px;
   padding: 0 20px;
   gap: 8px;
-  border-radius: 11px;
+  border-radius: var(--radius-control);
   font-size: 14px;
   font-weight: 690;
 }
@@ -91,7 +91,7 @@
   align-items: center;
   max-width: 100%;
   padding: 3px 7px;
-  border-radius: 7px;
+  border-radius: var(--radius-badge);
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--ink-soft);
@@ -105,7 +105,7 @@
   align-items: center;
   max-width: 100%;
   padding: 2px 7px;
-  border-radius: 6px;
+  border-radius: var(--radius-badge);
   font-size: 10.5px;
   line-height: 1.5;
   color: var(--tone-violet-fg);
@@ -129,7 +129,7 @@
 
 .vpn-dot.is-online {
   background: var(--tone-success-dot);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--tone-success-dot) 18%, transparent);
+
 }
 
 .vpn-dot.is-disabled {
@@ -144,12 +144,12 @@
   flex: none;
   border-radius: 50%;
   background: var(--tone-success-dot);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--tone-success-dot) 18%, transparent);
+
 }
 
 .vpn-status-dot.is-offline {
   background: var(--muted-2);
-  box-shadow: none;
+
 }
 
 .vpn-os {
@@ -221,7 +221,7 @@
   width: fit-content;
   max-width: 100%;
   padding: 2px 7px;
-  border-radius: 7px;
+  border-radius: var(--radius-badge);
   background: var(--surface-tint);
   color: var(--muted);
   font-size: 11px;
@@ -299,7 +299,7 @@
   width: 42px;
   height: 42px;
   flex: none;
-  border-radius: 13px;
+  border-radius: var(--radius-card);
   color: var(--accent-strong);
   background: var(--accent-soft);
   border: 1px solid color-mix(in srgb, var(--accent) 18%, transparent);
@@ -347,7 +347,7 @@
   gap: 6px;
   height: 29px;
   padding: 0 10px;
-  border-radius: 9px;
+  border-radius: var(--radius-badge);
   border: 1px solid var(--line);
   background: var(--surface-soft);
   color: var(--ink-soft);
@@ -390,7 +390,7 @@
   grid-template-columns: minmax(120px, 0.72fr) minmax(92px, 0.5fr) minmax(0, 1.55fr) minmax(0, 1.3fr);
   margin: 0 22px;
   border: 1px solid var(--line);
-  border-radius: 14px;
+  border-radius: var(--radius-card);
   background: var(--surface-soft);
   overflow: hidden;
 }
@@ -447,7 +447,7 @@
   margin: 10px 22px 0;
   padding: 9px 12px 9px 14px;
   border: 1px solid var(--line);
-  border-radius: 13px;
+  border-radius: var(--radius-badge);
   background: var(--surface);
   min-width: 0;
 }
@@ -477,7 +477,7 @@
   height: 30px;
   padding: 0 10px;
   font-size: 11.5px;
-  border-radius: 9px;
+  border-radius: var(--radius-control);
 }
 
 .vpn-pubkey {
@@ -662,9 +662,9 @@
   display: grid;
   grid-template-columns: minmax(250px, 0.9fr) minmax(0, 1.65fr);
   align-items: center;
-  gap: 18px 22px;
-  padding: 21px 22px;
-  background: linear-gradient(135deg, color-mix(in srgb, var(--accent-soft) 72%, var(--surface)) 0%, var(--surface) 58%);
+  gap: 16px 24px;
+  padding: 20px 24px;
+  background: var(--surface-soft);
 }
 
 .vpn-ts-hero-top {
@@ -682,11 +682,11 @@
   width: 44px;
   height: 44px;
   flex: none;
-  border-radius: 14px;
+  border-radius: var(--radius-card);
   color: var(--accent-strong);
   background: var(--surface);
   border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--line));
-  box-shadow: var(--shadow-soft);
+
 }
 
 .vpn-ts-state {
@@ -779,7 +779,7 @@
   width: 40px;
   height: 40px;
   flex: none;
-  border-radius: 13px;
+  border-radius: var(--radius-card);
   color: var(--accent-strong);
   background: var(--accent-soft);
   border: 1px solid color-mix(in srgb, var(--accent) 18%, transparent);
@@ -834,7 +834,7 @@
 .vpn-fact {
   min-width: 0;
   padding: 10px 12px;
-  border-radius: 12px;
+  border-radius: var(--radius-card);
   border: 1px solid var(--line);
   background: var(--surface-soft);
 }
@@ -870,7 +870,7 @@
   gap: 1px;
   max-width: 100%;
   padding: 2px 3px 2px 8px;
-  border-radius: 8px;
+  border-radius: var(--radius-badge);
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--ink);
@@ -889,7 +889,7 @@
   width: 24px;
   height: 24px;
   flex: none;
-  border-radius: 6px;
+  border-radius: var(--radius-badge);
   color: var(--muted);
   transition: background-color 0.15s ease, color 0.15s ease;
 }
@@ -922,7 +922,7 @@
 .vpn-self-traffic .metric-tile {
   padding: 13px 14px;
   background: var(--surface-soft);
-  box-shadow: none;
+
 }
 
 .vpn-self-traffic .metric-tile strong {
@@ -1019,7 +1019,7 @@
   width: 42px;
   height: 42px;
   flex: none;
-  border-radius: 13px;
+  border-radius: var(--radius-card);
   color: var(--tone-warning-fg);
   background: var(--tone-warning-bg);
   border: 1px solid color-mix(in srgb, var(--tone-warning-dot) 24%, transparent);
@@ -1064,7 +1064,7 @@
 .vpn-ts-base > div {
   min-width: 0;
   padding: 10px 12px;
-  border-radius: 11px;
+  border-radius: var(--radius-card);
   border: 1px solid var(--line);
   background: var(--surface-soft);
 }
@@ -1086,7 +1086,7 @@
 
 .vpn-ts-troubleshoot {
   padding: 14px 16px;
-  border-radius: 13px;
+  border-radius: var(--radius-card);
   border: 1px dashed var(--line-strong);
   background: var(--surface-soft);
 }
@@ -1116,7 +1116,7 @@
 
 .vpn-ts-troubleshoot code {
   padding: 1px 5px;
-  border-radius: 5px;
+  border-radius: var(--radius-badge);
   background: var(--surface-tint);
   color: var(--ink);
   font-size: 11px;
@@ -1129,7 +1129,7 @@
   gap: 11px;
   min-width: 0;
   padding: 14px 16px;
-  border-radius: 15px;
+  border-radius: var(--radius-card);
   border: 1px solid var(--line);
   background: var(--surface-soft);
 }
@@ -1140,7 +1140,7 @@
   width: 32px;
   height: 32px;
   flex: none;
-  border-radius: 10px;
+  border-radius: var(--radius-card);
   color: var(--accent-strong);
   background: var(--accent-soft);
 }
@@ -1170,7 +1170,7 @@
 
 .vpn-note-copy code {
   padding: 1px 5px;
-  border-radius: 5px;
+  border-radius: var(--radius-badge);
   background: var(--surface-tint);
   color: var(--ink-soft);
   font-size: 11px;
@@ -1352,7 +1352,7 @@
   .vpn-iface-icon {
     width: 38px;
     height: 38px;
-    border-radius: 12px;
+    border-radius: var(--radius-card);
   }
 
   .vpn-iface-name-row h2 {
@@ -1468,7 +1468,7 @@
   .vpn-note-icon {
     width: 29px;
     height: 29px;
-    border-radius: 9px;
+    border-radius: var(--radius-card);
   }
 }
 

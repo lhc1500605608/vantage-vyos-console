@@ -73,7 +73,7 @@
 .apps-plugin-errors code {
   margin-right: 6px;
   padding: 1px 5px;
-  border-radius: 5px;
+  border-radius: var(--radius-badge);
   background: color-mix(in srgb, var(--ink) 6%, transparent);
   font-size: 11px;
 }
@@ -136,7 +136,7 @@
   gap: 5px;
   height: 25px;
   padding: 0 9px;
-  border-radius: 8px;
+  border-radius: var(--radius-card);
   color: var(--tone-info-fg);
   background: var(--tone-info-bg);
   font-size: 10.5px;
@@ -150,7 +150,7 @@
   flex-shrink: 0;
   width: 42px;
   height: 42px;
-  border-radius: 12px;
+  border-radius: var(--radius-card);
   border: 1px solid color-mix(in srgb, var(--accent) 12%, transparent);
   color: var(--accent-strong);
   background: var(--accent-soft);
@@ -226,16 +226,16 @@
   gap: 11px;
   min-width: 0;
   padding: 16px;
-  border-radius: 16px;
+  border-radius: var(--radius-card);
   border: 1px solid var(--line);
   background: var(--surface-soft);
-  transition: border-color 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease;
+  transition: border-color 0.16s ease, background-color 0.16s ease;
 }
 
 .apps-installed-card:hover {
   border-color: color-mix(in srgb, var(--accent) 26%, var(--line));
   background: var(--surface);
-  box-shadow: var(--shadow-soft);
+
 }
 
 .apps-installed-head {
@@ -299,7 +299,7 @@
 
 .apps-installed-sub code {
   padding: 1px 6px;
-  border-radius: 6px;
+  border-radius: var(--radius-badge);
   color: var(--accent-strong);
   background: var(--accent-soft);
   font-size: 10.5px;
@@ -342,7 +342,7 @@
   gap: 2px;
   min-width: 0;
   padding: 7px 10px 8px;
-  border-radius: 10px;
+  border-radius: var(--radius-card);
   border: 1px solid var(--line);
   background: var(--surface);
 }
@@ -430,7 +430,7 @@
   gap: 4px;
   max-width: 100%;
   padding: 2px 7px;
-  border-radius: 7px;
+  border-radius: var(--radius-badge);
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--ink-soft);
@@ -460,7 +460,7 @@
 .apps-open-btn {
   height: 32px;
   padding: 0 11px;
-  border-radius: 9px;
+  border-radius: var(--radius-control);
   font-size: 12px;
 }
 
@@ -516,7 +516,7 @@
 .card.apps-catalog {
   overflow: hidden;
   scroll-margin-top: 88px;
-  background: linear-gradient(180deg, color-mix(in srgb, var(--accent-soft) 36%, var(--surface)) 0%, var(--surface) 220px);
+  background: var(--surface);
 }
 
 .apps-catalog-tags {
@@ -556,7 +556,7 @@
   gap: 5px;
   height: 30px;
   padding: 0 9px;
-  border-radius: 9px;
+  border-radius: var(--radius-control);
   border: 1px solid transparent;
   color: var(--muted);
   font-size: 11.5px;
@@ -589,7 +589,7 @@
   min-width: 17px;
   height: 17px;
   padding: 0 4px;
-  border-radius: 99px;
+  border-radius: var(--radius-badge);
   color: var(--muted);
   background: color-mix(in srgb, var(--ink) 5%, transparent);
   font-size: 9.5px;
@@ -609,7 +609,7 @@
   gap: 6px 10px;
   margin: 0 22px 13px;
   padding: 8px 11px;
-  border-radius: 10px;
+  border-radius: var(--radius-badge);
   border: 1px solid var(--line);
   background: var(--surface-soft);
   font-size: 11.5px;
@@ -625,7 +625,7 @@
 .apps-text-btn {
   flex-shrink: 0;
   padding: 2px 6px;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   color: var(--accent-strong);
   font-size: 11.5px;
   font-weight: 680;
@@ -648,17 +648,17 @@
   flex-direction: column;
   min-width: 0;
   padding: 17px;
-  border-radius: 16px;
+  border-radius: var(--radius-card);
   border: 1px solid var(--line);
   background: var(--surface);
-  box-shadow: var(--shadow-soft);
-  transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+
+  transition: transform 0.18s ease, border-color 0.18s ease;
 }
 
 .apps-template-card:hover {
   transform: translateY(-2px);
   border-color: color-mix(in srgb, var(--accent) 34%, var(--line));
-  box-shadow: var(--shadow-card);
+
 }
 
 .apps-template-card:focus-within {
@@ -705,7 +705,7 @@
 .apps-source-badge.badge {
   height: 19px;
   padding: 0 6px;
-  border-radius: 6px;
+  border-radius: var(--radius-badge);
   font-size: 9.5px;
   font-weight: 700;
   letter-spacing: 0.02em;
@@ -746,7 +746,7 @@
   align-items: center;
   height: 21px;
   padding: 0 7px;
-  border-radius: 6px;
+  border-radius: var(--radius-badge);
   background: var(--surface-tint);
   color: var(--ink-soft);
   font-size: 10px;
@@ -761,7 +761,7 @@
   gap: 7px;
   margin-top: 12px;
   padding: 10px 11px;
-  border-radius: 11px;
+  border-radius: var(--radius-card);
   border: 1px solid var(--line);
   background: var(--surface-soft);
 }
@@ -813,8 +813,8 @@ code.apps-spec-image {
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  padding: 1px 5px;
-  border-radius: 5px;
+  padding: 2px 6px;
+  border-radius: var(--radius-badge);
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--ink-soft);
@@ -886,12 +886,8 @@ code.apps-spec-image {
 .apps-template-install {
   height: 32px;
   padding: 0 12px;
-  border-radius: 9px;
+  border-radius: var(--radius-control);
   font-size: 12px;
-}
-
-.apps-template-install:disabled {
-  box-shadow: none;
 }
 
 .apps-catalog-foot {
@@ -932,7 +928,7 @@ code.apps-spec-image {
   align-items: flex-start;
   gap: 11px;
   padding: 12px;
-  border-radius: 13px;
+  border-radius: var(--radius-card);
   border: 1px solid var(--line);
   background: var(--surface-soft);
 }
@@ -940,7 +936,7 @@ code.apps-spec-image {
 .apps-install-summary .apps-icon {
   width: 40px;
   height: 40px;
-  border-radius: 11px;
+  border-radius: var(--radius-card);
 }
 
 .apps-install-summary-copy {
@@ -982,7 +978,7 @@ code.apps-spec-image {
   margin: 0;
   padding: 9px 12px 9px 27px;
   list-style: disc;
-  border-radius: 11px;
+  border-radius: var(--radius-card);
   border: 1px solid var(--line);
   background: var(--surface-soft);
   color: var(--ink-soft);
@@ -1034,7 +1030,7 @@ code.apps-spec-image {
   text-overflow: ellipsis;
   white-space: nowrap;
   padding: 1px 5px;
-  border-radius: 5px;
+  border-radius: var(--radius-badge);
   background: var(--surface-tint);
   color: var(--muted);
   font-family: var(--font-mono);
@@ -1064,7 +1060,7 @@ code.apps-spec-image {
   align-items: center;
   gap: 8px 12px;
   padding: 9px 11px;
-  border-radius: 11px;
+  border-radius: var(--radius-card);
   border: 1px solid var(--line);
   background: var(--surface-soft);
 }
@@ -1094,7 +1090,7 @@ code.apps-spec-image {
 .apps-port-input.input {
   height: 34px;
   padding: 0 9px;
-  border-radius: 9px;
+  border-radius: var(--radius-control);
   font-size: 12px;
   text-align: right;
 }
@@ -1111,7 +1107,7 @@ code.apps-spec-image {
 
 .apps-port-target code {
   padding: 2px 6px;
-  border-radius: 6px;
+  border-radius: var(--radius-badge);
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--ink-soft);
@@ -1136,7 +1132,7 @@ code.apps-spec-image {
   gap: 12px;
   min-height: 62px;
   padding: 9px 11px;
-  border-radius: 11px;
+  border-radius: var(--radius-card);
   border: 1px solid var(--line);
   background: var(--surface-soft);
 }
@@ -1171,7 +1167,7 @@ code.apps-spec-image {
   gap: 4px;
   min-width: 0;
   padding: 8px 10px;
-  border-radius: 10px;
+  border-radius: var(--radius-card);
   border: 1px solid var(--line);
   background: var(--surface-soft);
 }
@@ -1210,7 +1206,7 @@ code.apps-spec-image {
 
 .apps-volume-paths code {
   padding: 1px 5px;
-  border-radius: 5px;
+  border-radius: var(--radius-badge);
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--ink-soft);
@@ -1245,7 +1241,7 @@ code.apps-spec-image {
   align-items: flex-start;
   gap: 9px;
   padding: 10px 11px;
-  border-radius: 11px;
+  border-radius: var(--radius-card);
   border: 1px solid var(--line);
   background: var(--surface-soft);
   cursor: pointer;
@@ -1325,7 +1321,7 @@ code.apps-spec-image {
 
 .apps-uninstall-volumes code {
   padding: 2px 6px;
-  border-radius: 6px;
+  border-radius: var(--radius-badge);
   border: 1px solid var(--line);
   background: var(--surface-soft);
   color: var(--ink-soft);
@@ -1386,40 +1382,20 @@ code.apps-spec-image {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 16px 24px;
-  padding: 20px 22px;
+  padding: 20px 24px;
   overflow: hidden;
-  border-color: color-mix(in srgb, var(--accent) 16%, var(--line));
-  background: linear-gradient(135deg, var(--surface) 0%, color-mix(in srgb, var(--accent-soft) 46%, var(--surface)) 100%);
-}
-
-.card.ctr-engine::after {
-  content: '';
-  position: absolute;
-  right: -56px;
-  bottom: -96px;
-  width: 240px;
-  height: 240px;
-  border-radius: 50%;
-  background: radial-gradient(circle, color-mix(in srgb, var(--accent) 13%, transparent) 0%, transparent 70%);
-  pointer-events: none;
+  border-color: var(--line);
+  background: var(--surface);
 }
 
 .card.ctr-engine.is-simulated {
-  border-color: color-mix(in srgb, var(--blue) 18%, var(--line));
-  background: linear-gradient(135deg, var(--surface) 0%, color-mix(in srgb, var(--tone-info-bg) 58%, var(--surface)) 100%);
-}
-
-.card.ctr-engine.is-simulated::after {
-  background: radial-gradient(circle, color-mix(in srgb, var(--blue) 13%, transparent) 0%, transparent 70%);
+  border-color: var(--line-strong);
+  background: var(--tone-info-bg);
 }
 
 .card.ctr-engine.is-unavailable {
-  border-color: color-mix(in srgb, var(--amber) 24%, var(--line));
-  background: linear-gradient(135deg, var(--surface) 0%, color-mix(in srgb, var(--tone-warning-bg) 42%, var(--surface)) 100%);
-}
-
-.card.ctr-engine.is-unavailable::after {
-  background: radial-gradient(circle, color-mix(in srgb, var(--amber) 12%, transparent) 0%, transparent 70%);
+  border-color: color-mix(in srgb, var(--amber) 32%, var(--line));
+  background: var(--tone-warning-bg);
 }
 
 .ctr-engine-main,
@@ -1442,7 +1418,7 @@ code.apps-spec-image {
   flex-shrink: 0;
   width: 46px;
   height: 46px;
-  border-radius: 13px;
+  border-radius: var(--radius-card);
   border: 1px solid color-mix(in srgb, var(--accent) 14%, transparent);
   color: var(--accent-strong);
   background: var(--accent-soft);
@@ -1491,17 +1467,17 @@ code.apps-spec-image {
 
 .ctr-engine-led.is-ok {
   background: var(--tone-success-dot);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--tone-success-dot) 20%, transparent);
+
 }
 
 .ctr-engine-led.is-sim {
   background: var(--tone-info-dot);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--tone-info-dot) 20%, transparent);
+
 }
 
 .ctr-engine-led.is-off {
   background: var(--tone-warning-dot);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--tone-warning-dot) 20%, transparent);
+
 }
 
 .ctr-engine-endpoint {
@@ -1519,7 +1495,7 @@ code.apps-spec-image {
 .ctr-engine-endpoint code {
   max-width: 100%;
   padding: 2px 6px;
-  border-radius: 6px;
+  border-radius: var(--radius-badge);
   border: 1px solid var(--line);
   background: color-mix(in srgb, var(--surface) 72%, transparent);
   color: var(--ink-soft);
@@ -1543,7 +1519,7 @@ code.apps-spec-image {
   min-width: 0;
   max-width: 100%;
   padding: 3px 8px;
-  border-radius: 8px;
+  border-radius: var(--radius-card);
   border: 1px solid var(--line);
   background: color-mix(in srgb, var(--surface) 64%, transparent);
   color: var(--ink-soft);
@@ -1583,7 +1559,7 @@ code.apps-spec-image {
 .ctr-engine-stats > div {
   min-width: 0;
   padding: 10px 14px 11px;
-  border-radius: 12px;
+  border-radius: var(--radius-card);
   border: 1px solid var(--line);
   background: color-mix(in srgb, var(--surface) 76%, transparent);
 }
@@ -1664,16 +1640,16 @@ code.apps-spec-image {
 .ctr-item {
   min-width: 0;
   padding: 16px 18px;
-  border-radius: 16px;
+  border-radius: var(--radius-card);
   border: 1px solid var(--line);
   background: var(--surface);
-  box-shadow: var(--shadow-soft);
-  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+
+  transition: border-color 0.16s ease;
 }
 
 .ctr-item:hover {
   border-color: color-mix(in srgb, var(--accent) 24%, var(--line));
-  box-shadow: var(--shadow-card);
+
 }
 
 .ctr-item-top {
@@ -1698,7 +1674,7 @@ code.apps-spec-image {
   flex-shrink: 0;
   width: 38px;
   height: 38px;
-  border-radius: 11px;
+  border-radius: var(--radius-card);
   color: var(--accent-strong);
   background: var(--accent-soft);
 }
@@ -1777,7 +1753,7 @@ code.apps-spec-image {
 
 .ctr-item-meta > code {
   padding: 1px 6px;
-  border-radius: 6px;
+  border-radius: var(--radius-badge);
   border: 1px solid var(--line);
   background: var(--surface-tint);
   color: var(--ink-soft);
@@ -1792,7 +1768,7 @@ code.apps-spec-image {
   gap: 4px;
   max-width: 100%;
   padding: 1px 6px;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   color: var(--tone-info-fg);
   background: var(--tone-info-bg);
   font-size: 10.5px;
@@ -1888,7 +1864,7 @@ code.apps-spec-image {
   align-items: center;
   max-width: 100%;
   padding: 2px 6px;
-  border-radius: 6px;
+  border-radius: var(--radius-badge);
   border: 1px solid var(--line);
   background: var(--surface-soft);
   color: var(--ink-soft);
@@ -1933,7 +1909,7 @@ code.apps-spec-image {
   align-items: center;
   height: 17px;
   padding: 0 5px;
-  border-radius: 5px;
+  border-radius: var(--radius-badge);
   color: var(--tone-info-fg);
   background: var(--tone-info-bg);
   font-size: 9.5px;
@@ -2118,13 +2094,13 @@ code.apps-spec-image {
   gap: 12px;
   min-width: 0;
   padding: 17px;
-  border-radius: 16px;
-  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+  border-radius: var(--radius-card);
+  transition: border-color 0.16s ease;
 }
 
 .card.ctr-net-card:hover {
   border-color: color-mix(in srgb, var(--accent) 24%, var(--line));
-  box-shadow: var(--shadow-soft);
+
 }
 
 .ctr-net-head {
@@ -2140,7 +2116,7 @@ code.apps-spec-image {
   flex-shrink: 0;
   width: 38px;
   height: 38px;
-  border-radius: 11px;
+  border-radius: var(--radius-card);
   color: var(--accent-strong);
   background: var(--accent-soft);
 }
@@ -2195,7 +2171,7 @@ code.apps-spec-image {
 .ctr-net-facts > div {
   min-width: 0;
   padding: 8px 10px;
-  border-radius: 10px;
+  border-radius: var(--radius-card);
   border: 1px solid var(--line);
   background: var(--surface-soft);
 }
@@ -2310,7 +2286,7 @@ code.apps-spec-image {
 .ctr-logs-target {
   max-width: 100%;
   padding: 2px 7px;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   border: 1px solid var(--line);
   background: var(--surface-tint);
   color: var(--ink-soft);
@@ -2330,7 +2306,7 @@ code.apps-spec-image {
   justify-content: center;
   gap: 8px;
   min-height: 180px;
-  border-radius: 12px;
+  border-radius: var(--radius-card);
   border: 1px dashed var(--line-strong);
   background: var(--surface-soft);
   color: var(--muted);
@@ -2343,13 +2319,13 @@ code.apps-spec-image {
   max-height: min(52vh, 520px);
   padding: 13px 15px;
   overflow: auto;
-  border-radius: 12px;
-  border: 1px solid rgba(255, 255, 255, 0.06);
-  background: #0b201a;
-  color: #d8ece3;
+  border-radius: var(--radius-card);
+  border: 1px solid #343a35;
+  background: #202421;
+  color: #d8ddd7;
   font-family: var(--font-mono);
-  font-size: 11.5px;
-  line-height: 1.75;
+  font-size: 12px;
+  line-height: 1.7;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   tab-size: 2;
@@ -2357,9 +2333,9 @@ code.apps-spec-image {
 }
 
 [data-theme='dark'] .ctr-logs-pre {
-  border-color: rgba(255, 255, 255, 0.08);
-  background: #06130e;
-  color: #d9ede2;
+  border-color: var(--line);
+  background: #141614;
+  color: #d8ddd7;
 }
 
 .ctr-logs-pre.is-refreshing {
@@ -2585,7 +2561,7 @@ code.apps-spec-image {
   gap: 5px;
   height: 24px;
   padding: 0 8px;
-  border-radius: 8px;
+  border-radius: var(--radius-badge);
   border: 1px solid transparent;
   color: var(--tone-neutral-fg);
   background: var(--tone-neutral-bg);
@@ -2656,7 +2632,7 @@ code.apps-spec-image {
 .apps-image-state .badge {
   height: 19px;
   padding: 0 6px;
-  border-radius: 6px;
+  border-radius: var(--radius-badge);
   font-size: 9.5px;
   font-weight: 700;
   letter-spacing: 0.01em;
@@ -2683,7 +2659,7 @@ code.apps-spec-image {
 .apps-template-pull {
   height: 32px;
   padding: 0 10px;
-  border-radius: 9px;
+  border-radius: var(--radius-control);
   border-color: color-mix(in srgb, var(--accent) 22%, var(--line));
   background: var(--surface);
   color: var(--accent-strong);
@@ -2719,7 +2695,7 @@ code.apps-spec-image {
   gap: 9px;
   min-width: 0;
   padding: 12px 13px;
-  border-radius: 13px;
+  border-radius: var(--radius-badge);
   border: 1px solid var(--line);
   background: var(--surface-soft);
 }
@@ -2762,7 +2738,7 @@ code.apps-spec-image {
   width: 100%;
   height: 10px;
   overflow: hidden;
-  border-radius: 999px;
+  border-radius: var(--radius-badge);
   background: color-mix(in srgb, var(--ink) 8%, var(--surface));
 }
 
@@ -2771,7 +2747,7 @@ code.apps-spec-image {
   width: 0;
   height: 100%;
   border-radius: inherit;
-  background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 72%, var(--lime)));
+  background: var(--accent);
   transition: width 0.25s ease;
 }
 
@@ -2787,8 +2763,8 @@ code.apps-spec-image {
 
 .pull-bar.is-indeterminate .pull-bar-fill {
   width: 38%;
-  opacity: 1;
-  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 40%, transparent), var(--accent), color-mix(in srgb, var(--accent) 40%, transparent));
+  opacity: 0.65;
+  background: var(--accent);
   animation: pull-indeterminate 1.25s ease-in-out infinite;
 }
 
@@ -2867,7 +2843,7 @@ code.apps-spec-image {
 .pull-result-facts > div {
   min-width: 0;
   padding: 7px 9px;
-  border-radius: 9px;
+  border-radius: var(--radius-card);
   border: 1px solid var(--line);
   background: var(--surface);
 }
@@ -2927,7 +2903,7 @@ code.apps-spec-image {
   flex-shrink: 0;
   width: 34px;
   height: 34px;
-  border-radius: 10px;
+  border-radius: var(--radius-card);
   color: var(--accent-strong);
   background: var(--accent-soft);
 }
@@ -2962,10 +2938,10 @@ code.apps-spec-image {
   justify-content: center;
   gap: 3px;
   min-width: 0;
-  padding: 13px 15px;
-  border-radius: 13px;
-  border: 1px solid color-mix(in srgb, var(--accent) 18%, var(--line));
-  background: linear-gradient(135deg, color-mix(in srgb, var(--accent-soft) 56%, var(--surface)) 0%, var(--surface-soft) 100%);
+  padding: 16px;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--accent-soft-strong);
+  background: var(--accent-soft);
 }
 
 .ctr-usage-total-label {
@@ -3000,7 +2976,7 @@ code.apps-spec-image {
   gap: 9px;
   min-width: 0;
   padding: 11px 14px;
-  border-radius: 13px;
+  border-radius: var(--radius-card);
   border: 1px solid var(--line);
   background: var(--surface-soft);
 }
@@ -3012,7 +2988,7 @@ code.apps-spec-image {
   width: 100%;
   height: 12px;
   overflow: hidden;
-  border-radius: 999px;
+  border-radius: var(--radius-badge);
   background: color-mix(in srgb, var(--ink) 7%, var(--surface));
 }
 
@@ -3036,7 +3012,7 @@ code.apps-spec-image {
   flex-shrink: 0;
   height: 100%;
   min-width: 4px;
-  border-radius: 999px;
+  border-radius: var(--radius-card);
   transition: width 0.2s ease;
 }
 
@@ -3115,7 +3091,7 @@ code.apps-spec-image {
   gap: 9px;
   min-width: 0;
   padding: 11px 12px;
-  border-radius: 12px;
+  border-radius: var(--radius-card);
   border: 1px solid var(--line);
   background: var(--surface-soft);
 }
@@ -3126,7 +3102,7 @@ code.apps-spec-image {
   flex-shrink: 0;
   width: 30px;
   height: 30px;
-  border-radius: 9px;
+  border-radius: var(--radius-card);
   color: var(--accent-strong);
   background: var(--accent-soft);
 }
@@ -3193,7 +3169,7 @@ code.apps-spec-image {
   align-items: center;
   gap: 7px;
   padding: 12px 13px;
-  border-radius: 11px;
+  border-radius: var(--radius-card);
   border: 1px dashed var(--line-strong);
   background: var(--surface-soft);
   color: var(--muted);
@@ -3305,7 +3281,7 @@ code.apps-spec-image {
   gap: 12px;
   min-width: 0;
   padding: 17px 18px 14px;
-  border-radius: 16px;
+  border-radius: var(--radius-card);
 }
 
 .compose-card-head {
@@ -3321,7 +3297,7 @@ code.apps-spec-image {
   flex-shrink: 0;
   width: 40px;
   height: 40px;
-  border-radius: 12px;
+  border-radius: var(--radius-card);
   color: var(--accent-strong);
   background: var(--accent-soft);
 }
@@ -3408,7 +3384,7 @@ code.apps-spec-image {
   gap: 7px;
   min-width: 0;
   padding: 10px 11px 11px;
-  border-radius: 12px;
+  border-radius: var(--radius-card);
   border: 1px solid var(--line);
   background: var(--surface-soft);
 }
@@ -3480,8 +3456,8 @@ code.apps-spec-image {
 
 .compose-svc-container {
   min-width: 0;
-  padding: 1px 6px;
-  border-radius: 6px;
+  padding: 2px 6px;
+  border-radius: var(--radius-badge);
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--muted);
@@ -3534,7 +3510,7 @@ code.apps-spec-image {
   display: inline-flex;
   align-items: center;
   padding: 1px 5px;
-  border-radius: 5px;
+  border-radius: var(--radius-badge);
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--ink-soft);
@@ -3546,7 +3522,7 @@ code.apps-spec-image {
 
 .compose-no-services {
   padding: 12px 13px;
-  border-radius: 11px;
+  border-radius: var(--radius-card);
   border: 1px dashed var(--line-strong);
   background: var(--surface-soft);
   color: var(--muted);
@@ -3705,7 +3681,7 @@ code.apps-spec-image {
   align-items: center;
   gap: 7px;
   padding: 10px 11px;
-  border-radius: 10px;
+  border-radius: var(--radius-card);
   border: 1px dashed var(--line-strong);
   background: var(--surface-soft);
   color: var(--muted);
@@ -3726,26 +3702,26 @@ code.apps-spec-image {
   gap: 5px;
   min-width: 0;
   padding: 10px 11px;
-  border-radius: 11px;
+  border-radius: var(--radius-control);
   border: 1px solid var(--line);
   background: var(--surface-soft);
   color: var(--ink-soft);
   font: inherit;
   text-align: left;
   cursor: pointer;
-  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
 .compose-example:hover:not(:disabled) {
   border-color: color-mix(in srgb, var(--accent) 32%, var(--line));
   background: var(--surface);
-  box-shadow: var(--shadow-soft);
+
 }
 
 .compose-example.is-active {
   border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
   background: var(--accent-soft);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 12%, transparent);
+
 }
 
 .compose-example:disabled {
@@ -3781,7 +3757,7 @@ code.apps-spec-image {
 
 .compose-example-tags em {
   padding: 1px 5px;
-  border-radius: 5px;
+  border-radius: var(--radius-badge);
   border: 1px solid var(--line);
   background: color-mix(in srgb, var(--surface) 72%, transparent);
   color: var(--muted);
@@ -3827,7 +3803,7 @@ code.apps-spec-image {
   height: 44vh;
   max-height: 600px;
   padding: 12px 13px;
-  border-radius: 12px;
+  border-radius: var(--radius-control);
   background: var(--surface-soft);
   color: var(--ink);
   font-family: var(--font-mono);
@@ -3849,7 +3825,7 @@ code.apps-spec-image {
   gap: 9px;
   min-width: 0;
   padding: 11px 12px;
-  border-radius: 12px;
+  border-radius: var(--radius-card);
   border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--line));
   background: color-mix(in srgb, var(--accent-soft) 30%, var(--surface));
 }
@@ -3897,7 +3873,7 @@ code.apps-spec-image {
   gap: 4px;
   min-width: 0;
   padding: 8px 9px;
-  border-radius: 9px;
+  border-radius: var(--radius-card);
   border: 1px solid var(--line);
   background: var(--surface);
 }
@@ -3920,7 +3896,7 @@ code.apps-spec-image {
 .compose-validation-svc-head .badge {
   height: 19px;
   padding: 0 6px;
-  border-radius: 6px;
+  border-radius: var(--radius-badge);
   font-size: 9.5px;
 }
 
@@ -4017,7 +3993,7 @@ code.apps-spec-image {
 
 .compose-down-volumes code {
   padding: 2px 6px;
-  border-radius: 6px;
+  border-radius: var(--radius-badge);
   border: 1px solid var(--line);
   background: var(--surface-soft);
   color: var(--ink-soft);
@@ -4160,7 +4136,7 @@ code.apps-spec-image {
 
 .apps-bind-warning .notice {
   margin-bottom: 0;
-  box-shadow: inset 3px 0 0 var(--tone-warning-dot);
+
 }
 
 .apps-bind-note {
@@ -4181,7 +4157,7 @@ code.apps-spec-image {
 
 .apps-bind-note code {
   padding: 1px 5px;
-  border-radius: 5px;
+  border-radius: var(--radius-badge);
   font-size: 11px;
   color: var(--ink-soft);
   background: var(--surface-tint);
@@ -4193,7 +4169,7 @@ code.apps-spec-image {
   gap: 5px;
   max-width: 100%;
   padding: 4px 8px;
-  border-radius: 8px;
+  border-radius: var(--radius-card);
   font-weight: 620;
   color: var(--tone-warning-fg);
   background: var(--tone-warning-bg);
@@ -4214,7 +4190,7 @@ code.apps-spec-image {
 
 .compose-editor.is-readonly .compose-editor-textarea:focus {
   border-color: var(--line-strong);
-  box-shadow: none;
+
 }
 
 .vpn-endpoint.is-redacted {
@@ -4309,13 +4285,13 @@ code.apps-spec-image {
   gap: 12px;
   min-width: 0;
   padding: 17px;
-  border-radius: 17px;
-  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+  border-radius: var(--radius-card);
+  transition: border-color 0.16s ease;
 }
 
 .user-card:hover {
   border-color: color-mix(in srgb, var(--accent) 24%, var(--line));
-  box-shadow: var(--shadow-soft);
+
 }
 
 .user-card.is-disabled {
@@ -4347,7 +4323,7 @@ code.apps-spec-image {
   flex-shrink: 0;
   width: 42px;
   height: 42px;
-  border-radius: 13px;
+  border-radius: var(--radius-card);
   font-size: 14px;
   font-weight: 760;
   letter-spacing: -0.01em;
@@ -4373,7 +4349,7 @@ code.apps-spec-image {
 .user-avatar.is-small {
   width: 36px;
   height: 36px;
-  border-radius: 11px;
+  border-radius: var(--radius-card);
   font-size: 12.5px;
 }
 
@@ -4510,7 +4486,7 @@ code.apps-spec-image {
   gap: 4px;
   max-width: 100%;
   padding: 3px 8px;
-  border-radius: 7px;
+  border-radius: var(--radius-badge);
   font-size: 10.5px;
   line-height: 1.5;
   font-weight: 610;
@@ -4577,7 +4553,7 @@ code.apps-spec-image {
 .user-field-key {
   flex-shrink: 0;
   padding: 1px 5px;
-  border-radius: 5px;
+  border-radius: var(--radius-badge);
   font-size: 10px;
   font-weight: 500;
   color: var(--muted);
@@ -4598,7 +4574,7 @@ code.apps-spec-image {
   gap: 10px;
   padding: 10px 12px;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: var(--radius-card);
   background: var(--surface-soft);
 }
 
@@ -4654,10 +4630,10 @@ code.apps-spec-image {
   min-width: 0;
   padding: 10px 11px;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: var(--radius-card);
   background: var(--surface-soft);
   cursor: pointer;
-  transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
+  transition: border-color 0.16s ease, background-color 0.16s ease;
 }
 
 .perm-option:hover {
@@ -4734,7 +4710,7 @@ code.apps-spec-image {
 
 .perm-id {
   padding: 1px 5px;
-  border-radius: 5px;
+  border-radius: var(--radius-badge);
   font-size: 10px;
   font-weight: 500;
   color: var(--muted);
@@ -4798,7 +4774,7 @@ code.apps-spec-image {
   align-items: flex-start;
   gap: 10px;
   padding: 11px 12px;
-  border-radius: 13px;
+  border-radius: var(--radius-card);
   background: var(--accent-soft);
   border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
   color: var(--ink);
@@ -4810,10 +4786,10 @@ code.apps-spec-image {
   flex-shrink: 0;
   width: 34px;
   height: 34px;
-  border-radius: 10px;
+  border-radius: var(--radius-card);
   background: var(--surface);
   color: var(--accent-strong);
-  box-shadow: var(--shadow-soft);
+
 }
 
 .login-totp-intro strong {
@@ -4860,7 +4836,7 @@ code.apps-spec-image {
 .login-totp-back {
   width: 100%;
   height: 40px;
-  border-radius: 12px;
+  border-radius: var(--radius-control);
 }
 
 /* Account security page */
@@ -4886,7 +4862,7 @@ code.apps-spec-image {
 .account-security-card p code,
 .account-security-page > .notice code {
   padding: 1px 5px;
-  border-radius: 5px;
+  border-radius: var(--radius-badge);
   background: color-mix(in srgb, var(--ink) 6%, transparent);
   font-family: var(--font-mono);
   font-size: 0.94em;
@@ -4905,7 +4881,7 @@ code.apps-spec-image {
   width: 44px;
   height: 44px;
   flex-shrink: 0;
-  border-radius: 14px;
+  border-radius: var(--radius-badge);
   background: var(--accent-soft);
   color: var(--accent-strong);
   font-size: 14px;
@@ -4954,7 +4930,7 @@ code.apps-spec-image {
   flex-shrink: 0;
   width: 38px;
   height: 38px;
-  border-radius: 12px;
+  border-radius: var(--radius-card);
   background: var(--accent-soft);
   color: var(--accent-strong);
 }
@@ -5001,7 +4977,7 @@ code.apps-spec-image {
   align-items: flex-start;
   gap: 10px;
   padding: 13px 14px;
-  border-radius: 13px;
+  border-radius: var(--radius-card);
   color: var(--tone-success-fg);
   background: var(--tone-success-bg);
   border: 1px solid color-mix(in srgb, var(--tone-success-dot) 22%, transparent);
@@ -5060,7 +5036,7 @@ code.apps-spec-image {
   flex-wrap: wrap;
   gap: 12px;
   padding: 13px 14px;
-  border-radius: 13px;
+  border-radius: var(--radius-card);
   background: var(--surface-soft);
   border: 1px solid var(--line);
 }
@@ -5096,7 +5072,7 @@ code.apps-spec-image {
   gap: 12px;
   min-width: 0;
   padding: 14px;
-  border-radius: 14px;
+  border-radius: var(--radius-card);
   border: 1px solid var(--line);
   background: var(--surface-soft);
 }
@@ -5107,7 +5083,7 @@ code.apps-spec-image {
   flex-shrink: 0;
   width: 25px;
   height: 25px;
-  border-radius: 9px;
+  border-radius: var(--radius-card);
   background: var(--accent);
   color: var(--primary-ink);
   font-size: 12px;
@@ -5164,7 +5140,7 @@ code.apps-spec-image {
   gap: 7px;
   min-width: 0;
   padding: 12px 13px;
-  border-radius: 12px;
+  border-radius: var(--radius-card);
   border: 1px dashed color-mix(in srgb, var(--accent) 40%, var(--line));
   background: var(--surface);
 }
@@ -5183,7 +5159,7 @@ code.apps-spec-image {
 .mfa-secret-value {
   display: block;
   padding: 9px 11px;
-  border-radius: 10px;
+  border-radius: var(--radius-badge);
   background: var(--surface-tint);
   color: var(--ink);
   font-family: var(--font-mono);
@@ -5197,7 +5173,7 @@ code.apps-spec-image {
 
 .mfa-step-body .field-hint code {
   padding: 1px 5px;
-  border-radius: 5px;
+  border-radius: var(--radius-badge);
   background: var(--surface-tint);
   font-family: var(--font-mono);
   font-size: 10.5px;
@@ -5225,7 +5201,7 @@ code.apps-spec-image {
 .mfa-uri-details summary:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 3px;
-  border-radius: 6px;
+  border-radius: var(--radius-badge);
 }
 
 .mfa-uri-row {
@@ -5242,7 +5218,7 @@ code.apps-spec-image {
   flex: 1;
   min-width: min(100%, 220px);
   padding: 8px 10px;
-  border-radius: 10px;
+  border-radius: var(--radius-badge);
   background: var(--surface-tint);
   color: var(--ink-soft);
   font-family: var(--font-mono);
@@ -5271,7 +5247,7 @@ code.apps-spec-image {
   align-items: flex-start;
   gap: 9px;
   padding: 12px 13px;
-  border-radius: 12px;
+  border-radius: var(--radius-card);
   background: var(--surface-soft);
   border: 1px solid var(--line);
   color: var(--muted);
@@ -5287,7 +5263,7 @@ code.apps-spec-image {
 
 .mfa-unavailable-note code {
   padding: 1px 5px;
-  border-radius: 5px;
+  border-radius: var(--radius-badge);
   background: var(--surface-tint);
   font-family: var(--font-mono);
   font-size: 0.95em;
@@ -5311,7 +5287,7 @@ code.apps-spec-image {
   flex-shrink: 0;
   width: 36px;
   height: 36px;
-  border-radius: 11px;
+  border-radius: var(--radius-card);
   background: var(--tone-info-bg);
   color: var(--tone-info-fg);
 }
@@ -5372,7 +5348,7 @@ code.apps-spec-image {
 .secrets-example {
   margin: 8px 0 0;
   padding: 10px 12px;
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   background: color-mix(in srgb, var(--ink) 6%, var(--surface));
   border: 1px solid color-mix(in srgb, var(--ink) 8%, transparent);
   color: var(--ink-soft);
@@ -5461,7 +5437,7 @@ code.apps-spec-image {
   gap: 10px 14px;
   min-width: 0;
   padding: 12px 13px;
-  border-radius: 13px;
+  border-radius: var(--radius-card);
   border: 1px solid var(--line);
   background: var(--surface-soft);
 }
@@ -5589,7 +5565,7 @@ code.apps-spec-image {
   flex-wrap: wrap;
   gap: 8px;
   padding: 9px 11px;
-  border-radius: 11px;
+  border-radius: var(--radius-card);
   background: var(--surface-soft);
   border: 1px solid var(--line);
   font-size: 11.5px;
@@ -5629,7 +5605,7 @@ code.apps-spec-image {
   gap: 8px;
   margin-bottom: 11px;
   padding: 9px 11px;
-  border-radius: 11px;
+  border-radius: var(--radius-badge);
   font-size: 11.5px;
   line-height: 1.6;
   color: var(--tone-success-fg);
@@ -5653,7 +5629,7 @@ code.apps-spec-image {
   gap: 10px;
   min-width: 0;
   padding: 12px 13px;
-  border-radius: 13px;
+  border-radius: var(--radius-card);
   background: var(--surface-soft);
   border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line));
 }
@@ -5670,7 +5646,7 @@ code.apps-spec-image {
   flex-shrink: 0;
   width: 32px;
   height: 32px;
-  border-radius: 10px;
+  border-radius: var(--radius-card);
   background: var(--accent-soft);
   color: var(--accent-strong);
 }
@@ -5704,7 +5680,7 @@ code.apps-spec-image {
 
 .changes-mfa-error {
   padding: 8px 10px;
-  border-radius: 9px;
+  border-radius: var(--radius-card);
   font-size: 11.5px;
   line-height: 1.6;
   color: var(--tone-danger-fg);
@@ -5719,7 +5695,7 @@ code.apps-spec-image {
   gap: 7px;
   min-width: 0;
   padding: 11px 12px;
-  border-radius: 12px;
+  border-radius: var(--radius-card);
   border: 1px solid var(--line);
   background: var(--surface-soft);
   font-size: 12px;
@@ -5747,7 +5723,7 @@ code.apps-spec-image {
 
 .compose-secrets-help-head code {
   padding: 1px 6px;
-  border-radius: 6px;
+  border-radius: var(--radius-badge);
   background: var(--surface-tint);
   color: var(--ink-soft);
   font-family: var(--font-mono);
@@ -5757,7 +5733,7 @@ code.apps-spec-image {
 .compose-secrets-help p code,
 .compose-secret-refs code {
   padding: 1px 5px;
-  border-radius: 5px;
+  border-radius: var(--radius-badge);
   background: var(--surface-tint);
   font-family: var(--font-mono);
   font-size: 10.5px;
@@ -5789,7 +5765,7 @@ code.apps-spec-image {
 .compose-secrets-link:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 3px;
-  border-radius: 6px;
+  border-radius: var(--radius-badge);
 }
 
 .compose-secret-refs {
@@ -5798,7 +5774,7 @@ code.apps-spec-image {
   gap: 6px;
   min-width: 0;
   padding: 9px 10px;
-  border-radius: 10px;
+  border-radius: var(--radius-badge);
   border: 1px solid var(--line);
   background: var(--surface);
 }
