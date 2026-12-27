@@ -1,5 +1,6 @@
 import http from 'node:http';
 import type {
+  ContainerHealth,
   ContainerLogs,
   ContainerState,
   DockerContainer,
@@ -7,10 +8,11 @@ import type {
   DockerImage,
   DockerNetwork,
   DockerVolume,
+  ImagePullProgress,
   InstalledAppPort,
 } from '../../shared/types';
 import { AppError } from '../errors';
-import type { ContainerSpec, DockerBackend, DockerSnapshot, NetworkSpec } from './backend';
+import type { ContainerSpec, DockerBackend, DockerSnapshot, ImagePullResult, NetworkSpec } from './backend';
 
 export interface LiveDockerOptions {
   /** unix:///path.sock, npipe:////./pipe/name, or an explicitly allowed tcp:// / http:// endpoint. */
@@ -22,12 +24,14 @@ const APP_NETWORK = 'vantage-apps';
 const PREFERRED_API = '/v1.47';
 const MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
 const MAX_ERROR_BODY = 16 * 1024;
-const MAX_PULL_TAIL = 64 * 1024;
+const MAX_PULL_LINE_BYTES = 4 * 1024 * 1024;
+const PULL_PROGRESS_INTERVAL_MS = 100;
 const MAX_LOG_BYTES = 4 * 1024 * 1024;
 const MAX_LOG_LINE = 500;
 const MAX_LOG_TAIL = 5000;
 const MAX_LOG_FRAME = 8 * 1024 * 1024;
 const BUILTIN_NETWORKS = new Set(['bridge', 'host', 'none']);
+const SETTLED_LAYER_STATUS = /(?:\bcomplete\b|already exists|already pulled|up to date)/i;
 const PROTOCOL_MESSAGE = 'Podman/Docker 兼容引擎返回了无法解析的数据。';
 
 interface Connection {
@@ -115,6 +119,15 @@ function positiveNumber(value: unknown): number | null {
   return parsed !== null && parsed > 0 ? Math.trunc(parsed) : null;
 }
 
+function nonNegativeNumber(value: unknown): number | null {
+  const parsed = finiteNumber(value);
+  return parsed !== null && parsed >= 0 ? parsed : null;
+}
+
+function toNanos(milliseconds: number): number {
+  return Number.isFinite(milliseconds) ? Math.max(0, Math.round(milliseconds * 1_000_000)) : 0;
+}
+
 function firstText(...values: unknown[]): string | null {
   for (const value of values) {
     if (typeof value === 'string' && value.trim() !== '') return value.trim();
@@ -132,6 +145,14 @@ function safeJson(body: Buffer): unknown {
   if (body.length === 0) return undefined;
   try {
     return JSON.parse(body.toString('utf8')) as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
+function safeJsonText(text: string): unknown {
+  try {
+    return JSON.parse(text) as unknown;
   } catch {
     return undefined;
   }
@@ -266,6 +287,37 @@ function mapContainerState(value: unknown): ContainerState {
   }
 }
 
+function mapHealthStatus(value: string): ContainerHealth {
+  switch (value.trim().toLowerCase()) {
+    case 'healthy':
+      return 'healthy';
+    case 'unhealthy':
+      return 'unhealthy';
+    case 'starting':
+      return 'starting';
+    case 'none':
+    case '':
+      return 'none';
+    default:
+      return 'unknown';
+  }
+}
+
+function healthFromStatusText(text: string): ContainerHealth {
+  const match = /\(\s*(?:health:\s*)?(healthy|unhealthy|starting)\s*\)/i.exec(text);
+  return match ? mapHealthStatus(match[1] ?? '') : 'none';
+}
+
+/** An explicit `State.Health.Status` wins; otherwise health is inferred from Docker/Podman's human status text. */
+function mapHealth(healthObject: unknown, fallbackStatusText: string): ContainerHealth {
+  const explicit = str(asRecord(healthObject)?.Status).trim();
+  return explicit ? mapHealthStatus(explicit) : healthFromStatusText(fallbackStatusText);
+}
+
+function sanitizeProgressText(value: string): string {
+  return clipText(value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim(), 200);
+}
+
 function describeState(status: string, exitCode: number | null): string {
   switch (status.trim().toLowerCase()) {
     case 'running':
@@ -293,7 +345,8 @@ function mapListedContainer(raw: Record<string, unknown>): DockerContainer | nul
   if (!id) return null;
   const names = strArray(raw.Names).map((name) => name.replace(/^\/+/, '')).filter((name) => name.length > 0);
   const labels = safeLabels(raw.Labels);
-  const state = mapContainerState(raw.State);
+  const stateObject = asRecord(raw.State);
+  const state = mapContainerState(stateObject ? stateObject.Status : raw.State);
   const status = str(raw.Status).trim();
   return {
     id,
@@ -301,9 +354,11 @@ function mapListedContainer(raw: Record<string, unknown>): DockerContainer | nul
     image: str(raw.Image) || str(raw.ImageID),
     command: str(raw.Command),
     state,
+    health: mapHealth(stateObject?.Health, status || str(stateObject?.Status)),
     statusText: status ? clipText(status, 200) : state,
     createdAt: epochMs(raw.Created) ?? 0,
     startedAt: null,
+    writableBytes: countNumber(raw.SizeRw),
     ports: mapPortList(raw.Ports),
     labels,
     appId: labels['vantage.instance'] ?? null,
@@ -336,9 +391,11 @@ function mapInspectContainer(raw: unknown): DockerContainer {
     image: str(config?.Image) || str(item.Image),
     command: command ? clipText(command, 300) : '',
     state: mapContainerState(status),
+    health: mapHealth(state?.Health, status),
     statusText: describeState(status, exitCode),
     createdAt: epochMs(item.Created) ?? 0,
     startedAt: epochMs(state?.StartedAt),
+    writableBytes: countNumber(item.SizeRw),
     ports,
     labels,
     appId: labels['vantage.instance'] ?? null,
@@ -611,37 +668,105 @@ class LogCollector {
   }
 }
 
-/** Keeps only the last `limit` bytes of a stream (used to scan the end of an image pull for errors). */
-class TailBuffer {
-  private chunks: Buffer[] = [];
-  private size = 0;
+/** Splits a byte stream into UTF-8 lines without breaking multi-byte characters across chunks. */
+class LineDecoder {
+  private carry: Buffer = Buffer.alloc(0);
 
-  constructor(private readonly limit: number) {}
+  constructor(private readonly onLine: (line: string) => void) {}
 
   push(chunk: Buffer): void {
     if (chunk.length === 0) return;
-    if (chunk.length >= this.limit) {
-      this.chunks = [Buffer.from(chunk.subarray(chunk.length - this.limit))];
-      this.size = this.limit;
-      return;
+    const data = this.carry.length > 0 ? Buffer.concat([this.carry, chunk]) : chunk;
+    this.carry = Buffer.alloc(0);
+    let start = 0;
+    let newline = data.indexOf(0x0a, start);
+    while (newline !== -1) {
+      this.onLine(data.subarray(start, newline).toString('utf8'));
+      start = newline + 1;
+      newline = data.indexOf(0x0a, start);
     }
-    this.chunks.push(chunk);
-    this.size += chunk.length;
-    while (this.size > this.limit) {
-      const first = this.chunks[0];
-      const excess = this.size - this.limit;
-      if (first.length <= excess) {
-        this.chunks.shift();
-        this.size -= first.length;
-      } else {
-        this.chunks[0] = first.subarray(excess);
-        this.size -= excess;
-      }
+    if (start < data.length) {
+      const rest = data.subarray(start);
+      if (rest.length <= MAX_PULL_LINE_BYTES) this.carry = Buffer.from(rest);
     }
   }
 
-  text(): string {
-    return Buffer.concat(this.chunks, this.size).toString('utf8');
+  finish(): void {
+    if (this.carry.length === 0) return;
+    this.onLine(this.carry.toString('utf8'));
+    this.carry = Buffer.alloc(0);
+  }
+}
+
+/**
+ * Coalesces Docker/Podman pull-stream JSON records into `ImagePullProgress` events.
+ * Layer progress is summed across layers that advertise a total; events are throttled to one per 100 ms,
+ * emitted immediately on status changes / layer completion, and always closed with a completion event.
+ */
+class PullProgressTracker {
+  private readonly layers = new Map<string, { current: number; total: number }>();
+  private lastEmitAt = 0;
+  private lastStatus = '';
+
+  constructor(private readonly onProgress?: (progress: ImagePullProgress) => void) {}
+
+  update(record: Record<string, unknown>): void {
+    const detail = asRecord(record.progressDetail);
+    const current = nonNegativeNumber(detail?.current);
+    const total = nonNegativeNumber(detail?.total);
+    const id = str(record.id);
+    const rawStatus = str(record.status).trim();
+    const streamLine =
+      str(record.stream)
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .find((line) => line.length > 0) ?? '';
+    const status = sanitizeProgressText(rawStatus || streamLine);
+    const hasDetail = detail !== null && (current !== null || total !== null);
+    if (hasDetail) {
+      const entry = this.layers.get(id) ?? { current: 0, total: 0 };
+      if (current !== null) entry.current = current;
+      if (total !== null) entry.total = total;
+      this.layers.set(id, entry);
+    } else if (id && SETTLED_LAYER_STATUS.test(rawStatus)) {
+      const entry = this.layers.get(id);
+      if (entry && entry.total > 0) entry.current = entry.total;
+    }
+    if (!status) return;
+    const now = Date.now();
+    if (status !== this.lastStatus || SETTLED_LAYER_STATUS.test(status) || now - this.lastEmitAt >= PULL_PROGRESS_INTERVAL_MS) {
+      this.emit({ status, ...this.aggregate() });
+    }
+  }
+
+  finish(): void {
+    const aggregate = this.aggregate();
+    this.emit({ status: '镜像拉取完成', current: aggregate.total, total: aggregate.total, percent: aggregate.total !== null ? 100 : null });
+  }
+
+  private aggregate(): { current: number | null; total: number | null; percent: number | null } {
+    let current = 0;
+    let total = 0;
+    let known = false;
+    for (const layer of this.layers.values()) {
+      if (layer.total > 0) {
+        known = true;
+        total += layer.total;
+        current += Math.min(Math.max(layer.current, 0), layer.total);
+      }
+    }
+    if (!known || total <= 0) return { current: null, total: null, percent: null };
+    return { current, total, percent: Math.min(100, Math.max(0, Math.round((current / total) * 100))) };
+  }
+
+  private emit(progress: ImagePullProgress): void {
+    this.lastEmitAt = Date.now();
+    this.lastStatus = progress.status;
+    try {
+      this.onProgress?.(progress);
+    } catch {
+      // Progress observers are advisory and must never abort an otherwise healthy pull.
+    }
   }
 }
 
@@ -902,7 +1027,7 @@ export class LiveDockerBackend implements DockerBackend {
       settle(this.send('GET', '/_ping', { unversioned: true })),
       settle(this.send('GET', '/version', { unversioned: true })),
       settle(this.api<unknown>('GET', '/info', ctx)),
-      settle(this.api<unknown>('GET', '/containers/json?all=1', ctx)),
+      settle(this.fetchContainerList(ctx)),
       settle(this.api<unknown>('GET', '/images/json', ctx)),
       settle(this.api<unknown>('GET', '/networks', ctx)),
       settle(this.api<unknown>('GET', '/volumes', ctx)),
@@ -924,9 +1049,8 @@ export class LiveDockerBackend implements DockerBackend {
     if (!infoOutcome.ok) problems.push(failureMessage(infoOutcome.error));
     else if (!info) problems.push(PROTOCOL_MESSAGE);
 
-    const containerItems = containersOutcome.ok ? asArray(containersOutcome.value) : null;
+    const containerItems = containersOutcome.ok ? containersOutcome.value : null;
     if (!containersOutcome.ok) problems.push(failureMessage(containersOutcome.error));
-    else if (!containerItems) problems.push(PROTOCOL_MESSAGE);
 
     const imageItems = imagesOutcome.ok ? asArray(imagesOutcome.value) : null;
     if (!imagesOutcome.ok) problems.push(failureMessage(imagesOutcome.error));
@@ -1012,6 +1136,25 @@ export class LiveDockerBackend implements DockerBackend {
     return { engine, containers, images, networks, volumes };
   }
 
+  /**
+   * Asks for `size=1` so SizeRw (writable layer) is reported. Engines that reject the parameter or return a
+   * malformed sized list (notably several Podman versions) are retried without it; writableBytes then stays null.
+   */
+  private async fetchContainerList(ctx: ApiContext): Promise<unknown[]> {
+    const sized = await settle(this.api<unknown>('GET', '/containers/json?all=1&size=1', ctx));
+    if (sized.ok) {
+      const items = asArray(sized.value);
+      if (items) return items;
+    }
+    const plain = await settle(this.api<unknown>('GET', '/containers/json?all=1', ctx));
+    if (plain.ok) {
+      const items = asArray(plain.value);
+      if (items) return items;
+      throw unavailable(PROTOCOL_MESSAGE);
+    }
+    throw plain.error;
+  }
+
   // ── Logs ────────────────────────────────────────────────────────────────
 
   async logs(reference: string, tail: number): Promise<ContainerLogs> {
@@ -1033,7 +1176,13 @@ export class LiveDockerBackend implements DockerBackend {
   // ── Container lifecycle ─────────────────────────────────────────────────
 
   async createAndStart(spec: ContainerSpec): Promise<DockerContainer> {
-    await this.ensureAppNetwork();
+    const requested = spec.networks && spec.networks.length > 0 ? spec.networks : [APP_NETWORK];
+    const networkNames = [...new Set(requested)];
+    if (networkNames.some((name) => name === 'host' || name === 'none')) {
+      throw new AppError(400, 'VALIDATION_ERROR', '不允许使用 host 或 none 网络模式。');
+    }
+    const networkIds: string[] = [];
+    for (const name of networkNames) networkIds.push(await this.ensureNetwork(name));
     await this.pullImage(spec.image);
 
     const exposedPorts: Record<string, Record<string, never>> = {};
@@ -1044,7 +1193,7 @@ export class LiveDockerBackend implements DockerBackend {
       portBindings[key] = [{ HostIp: port.hostIp && port.hostIp.trim() ? port.hostIp.trim() : '0.0.0.0', HostPort: String(port.hostPort) }];
     }
     // Only the fields below are forwarded: no privileged mode, host networking, arbitrary binds or extra capabilities.
-    const payload = {
+    const payload: Record<string, unknown> = {
       Image: spec.image,
       Env: Object.entries(spec.env).map(([key, value]) => `${key}=${value}`),
       Labels: { ...spec.labels },
@@ -1052,10 +1201,22 @@ export class LiveDockerBackend implements DockerBackend {
       HostConfig: {
         PortBindings: portBindings,
         Binds: spec.volumes.map((volume) => `${volume.name}:${volume.mountPath}`),
-        RestartPolicy: { Name: 'unless-stopped' },
-        NetworkMode: APP_NETWORK,
+        RestartPolicy: { Name: spec.restartPolicy ?? 'unless-stopped' },
+        NetworkMode: networkNames[0],
       },
     };
+    if (spec.command) payload.Cmd = [...spec.command];
+    if (spec.entrypoint) payload.Entrypoint = [...spec.entrypoint];
+    if (spec.healthcheck) {
+      const check = spec.healthcheck;
+      payload.Healthcheck = {
+        Test: [...check.test],
+        Interval: toNanos(check.intervalMs),
+        Timeout: toNanos(check.timeoutMs),
+        ...(check.startPeriodMs !== undefined ? { StartPeriod: toNanos(check.startPeriodMs) } : {}),
+        Retries: check.retries,
+      };
+    }
     const created = await this.api<unknown>(
       'POST',
       `/containers/create?name=${encodeSegment(spec.name)}`,
@@ -1065,6 +1226,26 @@ export class LiveDockerBackend implements DockerBackend {
     const id = str(asRecord(created)?.Id);
     if (!id) throw unavailable(PROTOCOL_MESSAGE);
     try {
+      for (let index = 1; index < networkIds.length; index += 1) {
+        try {
+          await this.api<unknown>(
+            'POST',
+            `/networks/${encodeSegment(networkIds[index])}/connect`,
+            {
+              label: '连接容器网络',
+              notFound: '连接容器网络失败：目标网络不存在。',
+              conflict: '容器无法连接到所选网络，可能存在网络冲突。',
+              conflictCode: 'DOCKER_CONFLICT',
+            },
+            { json: { Container: id, EndpointConfig: { Aliases: [spec.name] } } },
+          );
+        } catch (error) {
+          // Network attach failures surface as 409 (conflict) or 503 (engine/other), never as a partial success.
+          if (error instanceof AppError && error.status === 409) throw error;
+          if (error instanceof AppError) throw new AppError(503, 'DOCKER_UNAVAILABLE', error.message);
+          throw error;
+        }
+      }
       await this.api<void>(
         'POST',
         `/containers/${encodeSegment(id)}/start`,
@@ -1083,11 +1264,13 @@ export class LiveDockerBackend implements DockerBackend {
         id,
         name: spec.name,
         image: spec.image,
-        command: '',
+        command: spec.command?.join(' ') ?? spec.entrypoint?.join(' ') ?? '',
         state: 'running',
+        health: spec.healthcheck ? 'starting' : 'none',
         statusText: '运行中',
         createdAt: Date.now(),
         startedAt: Date.now(),
+        writableBytes: null,
         ports: spec.ports.map((port) => ({ ...port, hostIp: port.hostIp ?? '0.0.0.0' })),
         labels: { ...spec.labels },
         appId: spec.labels['vantage.instance'] ?? null,
@@ -1167,54 +1350,95 @@ export class LiveDockerBackend implements DockerBackend {
     }
   }
 
-  private async ensureAppNetwork(): Promise<void> {
+  /** Returns the engine's id for a network, creating a plain bridge network first if it does not exist yet. */
+  private async ensureNetwork(name: string): Promise<string> {
     try {
-      await this.api<unknown>('GET', `/networks/${encodeSegment(APP_NETWORK)}`, { label: '检查应用网络', notFound: '应用网络不存在。' });
-      return;
+      const raw = await this.api<unknown>('GET', `/networks/${encodeSegment(name)}`, { label: '检查网络', notFound: '网络不存在。' });
+      return str(asRecord(raw)?.Id) || name;
     } catch (error) {
       if (!(error instanceof AppError) || error.status !== 404) throw error;
     }
     try {
-      await this.api<unknown>(
+      const created = await this.api<unknown>(
         'POST',
         '/networks/create',
-        { label: '创建应用网络', notFound: '创建应用网络失败：网络驱动或地址配置不受支持。', conflict: `网络名称 ${APP_NETWORK} 已存在。`, conflictCode: 'DOCKER_CONFLICT' },
-        { json: { Name: APP_NETWORK, Driver: 'bridge', Internal: false, CheckDuplicate: true } },
+        { label: '创建网络', notFound: '创建网络失败：Podman/Docker 网络驱动或地址配置不受支持。', conflict: `网络名称 ${name} 已存在。`, conflictCode: 'DOCKER_CONFLICT' },
+        { json: { Name: name, Driver: 'bridge', Internal: false, CheckDuplicate: true } },
       );
+      return str(asRecord(created)?.Id) || name;
     } catch (error) {
       // Another install may have created the network between our GET and POST.
-      if (!(error instanceof AppError) || error.status !== 409) throw error;
+      if (error instanceof AppError && error.status === 409) return name;
+      throw error;
     }
   }
 
-  private async pullImage(image: string): Promise<void> {
-    const { fromImage, tag } = splitImageRef(image);
+  /**
+   * Pulls an image without creating a container. Streams newline-delimited JSON progress records from the
+   * engine, forwards coalesced progress to `onProgress` and resolves with best-effort metadata from image inspect.
+   */
+  async pullImage(reference: string, onProgress?: (progress: ImagePullProgress) => void): Promise<ImagePullResult> {
+    const { fromImage, tag } = splitImageRef(reference);
+    if (!fromImage) throw new AppError(400, 'VALIDATION_ERROR', '镜像引用格式无效。');
+    const fullReference = tag === null ? fromImage : `${fromImage}:${tag}`;
+    // Validate and encode before touching the engine; the same encoding is reused for the follow-up inspect.
+    encodeImagePath(fullReference);
     const params = new URLSearchParams({ fromImage });
-    if (tag) params.set('tag', tag);
-    const tail = new TailBuffer(MAX_PULL_TAIL);
-    const res = await this.stream('POST', `/images/create?${params.toString()}`, {
-      timeoutMs: Math.min(600_000, Math.max(this.timeoutMs * 6, 120_000)),
-      onChunk: (chunk) => tail.push(chunk),
-    });
-    if (res.status < 200 || res.status >= 300) throw this.failure(res, { label: `拉取镜像 ${image}` });
-
-    let problem: string | null = null;
-    for (const line of tail.text().split('\n')) {
+    if (tag !== null) params.set('tag', tag);
+    const tracker = new PullProgressTracker(onProgress);
+    const failures: string[] = [];
+    const decoder = new LineDecoder((line) => {
       const trimmed = line.trim();
-      if (!trimmed.startsWith('{')) continue;
-      const record = asRecord(safeJson(Buffer.from(trimmed, 'utf8')));
-      if (!record) continue;
+      if (!trimmed.startsWith('{')) return;
+      const record = asRecord(safeJsonText(trimmed));
+      if (!record) return;
       const detail = asRecord(record.errorDetail);
+      const failureStatus = typeof record.response === 'number' && record.response >= 400 ? record.response : null;
+      const cause = str(record.cause).trim();
+      const nestedMessage = detail ? str(detail.message).trim() : '';
+      const recordMessage = str(record.message).trim();
       let message = '';
       if (typeof record.error === 'string' && record.error.trim()) message = record.error;
-      else if (typeof record.response === 'number' && record.response >= 400 && typeof record.message === 'string' && record.message.trim()) message = record.message;
-      else if (typeof record.cause === 'string' && record.cause.trim() && typeof record.message === 'string' && record.message.trim()) message = record.message;
-      else if (detail && typeof detail.message === 'string' && detail.message.trim()) message = detail.message;
-      if (message) problem = message;
-    }
-    if (problem !== null) {
+      else if (nestedMessage) message = nestedMessage;
+      else if (failureStatus !== null && recordMessage) message = recordMessage;
+      else if (failureStatus !== null && cause) message = cause;
+      else if (cause && recordMessage) message = recordMessage;
+      if (message) {
+        failures.push(message);
+        return;
+      }
+      tracker.update(record);
+    });
+    const res = await this.stream('POST', `/images/create?${params.toString()}`, {
+      timeoutMs: Math.min(600_000, Math.max(this.timeoutMs * 6, 120_000)),
+      onChunk: (chunk) => decoder.push(chunk),
+    });
+    if (res.status < 200 || res.status >= 300) throw this.failure(res, { label: `拉取镜像 ${fullReference} ` });
+    decoder.finish();
+    const problem = failures.at(-1);
+    if (problem !== undefined) {
       const safe = sanitizeText(problem, 200);
-      throw unavailable(safe ? endSentence(`拉取镜像 ${image} 失败：${safe}`) : `拉取镜像 ${image} 失败。`);
+      throw unavailable(safe ? endSentence(`拉取镜像 ${fullReference} 失败：${safe}`) : `拉取镜像 ${fullReference} 失败。`);
+    }
+    tracker.finish();
+    const info = await this.lookupPulledImage(fullReference);
+    return { reference: fullReference, imageId: info.id, tags: info.tags, sizeBytes: info.size };
+  }
+
+  /** Best-effort metadata lookup after a successful pull; imageId/sizeBytes may legitimately be unknown. */
+  private async lookupPulledImage(reference: string): Promise<{ id: string | null; tags: string[]; size: number | null }> {
+    try {
+      const raw = await this.api<unknown>('GET', `/images/${encodeImagePath(reference)}/json`, { label: '读取镜像信息', notFound: '找不到刚拉取的镜像。' });
+      const record = asRecord(raw);
+      if (!record) return { id: null, tags: [], size: null };
+      return {
+        id: str(record.Id) || null,
+        tags: strArray(record.RepoTags).filter((item) => item.length > 0 && item !== '<none>:<none>'),
+        size: countNumber(record.Size),
+      };
+    } catch {
+      // A metadata lookup failure must not invalidate an image that the engine already pulled.
+      return { id: null, tags: [], size: null };
     }
   }
 

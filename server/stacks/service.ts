@@ -1,0 +1,345 @@
+import { z } from 'zod';
+import type { ComposeServiceStatus, ComposeStack, ComposeStackData, ComposeStackStatus } from '../../shared/types';
+import { getKv, setKv, type Db } from '../db';
+import type { ContainerSpec, DockerBackend, DockerSnapshot } from '../docker/backend';
+import { AppError, errorMessage } from '../errors';
+import type { AppConfig } from '../config';
+import { composeSummary, parseComposeYaml, validateComposeDocument, type ComposeService, type ParsedCompose } from './compose';
+
+const STACKS_KEY = 'container.stacks.v1';
+const STACK_NAME = /^[a-z][a-z0-9-]{1,19}$/;
+
+interface StoredStack {
+  name: string;
+  description: string;
+  composeYaml: string;
+  createdAt: number;
+  updatedAt: number;
+  lastError: string | null;
+}
+
+const deploySchema = z.object({ name: z.string().max(40), description: z.string().trim().max(160).optional(), composeYaml: z.string().max(131_072) }).strict();
+const redeploySchema = z.object({ description: z.string().trim().max(160).optional(), composeYaml: z.string().max(131_072) }).strict();
+const downSchema = z.object({ removeVolumes: z.boolean().optional() }).strict();
+
+function actualNetwork(stack: string, network: string): string {
+  return `vantage-stack-${stack}-${network}`;
+}
+function actualVolume(stack: string, volume: string): string {
+  return `vantage-stack-${stack}-${volume}`;
+}
+function containerName(stack: string, service: string): string {
+  return `vantage-stack-${stack}-${service}`;
+}
+function errorText(error: unknown): string {
+  return errorMessage(error).slice(0, 240);
+}
+
+/** Native multi-container stack orchestrator over the Podman-compatible backend. Compose is never passed to a host shell. */
+export class StacksService {
+  private stacks: StoredStack[];
+
+  constructor(private readonly backend: DockerBackend, private readonly db: Db, private readonly config: AppConfig) {
+    this.stacks = this.load();
+  }
+
+  private load(): StoredStack[] {
+    const raw = getKv(this.db, STACKS_KEY);
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (!Array.isArray(parsed)) return [];
+      return parsed.filter((item): item is StoredStack => item !== null && typeof item === 'object'
+        && typeof (item as StoredStack).name === 'string' && STACK_NAME.test((item as StoredStack).name)
+        && typeof (item as StoredStack).composeYaml === 'string' && typeof (item as StoredStack).createdAt === 'number'
+        && typeof (item as StoredStack).updatedAt === 'number').map((item) => ({ ...item, description: typeof item.description === 'string' ? item.description : '', lastError: typeof item.lastError === 'string' ? item.lastError : null }));
+    } catch {
+      return [];
+    }
+  }
+
+  private save(): void {
+    setKv(this.db, STACKS_KEY, JSON.stringify(this.stacks));
+  }
+
+  validate(input: unknown): ReturnType<typeof validateComposeDocument> {
+    const body = z.object({ name: z.string().max(40), composeYaml: z.string().max(131_072) }).strict().safeParse(input);
+    if (!body.success) return { valid: false, name: null, services: [], networks: [], volumes: [], warnings: [], error: body.error.issues[0]?.message ?? '校验参数无效。' };
+    return validateComposeDocument(body.data.composeYaml, body.data.name);
+  }
+
+  private requireStored(name: string): StoredStack {
+    const stored = this.stacks.find((item) => item.name === name);
+    if (!stored) throw new AppError(404, 'STACK_NOT_FOUND', 'Compose 栈不存在。');
+    return stored;
+  }
+
+  private parseStored(stored: StoredStack): ParsedCompose {
+    return parseComposeYaml(stored.composeYaml, stored.name);
+  }
+
+  private derive(stored: StoredStack, snapshot: DockerSnapshot): ComposeStack {
+    let parsed: ParsedCompose | null = null;
+    let parseError: string | null = null;
+    try {
+      parsed = this.parseStored(stored);
+    } catch (error) {
+      parseError = errorText(error);
+    }
+    const services: ComposeServiceStatus[] = (parsed?.services ?? []).map((service) => {
+      const name = containerName(stored.name, service.name);
+      const container = snapshot.containers.find((item) => item.labels['vantage.stack'] === stored.name && item.labels['vantage.service'] === service.name)
+        ?? snapshot.containers.find((item) => item.name === name);
+      return {
+        name: service.name,
+        containerName: name,
+        containerId: container?.id ?? null,
+        image: service.image,
+        state: container?.state ?? 'missing',
+        statusText: container?.statusText ?? '容器不存在',
+        health: container?.health ?? 'none',
+        ports: container?.ports.map((port) => ({ ...port })) ?? service.ports.map((port, index) => ({ name: `port-${index + 1}`, hostPort: port.hostPort, containerPort: port.containerPort, protocol: port.protocol, hostIp: port.hostIp })),
+        dependsOn: [...service.dependsOn],
+        cpuPercent: container?.cpuPercent ?? null,
+        memoryBytes: container?.memoryBytes ?? null,
+      };
+    });
+    const runningCount = services.filter((service) => service.state === 'running').length;
+    const totalCount = services.length;
+    let status: ComposeStackStatus;
+    if (parseError || parseError === null && stored.lastError && runningCount === 0) status = 'failed';
+    else if (totalCount === 0) status = 'unknown';
+    else if (runningCount === totalCount && services.every((service) => service.health !== 'unhealthy')) status = 'running';
+    else if (runningCount === 0 && services.every((service) => ['exited', 'stopped', 'created', 'dead'].includes(service.state))) status = 'stopped';
+    else if (runningCount === 0 && services.some((service) => service.state === 'missing')) status = 'failed';
+    else status = 'degraded';
+    return {
+      name: stored.name,
+      description: stored.description,
+      status,
+      services,
+      runningCount,
+      totalCount,
+      networks: parsed?.networks.map((network) => actualNetwork(stored.name, network.name)) ?? [],
+      volumes: parsed?.volumes.map((volume) => actualVolume(stored.name, volume)) ?? [],
+      createdAt: stored.createdAt,
+      updatedAt: stored.updatedAt,
+      composeYaml: stored.composeYaml,
+      simulated: this.backend.simulated,
+      lastError: parseError ?? stored.lastError,
+    };
+  }
+
+  async list(): Promise<ComposeStackData> {
+    const snapshot = await this.backend.snapshot();
+    return { mode: this.config.mode, engine: snapshot.engine, stacks: this.stacks.map((stored) => this.derive(stored, snapshot)).sort((a, b) => a.name.localeCompare(b.name)) };
+  }
+
+  async get(name: string): Promise<ComposeStack> {
+    const stored = this.requireStored(name);
+    return this.derive(stored, await this.backend.snapshot());
+  }
+
+  private validateAgainstEngine(parsed: ParsedCompose, snapshot: DockerSnapshot, redeploy: boolean): void {
+    if (!snapshot.engine.available) throw new AppError(503, 'CONTAINER_ENGINE_UNAVAILABLE', '容器引擎当前不可用，无法部署 Compose 栈。');
+    for (const service of parsed.services) {
+      const name = containerName(parsed.name, service.name);
+      const conflict = snapshot.containers.find((container) => container.name === name || container.labels['vantage.stack'] === parsed.name);
+      if (conflict) throw new AppError(409, 'STACK_CONFLICT', `容器名称 ${name} 已被占用。`);
+    }
+    const seenPorts = new Map<string, string>();
+    for (const service of parsed.services) {
+      for (const port of service.ports) {
+        const key = `${port.protocol}:${port.hostPort}`;
+        const localConflict = seenPorts.get(key);
+        if (localConflict) throw new AppError(409, 'STACK_PORT_CONFLICT', `栈内主机端口 ${port.hostPort}/${port.protocol} 被 ${localConflict} 与 ${service.name} 重复使用。`);
+        seenPorts.set(key, service.name);
+        const existing = snapshot.containers.find((container) => container.ports.some((binding) => binding.hostPort === port.hostPort && binding.protocol === port.protocol));
+        if (existing) throw new AppError(409, 'STACK_PORT_CONFLICT', `主机端口 ${port.hostPort}/${port.protocol} 已被容器 ${existing.name} 占用（包括停止容器保留的映射）。`);
+      }
+    }
+    for (const network of parsed.networks) {
+      const name = actualNetwork(parsed.name, network.name);
+      if (snapshot.networks.some((item) => item.name === name) && !redeploy) throw new AppError(409, 'STACK_RESOURCE_CONFLICT', `网络 ${name} 已存在，请先清理同名残留栈。`);
+    }
+  }
+
+  private serviceSpec(parsed: ParsedCompose, service: ComposeService): ContainerSpec {
+    const volumeNames = service.volumes.map((volume) => ({ name: actualVolume(parsed.name, volume.source), mountPath: volume.target }));
+    return {
+      name: containerName(parsed.name, service.name),
+      image: service.image,
+      env: service.environment,
+      ports: service.ports.map((port, index) => ({ name: `port-${index + 1}`, hostPort: port.hostPort, containerPort: port.containerPort, protocol: port.protocol, hostIp: port.hostIp })),
+      volumes: volumeNames,
+      labels: {
+        ...service.labels,
+        'vantage.compose': 'true', 'vantage.stack': parsed.name, 'vantage.service': service.name, 'vantage.restart': service.restart,
+        'vantage.volumes': volumeNames.map((volume) => volume.name).join(','),
+      },
+      command: service.command,
+      entrypoint: service.entrypoint,
+      networks: service.networks.map((network) => actualNetwork(parsed.name, network)),
+      restartPolicy: service.restart,
+      healthcheck: service.healthcheck,
+    };
+  }
+
+  private async cleanupCreated(containerIds: string[], volumeNames: string[], networkNames: string[]): Promise<void> {
+    for (const id of [...containerIds].reverse()) {
+      try { await this.backend.removeContainer(id, false); } catch { /* best-effort rollback */ }
+    }
+    for (const volume of [...volumeNames].reverse()) {
+      try { await this.backend.removeVolume(volume); } catch { /* volume may be in use or already removed */ }
+    }
+    for (const network of [...networkNames].reverse()) {
+      try { await this.backend.removeNetwork(network); } catch { /* network may still be in use */ }
+    }
+  }
+
+  private async createResources(stored: StoredStack, parsed: ParsedCompose): Promise<void> {
+    const snapshot = await this.backend.snapshot();
+    this.validateAgainstEngine(parsed, snapshot, true);
+    const createdNetworks: string[] = [];
+    const createdVolumes: string[] = [];
+    const createdContainers: string[] = [];
+    try {
+      for (const network of parsed.networks) {
+        const name = actualNetwork(stored.name, network.name);
+        if (!snapshot.networks.some((item) => item.name === name)) {
+          await this.backend.createNetwork({ name, internal: network.internal });
+          createdNetworks.push(name);
+        }
+      }
+      for (const volume of parsed.volumes) {
+        const name = actualVolume(stored.name, volume);
+        if (!snapshot.volumes.some((item) => item.name === name)) {
+          await this.backend.createVolume(name);
+          createdVolumes.push(name);
+        }
+      }
+      for (const service of parsed.services) {
+        const container = await this.backend.createAndStart(this.serviceSpec(parsed, service));
+        createdContainers.push(container.id);
+      }
+    } catch (error) {
+      await this.cleanupCreated(createdContainers, createdVolumes, createdNetworks);
+      if (error instanceof AppError) throw error;
+      throw new AppError(502, 'STACK_DEPLOY_FAILED', `Compose 栈部署失败，已回滚本次创建的容器与资源：${errorText(error)}`);
+    }
+  }
+
+  async deploy(input: unknown): Promise<ComposeStack> {
+    const parsedInput = deploySchema.safeParse(input);
+    if (!parsedInput.success) throw new AppError(400, 'VALIDATION_ERROR', parsedInput.error.issues[0]?.message ?? '部署参数无效。');
+    const { name, description = '', composeYaml } = parsedInput.data;
+    if (this.stacks.some((item) => item.name === name)) throw new AppError(409, 'STACK_EXISTS', `Compose 栈 ${name} 已存在；请编辑后重新部署或先下线。`);
+    const parsed = parseComposeYaml(composeYaml, name);
+    const now = Date.now();
+    const stored: StoredStack = { name, description, composeYaml, createdAt: now, updatedAt: now, lastError: null };
+    try {
+      await this.createResources(stored, parsed);
+    } catch (error) {
+      stored.lastError = errorText(error);
+      this.stacks.push(stored);
+      this.save();
+      throw error;
+    }
+    this.stacks.push(stored);
+    this.save();
+    return this.get(name);
+  }
+
+  async redeploy(name: string, input: unknown): Promise<ComposeStack> {
+    const stored = this.requireStored(name);
+    const body = redeploySchema.safeParse(input);
+    if (!body.success) throw new AppError(400, 'VALIDATION_ERROR', body.error.issues[0]?.message ?? '重新部署参数无效。');
+    const parsed = parseComposeYaml(body.data.composeYaml, name);
+    await this.removeStackContainers(name);
+    stored.composeYaml = body.data.composeYaml;
+    if (body.data.description !== undefined) stored.description = body.data.description;
+    stored.updatedAt = Date.now();
+    stored.lastError = null;
+    try {
+      await this.createResources(stored, parsed);
+    } catch (error) {
+      stored.lastError = errorText(error);
+      this.save();
+      throw error;
+    }
+    this.save();
+    return this.get(name);
+  }
+
+  private async removeStackContainers(name: string): Promise<void> {
+    const snapshot = await this.backend.snapshot();
+    for (const container of snapshot.containers.filter((item) => item.labels['vantage.stack'] === name)) {
+      await this.backend.removeContainer(container.id, false);
+    }
+  }
+
+  private async containersByService(stored: StoredStack, parsed: ParsedCompose): Promise<Map<string, string>> {
+    const snapshot = await this.backend.snapshot();
+    const map = new Map<string, string>();
+    for (const service of parsed.services) {
+      const container = snapshot.containers.find((item) => item.labels['vantage.stack'] === stored.name && item.labels['vantage.service'] === service.name);
+      if (!container) throw new AppError(409, 'STACK_SERVICE_MISSING', `服务 ${service.name} 的容器不存在；请重新部署栈。`);
+      map.set(service.name, container.id);
+    }
+    return map;
+  }
+
+  async lifecycle(name: string, action: 'start' | 'stop' | 'restart'): Promise<ComposeStack> {
+    const stored = this.requireStored(name);
+    const parsed = this.parseStored(stored);
+    const containers = await this.containersByService(stored, parsed);
+    const ordered = action === 'stop' ? [...parsed.services].reverse() : parsed.services;
+    try {
+      for (const service of ordered) {
+        const id = containers.get(service.name)!;
+        await this.backend[action === 'restart' ? 'restart' : action](id);
+      }
+      stored.lastError = null;
+      stored.updatedAt = Date.now();
+      this.save();
+    } catch (error) {
+      stored.lastError = errorText(error);
+      stored.updatedAt = Date.now();
+      this.save();
+      throw error;
+    }
+    return this.get(name);
+  }
+
+  async down(name: string, input: unknown): Promise<{ removed: true; name: string; volumesRemoved: string[] }> {
+    const stored = this.requireStored(name);
+    const body = downSchema.safeParse(input ?? {});
+    if (!body.success) throw new AppError(400, 'VALIDATION_ERROR', body.error.issues[0]?.message ?? '下线参数无效。');
+    const parsed = this.parseStored(stored);
+    await this.removeStackContainers(name);
+    const volumesRemoved: string[] = [];
+    const snapshot = await this.backend.snapshot();
+    if (body.data.removeVolumes === true) {
+      for (const volume of parsed.volumes) {
+        const actual = actualVolume(name, volume);
+        if (!snapshot.volumes.some((item) => item.name === actual)) continue;
+        try {
+          await this.backend.removeVolume(actual);
+          volumesRemoved.push(actual);
+        } catch (error) {
+          if (!(error instanceof AppError && (error.status === 404 || error.status === 409))) throw error;
+        }
+      }
+    }
+    for (const network of parsed.networks) {
+      const actual = actualNetwork(name, network.name);
+      if (!snapshot.networks.some((item) => item.name === actual)) continue;
+      try { await this.backend.removeNetwork(actual); } catch (error) { if (!(error instanceof AppError && (error.status === 404 || error.status === 409))) throw error; }
+    }
+    this.stacks = this.stacks.filter((item) => item.name !== name);
+    this.save();
+    return { removed: true, name, volumesRemoved };
+  }
+}
+
+export { composeSummary };

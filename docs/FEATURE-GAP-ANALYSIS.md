@@ -44,6 +44,13 @@
 | Tailscale 兼容 | 新「远程接入」Tailscale 只读页 + userspace 容器模板；`GET /api/tailscale` | live 固定 `tailscale status --json` 无 shell、仅白名单字段；缺失 CLI 明确降级；真实 tailnet 待安装主机验收；刻意不支持危险远程断连/改路由 |
 | Wake-on-LAN | 网络诊断页新增魔术包面板；`POST /api/tools/wol` | 标准 102 字节包单元测试、demo/RBAC/限速/审计/E2E；真实局域网广播未发送验收，UI 明示同二层与无回执限制 |
 
+### 2.2 Docker 商店与 Podman 服务台深化
+
+- 商店品牌升级为 **Docker 商店**，仍运行在 Podman-first 适配器；模板增加镜像本地就绪/体积、应用健康/离线状态。
+- Podman 管理页新增已知存储占用（镜像/可写层/卷）、可回收估算、引擎未报告标记、容器 health/writableBytes，以及管理员手动拉取公开镜像的异步进度弹窗。
+- 新增原生 **Compose 栈**：安全 YAML 子集、3 个示例、校验、依赖顺序部署、失败回滚、服务健康在线、启停/重启、重新部署保留卷、下线保留/删除卷、栈级审计。详见 [DOCKER-STORE-COMPOSE.md](DOCKER-STORE-COMPOSE.md)。
+- 仍未做：私有 registry 凭据、远端签名仓库、Compose build/secrets/configs 与宿主 bind 的可选授权、真实 Podman 环境验收。
+
 ## 3. 尚未实现 / 不应伪装的能力
 
 | 方向 | 当前状态 | 若继续实现需要的工程 |

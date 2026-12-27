@@ -194,20 +194,25 @@ Invoke-RestMethod -Uri "$base/api/changes/$($staged.change.id)/confirm" -Method 
 | `DELETE /api/containers/:id` | admin | Body 可选 `{"removeVolumes":true}`；对 Vantage 托管应用会显式清理其命名卷（引擎 `v=1` 只处理匿名卷） |
 | `DELETE /api/images/:id` | admin | 仅允许删除未使用镜像；使用中返回 `409 DOCKER_IMAGE_IN_USE` |
 | `POST /api/images/prune` | admin | 清理悬空未使用镜像，返回 `{removed,reclaimedBytes}` |
+| `POST /api/images/pull` | admin | Body `{reference:"redis:7-alpine"}`，返回 202 `ImagePullJob`；相同引用正在拉取时复用任务；不接收 registry 凭据 |
+| `GET /api/images/pulls` | admin / operator | 最近最多 50 个内存拉取任务 `{jobs:ImagePullJob[]}` |
+| `GET /api/images/pulls/:id` | admin / operator | 轮询任务：`status:queued|pulling|done|error`、`progress:{status,current,total,percent}`、`error,imageId,sizeBytes,simulated`；不存在 404 |
 | `POST /api/networks` | admin | Body `{name,subnet?,gateway?,internal?}`；子网须对齐 IPv4 CIDR `/8–/30`，网关须在子网内 |
 | `DELETE /api/networks/:id` | admin | 内置或仍有容器连接的网络拒绝删除 |
 | `POST /api/volumes` | admin | `{name}`，名称符合引擎命名规则；重复 409 |
 | `DELETE /api/volumes/:name` | admin | 使用中的卷拒绝删除；数据丢失不可恢复 |
 
-`DockerEngineInfo.engine` 为 `podman | docker | simulated | unknown`；`simulated:true` 时 CPU/内存/日志均为合成数据并在 UI 标注。live 的列表 CPU/内存为 `null`（未采集，不伪造），`start/stop/restart` 后 inspect 可见真实 `startedAt/restartCount`。通用错误码：`DOCKER_NOT_FOUND(404)`、`DOCKER_UNAVAILABLE(503)`、`DOCKER_CONFLICT / DOCKER_IMAGE_IN_USE / DOCKER_NETWORK_IN_USE / DOCKER_NETWORK_BUILTIN / DOCKER_VOLUME_IN_USE(409)`。原始引擎错误只保留脱敏后的简短消息。
+`DockerEngineInfo.engine` 为 `podman | docker | simulated | unknown`；`simulated:true` 时 CPU/内存/日志均为合成数据并在 UI 标注。live 的列表 CPU/内存为 `null`（未采集，不伪造），`start/stop/restart` 后 inspect 可见真实 `startedAt/restartCount`。
 
-## 4.3 应用中心 / 声明式插件 API
+`GET /api/containers` 还返回 `usage:DockerUsage`：`imagesBytes,volumesBytes,containersWritableBytes,totalBytes,reclaimableImagesBytes,reclaimableVolumesBytes,volumesSizeKnown,containersWritableKnown`。`totalBytes` 是已知项合计，不是宿主磁盘容量；未知卷/可写层用 `volumesSizeKnown:false` / `containersWritableKnown:false` 表示，不伪装为 0。容器新增 `health:healthy|unhealthy|starting|none|unknown`（引擎健康检查或 Status 标记，不做伪造 HTTP 探测）与 `writableBytes`（SizeRw，不可得为 null）。通用错误码：`DOCKER_NOT_FOUND(404)`、`DOCKER_UNAVAILABLE(503)`、`DOCKER_CONFLICT / DOCKER_IMAGE_IN_USE / DOCKER_NETWORK_IN_USE / DOCKER_NETWORK_BUILTIN / DOCKER_VOLUME_IN_USE(409)`。原始引擎错误只保留脱敏后的简短消息。
+
+## 4.3 Docker 商店 / 声明式插件 API
 
 清单格式、iStoreOS 兼容边界和 Podman 配置详见 [ISTORE-COMPATIBILITY.md](ISTORE-COMPATIBILITY.md)。模板目录由 `PLUGIN_DIR` 指定（默认 `plugins/`），只读取 `*.vapp.json`，Zod 严格拒绝未知字段、特权、host 网络、任意命令、脚本或非法镜像，错误展示在 `pluginErrors`。
 
 | 方法与路径 | 权限 | 说明 |
 | --- | --- | --- |
-| `GET /api/apps` | 已登录 | `AppCenterData`：`mode,engine,catalog,installed,pluginErrors`；不暴露任何密码设置值 |
+| `GET /api/apps` | 已登录 | `AppCenterData`：`mode,engine,catalog,installed,pluginErrors`；模板新增 `imagePresent,imageSizeBytes` 表示准确 tag 是否已在本地；已安装应用新增 `health`；不暴露任何密码设置值 |
 | `POST /api/apps/reload` | admin | 重新扫描模板目录，返回 `{loaded,errors}`，写审计 |
 | `POST /api/apps/install` | admin | Body `{templateId,instanceName,settings?:Record<string,string>,ports?:Record<string,number>}`；安装并启动，返回 `InstalledApp` |
 | `POST /api/apps/:id/start` / `stop` / `restart` | admin / operator | `:id` 是实例标识 `instanceName`，写应用操作审计 |
@@ -232,6 +237,22 @@ Invoke-RestMethod -Uri "$base/api/changes/$($staged.change.id)/confirm" -Method 
 ## 4.5 Tailscale 只读状态 API
 
 `GET /api/tailscale`（已登录，只读）返回 `TailscaleStatus`。demo：`simulated:true, source:"demo-simulator", available:true` 的合成 tailnet。live：`TailscaleService` 在 Vantage 主机上以固定参数 `execFile(TAILSCALE_BIN, ['status','--json'], {timeout})` 读取；不接收用户命令、不经 shell、不返回 auth key/节点私钥。仅选取白名单字段：`version,backendState,tailnetName,magicDnsSuffix,account,self,peers,health,error,fetchedAt,notes`；节点含 `id,hostName,dnsName,ips,os,online,exitNode,exitNodeOption,lastSeenAt,lastHandshakeAt,rxBytes,txBytes,relay,currentAddress,tags,keyExpiryAt`。缺失 CLI/socket 无权限/超时/坏 JSON 时 `available:false, backendState:"Unavailable", error` 并返回空节点。Tailscale 的登录、退出、路由、exit node、subnet router 等写入仍在主机 CLI/管理台完成，本接口不提供。
+
+## 4.6 Compose 栈 API（安全子集）
+
+由管理员编写/校验/部署的多容器 Compose 定义，Vantage 原生解析并调用同一 Podman 兼容后端，不执行宿主 shell 的 `docker compose`/`podman compose`。完整支持的字段、禁止项与安全边界见 [DOCKER-STORE-COMPOSE.md](DOCKER-STORE-COMPOSE.md)。
+
+| 方法与路径 | 权限 | 说明 |
+| --- | --- | --- |
+| `GET /api/stacks` | admin / operator | `ComposeStackData {mode,engine,stacks}`；定义含环境变量，只读访客 403 |
+| `GET /api/stacks/examples` | admin / operator | 3 个可直接加载的安全示例：n8n+PostgreSQL、Redis Stack、Uptime Kuma |
+| `POST /api/stacks/validate` | admin / operator | `{name,composeYaml}` → HTTP200 `ComposeValidationResult`，语法/安全错误为 `valid:false,error`，不创建资源 |
+| `POST /api/stacks` | admin | `{name,description?,composeYaml}`；预检→创建网络/命名卷→按依赖拓扑启动；成功 201；失败回滚本次资源并保留 failed 定义 |
+| `POST /api/stacks/:name/start` / `stop` / `restart` | admin / operator | 按依赖顺序启动/重启，停止用逆序；返回派生 `ComposeStack` |
+| `POST /api/stacks/:name/redeploy` | admin | `{composeYaml,description?}`；先校验，再重建该栈容器并保留命名卷/网络，失败记录 lastError |
+| `POST /api/stacks/:name/down` | admin | `{removeVolumes?:boolean}`；移除容器、栈网络与定义；默认保留命名卷，true 时显式删除 |
+
+`ComposeStack.status`：`running`（全部运行且无 unhealthy）、`degraded`（部分运行/运行但 unhealthy）、`stopped`（全部停止/退出）、`failed`（缺失/部署失败）、`unknown`。`services[]` 含 name/containerName/containerId/state/health/statusText/image/ports/dependsOn/cpuPercent/memoryBytes。资源命名固定为 `vantage-stack-<stack>-<network|volume|service>` 并带 `vantage.stack`/`vantage.service` 标签；栈容器不混入商店的已安装应用计数。错误码：`STACK_NOT_FOUND(404)`、`STACK_EXISTS/STACK_CONFLICT/STACK_PORT_CONFLICT/STACK_RESOURCE_CONFLICT/STACK_SERVICE_MISSING(409)`、`COMPOSE_INVALID(400)`、`STACK_DEPLOY_FAILED(502)`、`CONTAINER_ENGINE_UNAVAILABLE(503)`。Compose env 可能含密码，明文存于 Vantage SQLite，仅 admin/operator 可读取，审计不记录 env。
 
 ## 5. 管理员专属接口
 

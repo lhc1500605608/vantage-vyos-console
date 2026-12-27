@@ -34,8 +34,9 @@
 | **防火墙** | 转发 / 入站 / 出站三条链；新增、原地编辑、复制、启停、删除规则；`any / tcp / udp / tcp_udp / icmp`；端口支持单端口、`start-end` 范围与逗号列表（最多 16 项）；可按地址/网段/端口/MAC **对象**引用匹配条件；受控修改链默认动作；托管的安全/隔离规则禁止直接编辑；完整 diff 与命中日志开关。 |
 | **防火墙对象库** | 新建、编辑成员/描述、删除、搜索与按类型筛选四类可复用对象：IPv4 地址/范围 `address-group`、IPv4 CIDR `network-group`、端口/范围 `port-group`、单播 MAC `mac-group`。自动去重规范化、检查类型匹配、统计被规则引用次数并阻止删除仍在使用的对象；所有变更走暂存/应用确认。 |
 | **网络诊断** | Ping（1–4 次，统计丢包与 RTT）、Traceroute（最多 16 跳）、DNS（A/AAAA/CNAME/MX/TXT/NS）、TCP 端口握手探测，以及 **Wake-on-LAN 魔术包唤醒**（可指定定向广播，限速/审计、UDP 无回执明示）。demo 返回明确标注的确定性模拟结果；live 由控制台主机真实执行（非路由器本机），支持 Windows 本地化输出解码、超时/缺失命令降级、管理员/操作员权限、每来源限速与操作审计。 |
-| **应用中心** | iStoreOS 风格的一键应用商店，但后端是 **Vantage 声明式容器模板**（`.vapp.json`），不是 ipk/apk/LuCI 执行器。搜索/分类、模板详情、实例命名、端口覆盖、类型化环境变量、密码不回显、模拟/实时引擎状态、安装/启停/重启/卸载（可选删除命名卷）、插件重新扫描与错误报告。内置 AdGuard Home、Nginx Proxy Manager、Uptime Kuma、Home Assistant（非特权安全版）、File Browser、Syncthing、Tailscale userspace。 |
-| **Podman 容器引擎** | **Podman-first，兼容 Docker API**：默认连接 Podman socket，识别引擎类型，支持 unix socket / named pipe / 显式实验 TCP。查看容器（CPU/内存 live 未采集不伪造）、纯文本日志、启停/重启/删除；管理镜像/悬空清理、网络/子网/网关、命名存储卷。所有写操作按角色和审计保护，应用专属命名卷由 Vantage 在卸载时显式删除。 |
+| **Docker 商店** | 面向 Podman 引擎的 Docker 镜像应用商店：搜索/分类、模板镜像本地就绪状态与体积、服务健康/离线状态、实例 CPU/内存、端口、打开网页、启停/重启/卸载（默认保留命名卷）、密码型 env 不回显、插件重扫。后端是安全声明式 `.vapp.json`，不是 ipk/apk/LuCI 执行器。内置 AdGuard Home、Nginx Proxy Manager、Uptime Kuma、Home Assistant（非特权安全版）、File Browser、Syncthing、Tailscale userspace。 |
+| **Podman 管理** | **Podman-first，兼容 Docker API** 的完整服务台：容器在线/健康状态、实时日志、启停/重启/删除；镜像列表、手动拉取任意公开镜像（异步进度/去重/错误显示）、未使用/悬空清理；网络、子网/网关、命名卷。**存储占用**展示已知镜像/可写层/卷合计、分段比例与可回收估算；引擎未报告的项明确“未报告”，不伪造宿主磁盘容量或 HTTP 健康探测。 |
+| **Compose 栈** | Podman 管理中的原生多容器编排：3 个示例、YAML 编辑与预检、按 `depends_on` 拓扑部署（镜像/端口/环境变量/命名卷/网络/restart/command/entrypoint/healthcheck/labels）、服务级在线与健康、栈启停/重启、编辑后重新部署保留数据卷、下线可选保留/删除卷。安全子集拒绝 privileged/host 网络/宿主 bind/设备/构建等，不调用宿主 compose 命令、不经 shell。 |
 | **远程接入 · WireGuard** | 管理已有 VyOS WireGuard 接口的客户端对等端：公钥、Allowed IPs（IPv4/IPv6 CIDR）、Endpoint、Keepalive、描述；新增/完整编辑/删除走变更中心。接口私钥仅用于派生公钥并以真实 X25519 校验，**不回显、不入库、不进 diff/审计**；已有 PSK 保持且不回显。实时握手/流量未采集时明确显示为空。 |
 | **远程接入 · Tailscale** | 只读专用面板：同机通过固定无 shell 命令 `tailscale status --json` 读取 backend 状态、tailnet/MagicDNS、本机与对等端在线、握手、收发流量、relay、路径与密钥到期时间；未安装/不可达明确报不可用，不提供危险的远程断开/登录操作，不保存 auth key。 |
 | **安全中心** | 安全态势评分、纵深防护控制项、威胁事件研判与处置建议、一键封禁来源 IP（同时写入转发与入站链）、活动封禁列表、解除封禁、事件已处理 / 待处理。 |
@@ -206,15 +207,15 @@ curl -X POST http://127.0.0.1:8787/api/ingest/flows \
 
 ```powershell
 npm run typecheck   # 前端 + 服务端严格 TypeScript 检查
-npm test            # 编译并运行 71 项后端测试（Node 内置测试运行器）
+npm test            # 编译并运行 91 项后端测试（Node 内置测试运行器）
 npm run build       # 生成 dist/ 与 dist-server/index.cjs
-npm run test:e2e    # 启动隔离演示服务与临时数据库，用本机 Chrome 执行 14 步端到端验收
+npm run test:e2e    # 启动隔离演示服务与临时数据库，用本机 Chrome 执行 15 步端到端验收
 ```
 
-- **后端自动化：71 / 71 通过。** 覆盖既有安全/路由/防火墙/诊断，加上：声明式插件 schema（拒绝 privileged/命令注入字段）、Podman/Docker 兼容引擎 HTTP 适配器 30 项（unix/named-pipe 路径处理、API 版本协商、日志多路复用、镜像/网络/卷/安装回滚、错误脱敏）、应用安装校验/端口冲突/命名卷策略/密钥不落库、容器日志与资源 RBAC、WireGuard 密钥派生/最小差量编辑/PSK 不回显/VyOS 2026 拆分端点节点，以及 WoL 魔术包字节与 Tailscale 状态解析/不可用降级。 覆盖登录、会话 Cookie、退出、分层限流（用户名轮换 / 来源轮换 / 成功登录工作量）、RBAC、安全事件审计与日志放大上限、管理员专属审计 / 配置接口、非缓存响应头、严格分页校验、畸形字符集与压缩编码映射、配置快照多词/非 API 密钥脱敏与失败关闭、Origin CSRF 与精确 MIME、同源返回路径、demo/live 数据库隔离与合成遥测清除、demo 非回环边界、NetFlow 暴露面与时间戳校验、防火墙规则新增 / 启停 / 删除 / 校验、NAT 冲突与增删改、静态路由、接口描述、终端隔离 / 解除、双链来源封禁 / 解封、事件处理、DHCP 保留、确认超时自动回滚、并发 stage/apply/confirm 串行化、单一进行中事务、流量分页 / 过滤 / 洞察 / 导出、CSV 公式中和、域名采集关闭、保留期清理、NetFlow v5 解析、HTTP 接入认证，以及 VyOS 客户端编码与提交确认 / 兼容回退、`confirm_time` 秒到整分钟换算、实时运行配置带标签节点解析、回滚配置指纹归一化、DHCP 新旧 MAC 节点语法、实时模式不伪造遥测、保留编号避让和保存失败告警。
+- **后端自动化：91 / 91 通过。** 覆盖既有安全/路由/防火墙/诊断，加上：声明式插件 schema（拒绝 privileged/命令注入字段）、Podman/Docker 兼容引擎 HTTP 适配器 **49 项**（unix/named-pipe、API 版本协商、日志多路复用、流式拉取进度与失败、health/SizeRw、多网络/命令/健康检查、镜像/网络/卷/安装回滚、错误脱敏）、应用安装校验/端口冲突/命名卷策略/密钥不落库、容器日志与资源 RBAC、镜像拉取去重/进度/占用汇总/健康状态、**Compose 解析与编排 3 项**（示例/循环依赖/高权限与宿主 bind 拒绝、多服务部署顺序/健康/冲突回滚/启停/重启/重新部署/下线保留或删除卷/审计）、WireGuard、WoL 与 Tailscale。 覆盖登录、会话 Cookie、退出、分层限流（用户名轮换 / 来源轮换 / 成功登录工作量）、RBAC、安全事件审计与日志放大上限、管理员专属审计 / 配置接口、非缓存响应头、严格分页校验、畸形字符集与压缩编码映射、配置快照多词/非 API 密钥脱敏与失败关闭、Origin CSRF 与精确 MIME、同源返回路径、demo/live 数据库隔离与合成遥测清除、demo 非回环边界、NetFlow 暴露面与时间戳校验、防火墙规则新增 / 启停 / 删除 / 校验、NAT 冲突与增删改、静态路由、接口描述、终端隔离 / 解除、双链来源封禁 / 解封、事件处理、DHCP 保留、确认超时自动回滚、并发 stage/apply/confirm 串行化、单一进行中事务、流量分页 / 过滤 / 洞察 / 导出、CSV 公式中和、域名采集关闭、保留期清理、NetFlow v5 解析、HTTP 接入认证，以及 VyOS 客户端编码与提交确认 / 兼容回退、`confirm_time` 秒到整分钟换算、实时运行配置带标签节点解析、回滚配置指纹归一化、DHCP 新旧 MAC 节点语法、实时模式不伪造遥测、保留编号避让和保存失败告警。
 - **真实测试机验收（隔离 Hyper-V / VyOS 2026.11 scutum）：** 管理地址经隔离 NAT 可达，HTTPS API 使用专用 Key；10 个实时页面均加载无控制台 / 页面 / HTTP 错误。真实通过了防火墙新增 / 确认保存 / 删除 / 确认保存、未确认超时回滚（路由器重启恢复，配置指纹核对后才标记完成）、NAT 映射新增与删除、静态路由新增 / 读取 / 删除、接口描述修改与恢复、DHCP 地址池读取 / 静态保留新增与删除 / 重复主机名拒绝、来源封禁双链规则及解除、配置快照脱敏和管理员界面。**防火墙对象增强也已上机：**读取真实 `address-group/network-group/port-group/mac-group`，更新被规则引用的端口对象成员、创建/删除对象、在引用时拒绝删除、将现有规则原子替换为引用新对象并启用 `tcp_udp`、确认清除旧源端口对象，均由 VyOS 2026.11 接受并写入运行/启动配置。真实诊断 API 已验证控制台主机 Ping、Traceroute、DNS 与对 Vantage 监听端口的 TCP 握手，并把结果写入审计。测试机现有配置在结束后恢复为实验基线并清理测试对象。
 - **本轮新增真实验证：** 在隔离 VyOS 2026.11 测试机创建仅实验用的 `wg88`，Vantage 成功解析并安全派生接口公钥；真实通过 WireGuard Peer 新增（IPv4 Endpoint + Keepalive）、编辑（清除 Endpoint/改 Allowed IPs/Keepalive）、编辑为域名 Endpoint、删除四个变更周期并确认保存。**测试中发现并修复了 VyOS 2026 rolling 的端点语法变化：**不再是单个 `endpoint host:port`，而是拆分的 `address`（或 `host-name`）+ `port`；实现、diff 和测试均已更新，并保留旧字段只读兼容。实测私钥从未出现在 API、变更载荷、diff 或审计中；结束后删除实验接口并保存恢复基线。**未经真实验证：** 当前开发机没有 Podman socket 与 `tailscale` 命令，因此 Podman 适配器仅 mock HTTP 单测，live 仅验证了不可用时明确降级；WoL live 只验证代码路径未向用户局域网发包。
-- **浏览器端到端：14 / 14 步通过，0 条控制台 / 页面 / HTTP 错误。** 真实无头 Chrome 覆盖登录、主题切换、全局搜索深链、新建防火墙规则 → 差异 → 应用 → 倒计时确认 → 历史、事件隔离终端并解除、流量搜索与详情抽屉、CSV 下载校验（BOM）、洞察与策略保存、运行配置查看与下载、通过 HTTP 接入注入 `constructor`/`__proto__` 等原型键类别后概览/流量/洞察/终端抽屉仍安全显示、恶意外部登录返回路径被收敛而内部深链保留、**对象库 UI 新建端口对象 → 应用确认 → 新建引用对象的 `tcp_udp` 规则 → 验证规则与对象引用计数 → 诊断中心 Ping/DNS/TCP/WoL 实测**、**应用中心 UI 安装 File Browser → 停止/启动 → 默认保留卷卸载 → 容器日志 → 创建/删除自定义网络与存储卷 → 镜像列表**、**远程接入 UI 添加 WireGuard Peer 仅暂存 → 核对 diff → 应用确认 → Tailscale 只读面板**、只读角色禁用写操作、390 px 移动端全部 15 个路由无页面级横向溢出与侧栏抽屉完全展开。
+- **浏览器端到端：15 / 15 步通过，0 条控制台 / 页面 / HTTP 错误。** 真实无头 Chrome 覆盖登录、主题切换、全局搜索深链、新建防火墙规则 → 差异 → 应用 → 倒计时确认 → 历史、事件隔离终端并解除、流量搜索与详情抽屉、CSV 下载校验（BOM）、洞察与策略保存、运行配置查看与下载、通过 HTTP 接入注入 `constructor`/`__proto__` 等原型键类别后概览/流量/洞察/终端抽屉仍安全显示、恶意外部登录返回路径被收敛而内部深链保留、**对象库 UI 新建端口对象 → 应用确认 → 新建引用对象的 `tcp_udp` 规则 → 验证规则与对象引用计数 → 诊断中心 Ping/DNS/TCP/WoL 实测**、**Docker 商店 UI 验证镜像就绪与健康状态 → 安装 File Browser → 停止/启动 → 默认保留卷卸载 → Podman 管理验证模拟占用/健康 → 容器日志 → 创建/删除网络与卷 → 手动拉取 redis:7-alpine 进度及完成 → Compose 编辑/校验/部署 cache+web 两服务 → 健康状态 → 停止/启动 → 修改端口重新部署 → 下线保留命名卷**、**远程接入 UI 添加 WireGuard Peer 仅暂存 → 核对 diff → 应用确认 → Tailscale 只读面板**、只读角色禁用写操作、390 px 移动端全部 15 个路由无页面级横向溢出与侧栏抽屉完全展开。
 - **红蓝攻防演练：** 多路子代理在隔离 demo 实例上执行红队 API/Web 攻击、蓝队防护验证和源码复审，发现的问题已修复并复测。完整范围、修复映射与残余风险见[安全审查报告](docs/SECURITY-REVIEW.md)；程序化接入见 [API 参考](docs/API.md)。
 - `npm run test:e2e` 自动在临时目录启动 `dist-server/index.cjs`（端口 `E2E_PORT`，默认 8799），结束后清理；需先 `npm run build`。默认查找 Windows / macOS / Linux 常见 Chrome 或 Chromium 路径，也可通过 `CHROME_PATH` 指定；已有服务时可用 `BASE_URL=http://127.0.0.1:8787` 指定，但该服务数据会被测试修改，建议使用干净实例。
 
@@ -228,7 +229,8 @@ server/                 Express API 与业务服务（TypeScript，esbuild 打�
   vyos/                 VyOS HTTP API 客户端（表单编码、超时、错误映射）
   routers/              RouterService 接口、DemoRouterService、VyosRouterService 与解析器
   apps/                 声明式应用模板加载校验、AppCenterService（安装/生命周期/密钥边界）
-  docker/               DockerBackend 接口、持久化模拟引擎、Podman-first/Docker-compatible HTTP 适配器
+  docker/               DockerBackend 接口、持久化模拟引擎、Podman-first/Docker-compatible HTTP 适配器、镜像拉取任务
+  stacks/               受限 Compose YAML 解析/校验、原生栈编排服务、示例模板
   wireguard/            X25519 密钥生成/派生/校验
   tools/wol.ts          Wake-on-LAN 魔术包发送（固定 UDP 9）
   tailscale.ts          Tailscale 只读状态读取与白名单字段解析
@@ -237,7 +239,7 @@ server/                 Express API 与业务服务（TypeScript，esbuild 打�
 plugins/                7 个内置 *.vapp.json 声明式应用模板（不含脚本）
 shared/types.ts         前后端共享 DTO 与联合类型
 src/                    React 19 + TypeScript + Vite 前端
-  pages/                15 个页面：概览、接口、路由、NAT、DHCP、终端、流量审计、防火墙、防火墙对象库、安全、远程接入(WireGuard/Tailscale)、应用中心、Podman 容器、网络诊断(含 WoL)、系统
+  pages/                15 个页面：概览、接口、路由、NAT、DHCP、终端、流量审计、防火墙、防火墙对象库、安全、远程接入(WireGuard/Tailscale)、Docker 商店、Podman 管理(含 Compose 栈)、网络诊断(含 WoL)、系统
   components/           UI 基础组件、SVG 图表、应用外壳、变更中心、倒计时条与 ErrorBoundary
   context/ hooks/ lib/  认证、提示、变更状态、请求与格式化工具
   styles/               设计变量与响应式样式（浅色 / 深色）
@@ -274,14 +276,18 @@ docs/                   实时部署说明与界面截图
 
 ![网络诊断中心](docs/screenshots/network-diagnostics.png)
 
-### Podman 应用中心、容器引擎、远程接入与 WoL
+### Docker 商店、Podman 服务台、Compose 与远程接入
 
-| 声明式应用中心（Podman） | 容器引擎资源管理 |
+| Docker 商店（Podman 引擎） | Podman 管理 · 占用与健康 |
 | --- | --- |
-| ![应用中心](docs/screenshots/app-center.png) | ![容器引擎](docs/screenshots/containers.png) |
+| ![Docker 商店](docs/screenshots/app-center.png) | ![Podman 管理](docs/screenshots/containers.png) |
+
+| 镜像拉取进度 | 原生 Compose 栈 |
+| --- | --- |
+| ![镜像拉取](docs/screenshots/image-pull.png) | ![Compose 栈](docs/screenshots/podman-compose.png) |
 
 | WireGuard 对等端管理 | Tailscale 只读状态 |
 | --- | --- |
 | ![WireGuard](docs/screenshots/vpn-wireguard.png) | ![Tailscale](docs/screenshots/vpn-tailscale.png) |
 
-更多说明：[实时模式部署与限制](docs/LIVE-DEPLOYMENT.md)、[iStoreOS 兼容性评估与 Podman 应用模板](docs/ISTORE-COMPATIBILITY.md)、[OpenWrt / 防火墙功能差距与路线](docs/FEATURE-GAP-ANALYSIS.md)、[API 参考](docs/API.md)、[安全审查](docs/SECURITY-REVIEW.md)。
+更多说明：[Docker 商店与 Podman 管理台设计](docs/DOCKER-STORE-COMPOSE.md)、[实时模式部署与限制](docs/LIVE-DEPLOYMENT.md)、[iStoreOS 兼容性评估与 Podman 应用模板](docs/ISTORE-COMPATIBILITY.md)、[OpenWrt / 防火墙功能差距与路线](docs/FEATURE-GAP-ANALYSIS.md)、[API 参考](docs/API.md)、[安全审查](docs/SECURITY-REVIEW.md)。

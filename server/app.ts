@@ -19,6 +19,9 @@ import { WolService } from './tools/wol';
 import { TailscaleService } from './tailscale';
 import { DemoDockerBackend } from './docker/demo';
 import { LiveDockerBackend } from './docker/engine';
+import { ImagePullService } from './docker/pulls';
+import { StacksService } from './stacks/service';
+import { COMPOSE_EXAMPLES } from './stacks/samples';
 import type { DockerBackend } from './docker/backend';
 import { DemoRouterService } from './routers/demo';
 import { VyosRouterService } from './routers/live';
@@ -142,6 +145,8 @@ export async function createApplication(config: AppConfig): Promise<Application>
     ? new DemoDockerBackend(db)
     : new LiveDockerBackend({ host: config.containers.host!, timeoutMs: config.containers.timeoutMs });
   const appCenter = new AppCenterService(containerBackend, config);
+  const imagePulls = new ImagePullService(containerBackend);
+  const stacks = new StacksService(containerBackend, db, config);
   await changes.initialize();
   audit.cleanup();
 
@@ -467,6 +472,50 @@ export async function createApplication(config: AppConfig): Promise<Application>
   app.post('/api/images/prune', requireRole('admin'), async (req, res) => {
     const result = await appCenter.pruneImages();
     auditContainer(req, 'image.pruned', '悬空镜像清理', `移除 ${result.removed} 个，回收 ${result.reclaimedBytes} 字节`);
+    res.json(result);
+  });
+  app.post('/api/images/pull', requireRole('admin'), async (req, res) => {
+    const job = await imagePulls.start(req.body);
+    auditContainer(req, 'image.pull.started', job.reference, `${job.simulated ? '演示模拟拉取' : '真实拉取'} · job=${job.id}`);
+    res.status(202).json(job);
+  });
+  app.get('/api/images/pulls', requireRole('admin', 'operator'), (_req, res) => {
+    res.json({ jobs: imagePulls.list() });
+  });
+  app.get('/api/images/pulls/:id', requireRole('admin', 'operator'), (req, res) => {
+    res.json(imagePulls.get(paramString(req.params.id)));
+  });
+
+  // ── Native Compose stacks (restricted declarative subset over the same container backend) ─────────
+  app.get('/api/stacks', requireRole('admin', 'operator'), async (_req, res) => {
+    res.json(await stacks.list());
+  });
+  app.get('/api/stacks/examples', requireRole('admin', 'operator'), (_req, res) => {
+    res.json({ examples: COMPOSE_EXAMPLES });
+  });
+  app.post('/api/stacks/validate', requireRole('admin', 'operator'), (req, res) => {
+    res.json(stacks.validate(req.body));
+  });
+  app.post('/api/stacks', requireRole('admin'), async (req, res) => {
+    const stack = await stacks.deploy(req.body);
+    auditContainer(req, 'stack.deployed', stack.name, `${stack.totalCount} 个服务 · 网络 ${stack.networks.length} · 命名卷 ${stack.volumes.length}`);
+    res.status(201).json(stack);
+  });
+  for (const action of ['start', 'stop', 'restart'] as const) {
+    app.post(`/api/stacks/:name/${action}`, requireRole('admin', 'operator'), async (req, res) => {
+      const stack = await stacks.lifecycle(paramString(req.params.name), action);
+      auditContainer(req, `stack.${action}`, stack.name, `${stack.runningCount}/${stack.totalCount} 个服务运行中`);
+      res.json(stack);
+    });
+  }
+  app.post('/api/stacks/:name/redeploy', requireRole('admin'), async (req, res) => {
+    const stack = await stacks.redeploy(paramString(req.params.name), req.body);
+    auditContainer(req, 'stack.redeployed', stack.name, `${stack.totalCount} 个服务 · 保留命名数据卷`);
+    res.json(stack);
+  });
+  app.post('/api/stacks/:name/down', requireRole('admin'), async (req, res) => {
+    const result = await stacks.down(paramString(req.params.name), req.body);
+    auditContainer(req, 'stack.down', result.name, result.volumesRemoved.length > 0 ? `已删除命名卷：${result.volumesRemoved.join(', ')}` : '已移除容器与网络，保留命名卷');
     res.json(result);
   });
   app.post('/api/networks', requireRole('admin'), async (req, res) => {

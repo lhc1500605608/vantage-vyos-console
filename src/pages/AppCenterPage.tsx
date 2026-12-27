@@ -46,13 +46,16 @@ import { api, errorMessage } from '../api';
 import { canWrite, isAdmin as isAdminRole, useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { useDocumentTitle } from '../components/AppShell';
+import { ContainerPullDialog } from '../components/ContainerPullDialog';
 import { useApi } from '../hooks/useApi';
 import { cx, formatBytes, formatCount } from '../lib/format';
 import type {
   AppCategory,
   AppCenterData,
   AppTemplateStatus,
+  ContainerHealth,
   ContainerState,
+  ImagePullJob,
   InstalledApp,
 } from '../../shared/types';
 
@@ -109,6 +112,35 @@ const ACTION_DONE: Record<AppAction, string> = { start: '已启动', stop: '已�
 
 function statusMeta(state: ContainerState): { label: string; tone: string } {
   return STATUS_META[state] ?? { label: '未知', tone: 'neutral' };
+}
+
+type AppHealthKind = 'healthy' | 'unhealthy' | 'starting' | 'online' | 'offline';
+
+interface AppHealthInfo {
+  kind: AppHealthKind;
+  label: string;
+  tone: string;
+  title: string;
+}
+
+function appHealthInfo(status: ContainerState, health: ContainerHealth): AppHealthInfo {
+  if (status === 'running') {
+    switch (health) {
+      case 'healthy':
+        return { kind: 'healthy', label: '健康', tone: 'success', title: '容器正在运行，引擎健康检查通过' };
+      case 'unhealthy':
+        return { kind: 'unhealthy', label: '健康检查异常', tone: 'danger', title: '容器正在运行，但引擎健康检查未通过' };
+      case 'starting':
+        return { kind: 'starting', label: '健康检查中', tone: 'info', title: '容器已启动，健康检查尚在预热或等待首次结果' };
+      case 'none':
+        return { kind: 'online', label: '在线运行', tone: 'neutral', title: '容器正在运行，未配置健康检查' };
+      default:
+        return { kind: 'online', label: '在线运行', tone: 'neutral', title: '容器正在运行，引擎未报告健康检查状态' };
+    }
+  }
+  if (status === 'restarting') return { kind: 'offline', label: '离线', tone: 'neutral', title: '容器正在重启，服务暂不可用' };
+  if (status === 'paused') return { kind: 'offline', label: '离线', tone: 'neutral', title: '容器已暂停，服务当前不可用' };
+  return { kind: 'offline', label: '离线', tone: 'neutral', title: '容器未在运行' };
 }
 
 function AppGlyph({ icon, size = 20 }: { icon: string; size?: number }) {
@@ -188,7 +220,7 @@ function initialEnvValues(template: AppTemplateStatus): Record<string, string> {
 }
 
 export function AppCenterPage() {
-  useDocumentTitle('应用中心');
+  useDocumentTitle('Docker 商店');
   const { user } = useAuth();
   const toast = useToast();
   const admin = isAdminRole(user?.role);
@@ -200,6 +232,8 @@ export function AppCenterPage() {
   const [category, setCategory] = useState<'all' | AppCategory>('all');
   const [reloading, setReloading] = useState(false);
   const reloadingRef = useRef(false);
+  const [pullOpen, setPullOpen] = useState(false);
+  const [pullReference, setPullReference] = useState('');
 
   const [actionBusy, setActionBusy] = useState<Record<string, AppAction>>({});
   const actionBusyRef = useRef<Set<string>>(new Set());
@@ -225,6 +259,12 @@ export function AppCenterPage() {
   const catalog = data?.catalog ?? [];
   const runningCount = installed.filter((app) => app.status === 'running').length;
   const stoppedCount = installed.length - runningCount;
+  const healthKinds = installed.map((app) => appHealthInfo(app.status, app.health).kind);
+  const healthyCount = healthKinds.filter((kind) => kind === 'healthy').length;
+  const unhealthyCount = healthKinds.filter((kind) => kind === 'unhealthy').length;
+  const startingCount = healthKinds.filter((kind) => kind === 'starting').length;
+  const onlineUncheckedCount = healthKinds.filter((kind) => kind === 'online').length;
+  const offlineCount = healthKinds.filter((kind) => kind === 'offline').length;
   const builtinCount = catalog.filter((item) => item.source === 'builtin').length;
   const localCount = catalog.length - builtinCount;
   const categories = CATEGORY_ORDER.filter((item) => catalog.some((template) => template.category === item));
@@ -438,25 +478,51 @@ export function AppCenterPage() {
     }
   };
 
+  const openPull = (reference = '') => {
+    if (!admin || !engineReady) return;
+    setPullReference(reference);
+    setPullOpen(true);
+  };
+
+  const handlePullDone = (job: ImagePullJob) => {
+    refetch();
+    if (job.status === 'done') {
+      toast.success(job.simulated ? `模拟拉取完成：“${job.reference}”已加入模拟镜像库。` : `“${job.reference}”已拉取到本机镜像库。`, '镜像已就绪');
+    } else {
+      toast.error(job.error ?? '镜像拉取失败。', '拉取镜像失败');
+    }
+  };
+
   return (
     <div className="page apps-page">
       <PageHeader
-        eyebrow={<><ScanLine size={13} /> APPS · DECLARATIVE CATALOG</>}
-        title="应用中心"
-        description="像应用商店一样一键部署常用路由服务。每个应用都是 Vantage 声明式的 Podman 容器模板：固定镜像、命名卷与桥接端口，不执行 ipk / apk、LuCI 插件或宿主脚本。"
+        eyebrow={<><ScanLine size={13} /> DOCKER STORE · PODMAN READY</>}
+        title="Docker 商店"
+        description="面向 Podman 引擎的容器应用商店，按 Docker 镜像分发，一键安装常见路由、NAS 与家庭服务。每个应用都是 Vantage 声明式的 Podman 容器模板：固定镜像、命名卷与桥接端口，不执行 ipk / apk、LuCI 插件或宿主脚本。"
         actions={
           <>
             {admin && (
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={() => void handleReload()}
-                disabled={reloading || loading}
-                title="重新读取本机插件目录中的 *.vapp.json 声明式清单"
-              >
-                <RefreshCcw size={15} className={reloading ? 'spin' : undefined} />
-                重新扫描插件
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => openPull('')}
+                  disabled={!engineReady || loading}
+                  title={!engineReady ? '容器引擎不可用，暂时无法拉取镜像' : '从镜像仓库拉取任意公开镜像到本机引擎'}
+                >
+                  <Download size={15} /> 拉取镜像
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => void handleReload()}
+                  disabled={reloading || loading}
+                  title="重新读取本机插件目录中的 *.vapp.json 声明式清单"
+                >
+                  <RefreshCcw size={15} className={reloading ? 'spin' : undefined} />
+                  重新扫描插件
+                </button>
+              </>
             )}
             <button type="button" className="btn btn-secondary" onClick={refetch} disabled={refreshing || (loading && !data)}>
               <RefreshCw size={15} className={refreshing ? 'spin' : undefined} />
@@ -473,7 +539,7 @@ export function AppCenterPage() {
         <>
           {simulated ? (
             <Notice tone="info" title="演示模式 · Podman 兼容模拟引擎，不会拉取镜像或占用真实端口">
-              安装、启动、停止、重启、卸载与重新扫描都可放心体验；所有变更只写入本地演示状态。
+              安装、拉取镜像、启动、停止、重启、卸载与重新扫描都可放心体验；所有变更只写入本地演示状态。
             </Notice>
           ) : engineReady ? (
             <Notice tone="success" compact>
@@ -508,12 +574,12 @@ export function AppCenterPage() {
           {!admin && (
             <Notice tone="info" compact>
               {operator
-                ? '当前账号为操作员：可以启动、停止和重启已安装应用；安装、卸载与重新扫描插件仅限管理员。'
-                : '当前账号为只读访客：应用中心全部只读，可浏览模板与实例，但不能安装、卸载或变更应用状态。'}
+                ? '当前账号为操作员：可以启动、停止和重启已安装应用；安装、拉取镜像、卸载与重新扫描插件仅限管理员。'
+                : '当前账号为只读访客：Docker 商店全部只读，可浏览模板与实例，但不能拉取镜像、安装、卸载或变更应用状态。'}
             </Notice>
           )}
 
-          <section className="metric-strip apps-metrics" aria-label="应用中心概览">
+          <section className="metric-strip apps-metrics" aria-label="Docker 商店概览">
             <div className="metric-tile">
               <span className="metric-icon tone-blue"><Boxes size={17} /></span>
               <div>
@@ -556,9 +622,18 @@ export function AppCenterPage() {
                   <h2 id="apps-installed-title">已安装应用</h2>
                   <span className="table-count">{installed.length} 个实例</span>
                 </div>
-                <p className="apps-panel-sub">由声明式模板创建的实例；状态与资源数据来自{simulated ? '模拟引擎' : engineName === 'Docker' ? ' Docker 兼容引擎' : ' Podman 引擎'}。</p>
+                <p className="apps-panel-sub">由声明式模板创建的实例；状态、健康与资源数据来自{simulated ? '模拟引擎' : engineName === 'Docker' ? ' Docker 兼容引擎' : ' Podman 引擎'}。</p>
               </div>
-              {simulated && installed.length > 0 && <span className="apps-panel-side"><Info size={13} /> 演示数据</span>}
+              {installed.length > 0 && (
+                <div className="apps-health-summary" aria-label="应用健康概览">
+                  {healthyCount > 0 && <span className="apps-health-pill is-ok"><i aria-hidden="true" />健康 {healthyCount}</span>}
+                  {unhealthyCount > 0 && <span className="apps-health-pill is-bad"><i aria-hidden="true" />异常 {unhealthyCount}</span>}
+                  {startingCount > 0 && <span className="apps-health-pill is-info"><i aria-hidden="true" />检查中 {startingCount}</span>}
+                  {onlineUncheckedCount > 0 && <span className="apps-health-pill is-online" title="在线运行，但未配置健康检查或引擎未报告健康状态"><i aria-hidden="true" />在线 {onlineUncheckedCount}</span>}
+                  {offlineCount > 0 && <span className="apps-health-pill is-offline"><i aria-hidden="true" />离线 {offlineCount}</span>}
+                  {simulated && <span className="apps-health-pill is-sim">模拟数据</span>}
+                </div>
+              )}
             </header>
 
             {installed.length === 0 ? (
@@ -585,6 +660,7 @@ export function AppCenterPage() {
                 <div className="apps-installed-grid">
                   {installed.map((app) => {
                     const meta = statusMeta(app.status);
+                    const health = appHealthInfo(app.status, app.health);
                     const busy = actionBusy[app.id];
                     const openUrl = toBrowserUrl(app.webUrl);
                     const disabledReason = !engineReady ? '容器引擎不可用，暂时无法操作应用' : !operator ? '只读访客不可启停应用' : null;
@@ -602,7 +678,10 @@ export function AppCenterPage() {
                           <div className="apps-installed-title">
                             <div className="apps-installed-name-row">
                               <h3>{app.name}</h3>
-                              <Badge tone={meta.tone} dot>{meta.label}</Badge>
+                              <div className="apps-installed-badges">
+                                <Badge tone={meta.tone} dot>{meta.label}</Badge>
+                                <span className="apps-health-tip" title={health.title}><Badge tone={health.tone}>{health.label}</Badge></span>
+                              </div>
                             </div>
                             <div className="apps-installed-sub">
                               <code title={`实例标识 @${app.id}`}>@{app.id}</code>
@@ -725,7 +804,7 @@ export function AppCenterPage() {
                   <h2 id="apps-catalog-title">模板商店</h2>
                   <span className="table-count">{catalog.length} 个模板</span>
                 </div>
-                <p className="apps-panel-sub">声明式应用模板：固定镜像、命名卷与桥接端口；来自 Vantage 内置目录或本机插件目录。</p>
+                <p className="apps-panel-sub">按 Docker 镜像分发的声明式模板：固定镜像、命名卷与桥接端口；来自 Vantage 内置目录或本机插件目录。</p>
               </div>
               <div className="apps-catalog-tags">
                 <Badge tone="neutral">内置 {formatCount(builtinCount)}</Badge>
@@ -825,7 +904,19 @@ export function AppCenterPage() {
                       <div className="apps-template-specs">
                         <div className="apps-spec-row">
                           <span className="apps-spec-label">镜像</span>
-                          <code className="apps-spec-value apps-spec-image mono" title={template.image}>{template.image}</code>
+                          <div className="apps-spec-value apps-spec-image-cell">
+                            <code className="apps-spec-image mono" title={template.image}>{template.image}</code>
+                            {template.imagePresent ? (
+                              <div className="apps-image-state is-ready" title="本机引擎已存在该镜像标签">
+                                <Badge tone="success">镜像已就绪</Badge>
+                                {template.imageSizeBytes !== null && <span className="apps-image-size">{formatBytes(template.imageSizeBytes)}</span>}
+                              </div>
+                            ) : (
+                              <div className="apps-image-state is-missing" title="本机引擎尚未缓存该镜像，安装时将尝试拉取">
+                                <Badge tone="info">安装时拉取镜像</Badge>
+                              </div>
+                            )}
+                          </div>
                         </div>
                         <div className="apps-spec-row">
                           <span className="apps-spec-label">端口</span>
@@ -861,16 +952,29 @@ export function AppCenterPage() {
                         >
                           <Download size={12} aria-hidden="true" /> 已安装 {formatCount(template.installedCount)} 次
                         </span>
-                        <button
-                          type="button"
-                          className="btn btn-primary btn-sm apps-template-install"
-                          onClick={() => openInstall(template)}
-                          disabled={!canInstall}
-                          title={!admin ? '仅管理员可以安装应用模板' : !engineReady ? '容器引擎不可用，暂时无法安装' : template.installedCount > 0 ? `使用 ${template.name} 模板再安装一个实例` : `安装 ${template.name}`}
-                        >
-                          {admin ? <Download size={14} /> : <Lock size={14} />}
-                          {installLabel}
-                        </button>
+                        <div className="apps-template-actions">
+                          {admin && !template.imagePresent && (
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm apps-template-pull"
+                              onClick={() => openPull(template.image)}
+                              disabled={!engineReady || loading}
+                              title={!engineReady ? '容器引擎不可用，暂时无法拉取镜像' : `预填镜像 ${template.image} 并打开拉取窗口`}
+                            >
+                              <Download size={13} /> 拉取镜像
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm apps-template-install"
+                            onClick={() => openInstall(template)}
+                            disabled={!canInstall}
+                            title={!admin ? '仅管理员可以安装应用模板' : !engineReady ? '容器引擎不可用，暂时无法安装' : template.installedCount > 0 ? `使用 ${template.name} 模板再安装一个实例` : `安装 ${template.name}`}
+                          >
+                            {admin ? <Download size={14} /> : <Lock size={14} />}
+                            {installLabel}
+                          </button>
+                        </div>
                       </footer>
                     </article>
                   );
@@ -881,7 +985,7 @@ export function AppCenterPage() {
             <div className="apps-catalog-foot">
               <ShieldCheck size={14} aria-hidden="true" />
               <span>
-                <strong>VA 清单兼容边界：</strong>模板使用 Vantage 自有的声明式 App Manifest v1，不原生兼容 iStoreOS / OpenWrt 的 ipk、apk、LuCI 插件或安装脚本。模板只能声明固定镜像、命名卷、桥接端口与环境变量，不支持特权容器、host 网络或任意宿主路径。
+                <strong>VA 清单兼容边界：</strong>模板按 Docker 镜像分发，但使用 Vantage 自有的声明式 App Manifest v1（并非 Docker Compose 定义），不原生兼容 iStoreOS / OpenWrt 的 ipk、apk、LuCI 插件或安装脚本。模板只能声明固定镜像、命名卷、桥接端口与环境变量，不支持特权容器、host 网络或任意宿主路径。
               </span>
             </div>
           </section>
@@ -1084,7 +1188,7 @@ export function AppCenterPage() {
             title={uninstallTarget ? `卸载“${uninstallTarget.name}”？` : '卸载应用？'}
             description={uninstallTarget ? (
               <>
-                将停止并移除容器 <strong className="mono">{uninstallTarget.containerName}</strong>，并从应用中心移除实例 <strong>@{uninstallTarget.id}</strong>。
+                将停止并移除容器 <strong className="mono">{uninstallTarget.containerName}</strong>，并从 Docker 商店移除实例 <strong>@{uninstallTarget.id}</strong>。
                 {removeVolumes && uninstallTarget.volumes.length > 0
                   ? ' 应用专属命名卷也会一并删除，其中的数据无法恢复。'
                   : ' 默认保留应用专属命名卷，之后重新安装同名实例仍可使用原有数据。'}
@@ -1127,6 +1231,14 @@ export function AppCenterPage() {
           </ConfirmDialog>
         </>
       )}
+
+      <ContainerPullDialog
+        open={pullOpen}
+        onClose={() => setPullOpen(false)}
+        initialReference={pullReference}
+        onDone={handlePullDone}
+        canPull={admin && engineReady}
+      />
     </div>
   );
 }

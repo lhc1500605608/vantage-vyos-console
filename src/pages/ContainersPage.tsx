@@ -5,6 +5,7 @@ import {
   Boxes,
   Clock3,
   Container,
+  Download,
   FileText,
   HardDrive,
   Network,
@@ -12,6 +13,7 @@ import {
   Plus,
   PowerOff,
   RefreshCw,
+  RotateCcw,
   RotateCw,
   Square,
   Terminal,
@@ -31,6 +33,8 @@ import {
   Spinner,
   Switch,
 } from '../components/ui';
+import { ComposePanel } from '../components/ComposePanel';
+import { ContainerPullDialog } from '../components/ContainerPullDialog';
 import { api, errorMessage } from '../api';
 import { canWrite, isAdmin as isAdminRole, useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
@@ -38,6 +42,7 @@ import { useDocumentTitle } from '../components/AppShell';
 import { useApi } from '../hooks/useApi';
 import { cx, formatBytes, formatCount, formatDateTime } from '../lib/format';
 import type {
+  ContainerHealth,
   ContainerLogs,
   ContainerState,
   DockerContainer,
@@ -45,6 +50,7 @@ import type {
   DockerImage,
   DockerNetwork,
   DockerVolume,
+  ImagePullJob,
 } from '../../shared/types';
 
 const STATUS_META: Record<ContainerState, { label: string; tone: string }> = {
@@ -61,10 +67,10 @@ const STATUS_META: Record<ContainerState, { label: string; tone: string }> = {
 
 const NETWORK_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$/;
 
-type TabKey = 'containers' | 'images' | 'networks' | 'volumes';
+type TabKey = 'containers' | 'images' | 'networks' | 'volumes' | 'compose';
 type ContainerAction = 'start' | 'stop' | 'restart';
 
-const TAB_LABELS: Record<TabKey, string> = { containers: '容器', images: '镜像', networks: '网络', volumes: '存储卷' };
+const TAB_LABELS: Record<TabKey, string> = { containers: '容器', images: '镜像', networks: '网络', volumes: '存储卷', compose: 'Compose 栈' };
 const CONTAINER_ACTION_LABEL: Record<ContainerAction, string> = { start: '启动', stop: '停止', restart: '重启' };
 const CONTAINER_ACTION_DONE: Record<ContainerAction, string> = { start: '已启动', stop: '已停止', restart: '已重启' };
 
@@ -84,6 +90,38 @@ interface ConfirmCopy {
 
 function statusMeta(state: ContainerState): { label: string; tone: string } {
   return STATUS_META[state] ?? { label: '未知', tone: 'neutral' };
+}
+
+function containerHealthInfo(state: ContainerState, health: ContainerHealth): { label: string; tone: string; title: string } {
+  if (state === 'running') {
+    switch (health) {
+      case 'healthy':
+        return { label: '健康', tone: 'success', title: '容器正在运行，引擎健康检查通过' };
+      case 'unhealthy':
+        return { label: '健康检查异常', tone: 'danger', title: '容器正在运行，但引擎健康检查未通过' };
+      case 'starting':
+        return { label: '健康检查中', tone: 'info', title: '容器已启动，健康检查尚在预热或等待首次结果' };
+      case 'none':
+        return { label: '在线运行', tone: 'neutral', title: '容器正在运行，未配置健康检查' };
+      default:
+        return { label: '在线运行', tone: 'neutral', title: '容器正在运行，引擎未报告健康检查状态' };
+    }
+  }
+  if (state === 'restarting') return { label: '离线', tone: 'neutral', title: '容器正在重启，服务暂不可用' };
+  if (state === 'paused') return { label: '离线', tone: 'neutral', title: '容器已暂停，服务暂不可用' };
+  return { label: '离线', tone: 'neutral', title: '容器未在运行' };
+}
+
+function formatShare(value: number, total: number): string {
+  if (!Number.isFinite(value) || !Number.isFinite(total) || total <= 0 || value <= 0) return '0%';
+  const percent = (value / total) * 100;
+  if (percent < 1) return '<1%';
+  return `${Math.round(percent)}%`;
+}
+
+function usageBarWidth(value: number, total: number): string {
+  if (!Number.isFinite(value) || !Number.isFinite(total) || total <= 0 || value <= 0) return '0%';
+  return `max(${((value / total) * 100).toFixed(2)}%, 4px)`;
 }
 
 function shortId(value: string): string {
@@ -173,13 +211,16 @@ function confirmCopy(target: ConfirmTarget): ConfirmCopy {
 }
 
 export function ContainersPage() {
-  useDocumentTitle('容器引擎');
+  useDocumentTitle('Podman 管理');
   const { user } = useAuth();
   const toast = useToast();
   const admin = isAdminRole(user?.role);
   const operator = canWrite(user?.role);
   const { data, error, loading, refreshing, refetch } = useApi<DockerData>('/containers', { refreshMs: 12000 });
   const [tab, setTab] = useState<TabKey>('containers');
+  const [stackCount, setStackCount] = useState<number | null>(null);
+  const [pullOpen, setPullOpen] = useState(false);
+  const [pullReference, setPullReference] = useState('');
 
   const [actionBusy, setActionBusy] = useState<Record<string, ContainerAction>>({});
   const actionBusyRef = useRef<Set<string>>(new Set());
@@ -230,6 +271,10 @@ export function ContainersPage() {
         ? 'Podman 容器引擎'
         : 'Podman 兼容容器引擎';
   const osArch = [engine?.os, engine?.architecture].filter(Boolean).join(' / ') || '—';
+  const usage = data?.usage ?? null;
+  const usageTotal = usage?.totalBytes ?? 0;
+  const usagePartial = Boolean(usage && (!usage.volumesSizeKnown || !usage.containersWritableKnown));
+  const reclaimableTotal = usage ? usage.reclaimableImagesBytes + usage.reclaimableVolumesBytes : 0;
 
   const runContainerAction = async (container: DockerContainer, action: ContainerAction) => {
     if (!operator || !engineReady || actionBusyRef.current.has(container.id)) return;
@@ -439,15 +484,31 @@ export function ContainersPage() {
     setLogsLoading(false);
   };
 
+  const openPull = (reference = '') => {
+    if (!admin || !engineReady) return;
+    setPullReference(reference);
+    setPullOpen(true);
+  };
+
+  const handlePullDone = (job: ImagePullJob) => {
+    refetch();
+    if (job.status === 'done') {
+      const sizeText = job.sizeBytes !== null ? `（${formatBytes(job.sizeBytes)}）` : '';
+      toast.success(job.simulated ? `模拟拉取完成：“${job.reference}”已加入模拟镜像库${sizeText}。` : `“${job.reference}”已拉取到本机镜像库${sizeText}。`, '镜像已就绪');
+    } else {
+      toast.error(job.error ?? '镜像拉取失败。', '拉取镜像失败');
+    }
+  };
+
   return (
     <div className="page ctr-page">
       <PageHeader
-        eyebrow={<><Container size={13} /> INFRASTRUCTURE · CONTAINER ENGINE</>}
-        title="容器引擎"
-        description="以 Podman 为先、兼容 Docker Engine API 的容器管理台。统一查看与操作容器、镜像、网络和存储卷；应用中心托管的声明式服务也会显示在这里。"
+        eyebrow={<><Container size={13} /> PODMAN · CONTAINER SERVICE</>}
+        title="Podman 管理"
+        description="面向 Podman 的容器管理服务台，兼容 Docker Engine API。统一运维容器、镜像、网络、存储卷、Compose 栈与存储占用，集中查看健康状态、实时日志与镜像拉取进度。"
         actions={
           <>
-            <Link to="/apps" className="btn btn-secondary"><Boxes size={15} /> 应用中心</Link>
+            <Link to="/apps" className="btn btn-secondary"><Boxes size={15} /> Docker 商店</Link>
             <button type="button" className="btn btn-secondary" onClick={refetch} disabled={refreshing || (loading && !data)}>
               <RefreshCw size={15} className={refreshing ? 'spin' : undefined} /> 刷新
             </button>
@@ -462,11 +523,11 @@ export function ContainersPage() {
         <>
           {simulated ? (
             <Notice tone="info" title="演示模式 · Podman 兼容模拟引擎">
-              以下容器、镜像、网络与存储卷均由本地模拟器生成；启停、删除、清理与创建只修改演示状态，不会操作真实容器、镜像或端口。
+              以下容器、镜像、网络、存储卷与占用数据均由本地模拟器生成；启停、删除、清理、创建、拉取镜像与 Compose 编排只修改演示状态，不会操作真实容器、镜像或端口。
             </Notice>
           ) : !engineReady ? (
             <Notice tone="warning" title="容器引擎当前不可用">
-              <div>{engine?.error ?? '未能连接本机容器引擎。'} 页面保留只读视图，启停、删除、创建与清理操作已暂时禁用。</div>
+              <div>{engine?.error ?? '未能连接本机容器引擎。'} 页面保留只读视图，启停、删除、创建、清理、拉取镜像与 Compose 操作已暂时禁用。</div>
               <div className="apps-socket-hint">
                 实时模式通过本机 Podman 兼容 socket 连接：请确认 Podman 已安装并启动 API 服务，例如用户级 <code>systemctl --user enable --now podman.socket</code>，或临时运行 <code>podman system service --time=0</code>；随后刷新本页。
               </div>
@@ -482,8 +543,8 @@ export function ContainersPage() {
           {!admin && (
             <Notice tone="info" compact>
               {operator
-                ? '当前账号为操作员：可查看日志并启动、停止或重启容器；删除容器、镜像清理以及网络和存储卷写操作仅限管理员。'
-                : '当前账号为只读访客：可以浏览容器、镜像、网络与存储卷；日志查看与所有变更操作均不可用。'}
+                ? '当前账号为操作员：可查看日志、启停或重启容器，并管理 Compose 栈的启停与重启；删除、拉取镜像、镜像清理、网络与存储卷写操作及 Compose 部署/下线仅限管理员。'
+                : '当前账号为只读访客：可以浏览容器、镜像、网络、存储卷与占用信息；Compose 栈、日志查看与所有变更操作均不可用。'}
             </Notice>
           )}
 
@@ -566,6 +627,121 @@ export function ContainersPage() {
             </div>
           </section>
 
+          {usage && (
+            <section className="card ctr-usage-card" aria-labelledby="ctr-usage-title">
+              <div className="ctr-usage-head">
+                <div className="ctr-usage-title-row">
+                  <span className="ctr-usage-icon"><HardDrive size={17} /></span>
+                  <div>
+                    <h2 id="ctr-usage-title">存储占用</h2>
+                    <p>已知占用合计仅统计引擎已上报的镜像、可写层与卷大小，不代表宿主磁盘总容量。</p>
+                  </div>
+                </div>
+                <Badge tone={simulated ? 'info' : engineReady ? 'success' : 'neutral'} dot>{simulated ? '模拟占用' : engineReady ? '引擎上报' : '引擎不可用'}</Badge>
+              </div>
+              {engineReady ? (
+                <>
+                  <div className="ctr-usage-top">
+                    <div className="ctr-usage-total">
+                      <span className="ctr-usage-total-label">已知占用合计</span>
+                      <strong>{formatBytes(usageTotal)}</strong>
+                      <span className="ctr-usage-total-note">
+                        {simulated ? '模拟引擎生成的合成占用，不代表真实磁盘使用量。' : '镜像 + 已报告的可写层 + 已报告的卷大小，不等于磁盘容量。'}
+                        {usagePartial ? ' 部分项目未被引擎报告，实际占用可能更高。' : ''}
+                      </span>
+                    </div>
+                    <div className="ctr-usage-breakdown">
+                      <div
+                        className={cx('ctr-usage-bar', usageTotal <= 0 && 'is-empty')}
+                        role="img"
+                        aria-label={`占用构成：镜像 ${formatBytes(usage.imagesBytes)}，容器可写层 ${usage.containersWritableKnown ? formatBytes(usage.containersWritableBytes) : '引擎未报告'}，存储卷 ${usage.volumesSizeKnown ? formatBytes(usage.volumesBytes) : '引擎未报告'}`}
+                      >
+                        {usageTotal > 0 ? (
+                          <>
+                            {usage.imagesBytes > 0 && <span className="ctr-usage-seg is-images" style={{ width: usageBarWidth(usage.imagesBytes, usageTotal) }} />}
+                            {usage.containersWritableBytes > 0 && <span className="ctr-usage-seg is-writable" style={{ width: usageBarWidth(usage.containersWritableBytes, usageTotal) }} />}
+                            {usage.volumesBytes > 0 && <span className="ctr-usage-seg is-volumes" style={{ width: usageBarWidth(usage.volumesBytes, usageTotal) }} />}
+                          </>
+                        ) : (
+                          <span className="ctr-usage-bar-empty">暂无可统计的占用数据</span>
+                        )}
+                      </div>
+                      <div className="ctr-usage-legend">
+                        <span>
+                          <i className="is-images" aria-hidden="true" />镜像 {formatBytes(usage.imagesBytes)}
+                          <em>{formatShare(usage.imagesBytes, usageTotal)}</em>
+                        </span>
+                        <span>
+                          <i className="is-writable" aria-hidden="true" />可写层{' '}
+                          {usage.containersWritableKnown ? (
+                            <>{formatBytes(usage.containersWritableBytes)}<em>{formatShare(usage.containersWritableBytes, usageTotal)}</em></>
+                          ) : (
+                            <em>引擎未报告</em>
+                          )}
+                        </span>
+                        <span>
+                          <i className="is-volumes" aria-hidden="true" />存储卷{' '}
+                          {usage.volumesSizeKnown ? (
+                            <>{formatBytes(usage.volumesBytes)}<em>{formatShare(usage.volumesBytes, usageTotal)}</em></>
+                          ) : (
+                            <em>引擎未报告</em>
+                          )}
+                        </span>
+                      </div>
+                      {usagePartial && (
+                        <div className="ctr-usage-warn">
+                          <TriangleAlert size={12} aria-hidden="true" /> 部分项目未被引擎报告：进度条与占比仅反映已上报数值，合计可能偏低。
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <div className="ctr-usage-details">
+                    <div className="ctr-usage-item is-images">
+                      <span className="ctr-usage-item-icon"><Boxes size={15} /></span>
+                      <div className="ctr-usage-item-copy">
+                        <span className="ctr-usage-item-label">镜像占用</span>
+                        <strong>{formatBytes(usage.imagesBytes)}</strong>
+                        <em>可回收 {formatBytes(usage.reclaimableImagesBytes)}（未使用镜像）</em>
+                      </div>
+                    </div>
+                    <div className="ctr-usage-item is-writable">
+                      <span className="ctr-usage-item-icon"><Container size={15} /></span>
+                      <div className="ctr-usage-item-copy">
+                        <span className="ctr-usage-item-label">容器可写层</span>
+                        {usage.containersWritableKnown
+                          ? <strong>{formatBytes(usage.containersWritableBytes)}</strong>
+                          : <strong className="is-unknown">引擎未报告</strong>}
+                        <em>{usage.containersWritableKnown ? '容器可写层合计，不含镜像与卷' : '大小未知，合计仅包含已报告部分'}</em>
+                      </div>
+                    </div>
+                    <div className="ctr-usage-item is-volumes">
+                      <span className="ctr-usage-item-icon"><HardDrive size={15} /></span>
+                      <div className="ctr-usage-item-copy">
+                        <span className="ctr-usage-item-label">存储卷</span>
+                        {usage.volumesSizeKnown
+                          ? <strong>{formatBytes(usage.volumesBytes)}</strong>
+                          : <strong className="is-unknown">引擎未报告</strong>}
+                        <em>{usage.volumesSizeKnown ? `可回收 ${formatBytes(usage.reclaimableVolumesBytes)}（未使用卷）` : '引擎未报告卷大小，不以 0 B 代替'}</em>
+                      </div>
+                    </div>
+                    <div className="ctr-usage-item is-reclaim">
+                      <span className="ctr-usage-item-icon"><RotateCcw size={15} /></span>
+                      <div className="ctr-usage-item-copy">
+                        <span className="ctr-usage-item-label">可回收空间（估算）</span>
+                        <strong>{formatBytes(reclaimableTotal)}</strong>
+                        <em>未使用镜像 {formatBytes(usage.reclaimableImagesBytes)} + 未使用卷 {formatBytes(usage.reclaimableVolumesBytes)}{!usage.volumesSizeKnown ? '（卷大小可能不完整）' : ''}</em>
+                      </div>
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <div className="ctr-usage-unavailable">
+                  <TriangleAlert size={15} aria-hidden="true" /> 容器引擎当前不可用，暂时无法读取存储占用。
+                </div>
+              )}
+            </section>
+          )}
+
           <div className="ctr-tabs-row">
             <Segmented<TabKey>
               ariaLabel="容器引擎资源视图"
@@ -576,20 +752,32 @@ export function ContainersPage() {
                 { value: 'images', label: '镜像', count: images.length },
                 { value: 'networks', label: '网络', count: networks.length },
                 { value: 'volumes', label: '存储卷', count: volumes.length },
+                { value: 'compose', label: 'Compose 栈', count: operator && stackCount !== null ? stackCount : undefined },
               ]}
             />
             {admin && (
               <div className="ctr-tabs-actions">
                 {tab === 'images' && (
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => openConfirm({ kind: 'prune' })}
-                    disabled={!engineReady}
-                    title={!engineReady ? '容器引擎不可用，暂时无法清理镜像' : '清理无标签且未被任何容器使用的悬空镜像'}
-                  >
-                    <Trash2 size={14} /> 清理悬空镜像
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => openPull('')}
+                      disabled={!engineReady}
+                      title={!engineReady ? '容器引擎不可用，暂时无法拉取镜像' : '从镜像仓库拉取公开镜像到本机引擎'}
+                    >
+                      <Download size={15} /> 拉取镜像
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => openConfirm({ kind: 'prune' })}
+                      disabled={!engineReady}
+                      title={!engineReady ? '容器引擎不可用，暂时无法清理镜像' : '清理无标签且未被任何容器使用的悬空镜像'}
+                    >
+                      <Trash2 size={14} /> 清理悬空镜像
+                    </button>
+                  </>
                 )}
                 {tab === 'networks' && (
                   <button
@@ -617,7 +805,7 @@ export function ContainersPage() {
             )}
           </div>
 
-          <div className="ctr-tab-body" role="tabpanel" aria-label={`${TAB_LABELS[tab]}列表`}>
+          <div className="ctr-tab-body" role="tabpanel" aria-label={tab === 'compose' ? 'Compose 栈' : `${TAB_LABELS[tab]}列表`}>
             {tab === 'containers' && (
               containers.length === 0 ? (
                 <div className="card ctr-empty-card">
@@ -628,16 +816,17 @@ export function ContainersPage() {
                       !engineReady
                         ? '容器引擎当前不可用，暂时无法读取容器列表。恢复引擎连接后点击“刷新”重试。'
                         : simulated
-                          ? '模拟引擎中还没有容器。可在应用中心安装声明式应用，模拟引擎会自动创建对应容器。'
-                          : '容器引擎已连接，但当前没有任何容器。可在应用中心安装声明式应用，或使用 Podman 创建容器后刷新本页。'
+                          ? '模拟引擎中还没有容器。可在 Docker 商店安装声明式应用，模拟引擎会自动创建对应容器。'
+                          : '容器引擎已连接，但当前没有任何容器。可在 Docker 商店安装声明式应用，或使用 Podman 创建容器后刷新本页。'
                     }
-                    action={<Link to="/apps" className="btn btn-primary btn-sm"><Boxes size={14} /> 前往应用中心</Link>}
+                    action={<Link to="/apps" className="btn btn-primary btn-sm"><Boxes size={14} /> 前往 Docker 商店</Link>}
                   />
                 </div>
               ) : (
                 <div className="ctr-list" aria-label="容器列表">
                   {containers.map((container) => {
                     const meta = statusMeta(container.state);
+                    const health = containerHealthInfo(container.state, container.health);
                     const busy = actionBusy[container.id];
                     const disabledReason = !engineReady ? '容器引擎不可用，暂时无法操作' : !operator ? '只读访客不可执行容器操作' : null;
                     const canStart = container.state === 'exited' || container.state === 'stopped' || container.state === 'created';
@@ -655,13 +844,16 @@ export function ContainersPage() {
                             <div className="ctr-item-copy">
                               <div className="ctr-item-name-row">
                                 <h3>{container.name}</h3>
-                                <Badge tone={meta.tone} dot>{meta.label}</Badge>
+                                <div className="ctr-item-badges">
+                                  <Badge tone={meta.tone} dot>{meta.label}</Badge>
+                                  <span className="ctr-health-tip" title={health.title}><Badge tone={health.tone}>{health.label}</Badge></span>
+                                </div>
                               </div>
                               <div className="ctr-item-meta">
                                 <code className="mono" title={container.id}>{shortId(container.id)}</code>
                                 {container.appId && (
-                                  <Link to="/apps" className="ctr-managed-link" title={`由应用中心托管，实例 @${container.appId}；点击前往应用中心`}>
-                                    <Boxes size={11} /> 应用 @{container.appId}
+                                  <Link to="/apps" className="ctr-managed-link" title={`由 Docker 商店托管，实例 @${container.appId}；点击前往 Docker 商店`}>
+                                    <Boxes size={11} /> Docker 商店 @{container.appId}
                                   </Link>
                                 )}
                                 {container.statusText && <span className="ctr-item-status-text" title={container.statusText}>{container.statusText}</span>}
@@ -786,8 +978,8 @@ export function ContainersPage() {
                   <EmptyState
                     icon={Boxes}
                     title="暂无本地镜像"
-                    description={engineReady ? '当前引擎中没有任何本地镜像。通过应用中心安装应用时拉取的镜像会显示在这里。' : '容器引擎当前不可用，暂时无法读取镜像列表。'}
-                    action={<Link to="/apps" className="btn btn-secondary btn-sm"><Boxes size={14} /> 前往应用中心</Link>}
+                    description={engineReady ? '当前引擎中没有任何本地镜像。可在 Docker 商店安装应用，或在本页拉取镜像；下载完成的镜像会显示在这里。' : '容器引擎当前不可用，暂时无法读取镜像列表。'}
+                    action={<Link to="/apps" className="btn btn-secondary btn-sm"><Boxes size={14} /> 前往 Docker 商店</Link>}
                   />
                 </div>
               ) : (
@@ -1006,6 +1198,20 @@ export function ContainersPage() {
                 </section>
               )
             )}
+
+            {operator && (
+              <div className="compose-host" hidden={tab !== 'compose'}>
+                <ComposePanel canAdmin={admin} onCountChange={setStackCount} />
+              </div>
+            )}
+
+            {tab === 'compose' && !operator && (
+              <div className="card compose-denied">
+                <Notice tone="info" title="Compose 栈需要操作员或管理员权限">
+                  当前账号为只读访客，无法查看或操作 Compose 栈。你仍可浏览容器、镜像、网络与存储卷。
+                </Notice>
+              </div>
+            )}
           </div>
 
           <Modal
@@ -1098,7 +1304,7 @@ export function ContainersPage() {
                   <div className="ctr-confirm-extra">
                     {confirmTarget.container.appId && (
                       <Notice tone="info" compact>
-                        该容器由应用中心托管（实例 @{confirmTarget.container.appId}）。建议前往 <Link to="/apps" className="ctr-inline-link" onClick={() => setConfirmTarget(null)}>应用中心</Link> 卸载应用，以同步清理应用记录与专属命名卷；此处的容器删除 API 同样可用。
+                        该容器由 Docker 商店托管（实例 @{confirmTarget.container.appId}）。建议前往 <Link to="/apps" className="ctr-inline-link" onClick={() => setConfirmTarget(null)}>Docker 商店</Link> 卸载应用，以同步清理应用记录与专属命名卷；此处的容器删除 API 同样可用。
                       </Notice>
                     )}
                     <label className="ctr-check">
@@ -1244,6 +1450,14 @@ export function ContainersPage() {
           </Modal>
         </>
       )}
+
+      <ContainerPullDialog
+        open={pullOpen}
+        onClose={() => setPullOpen(false)}
+        initialReference={pullReference}
+        onDone={handlePullDone}
+        canPull={admin && engineReady}
+      />
     </div>
   );
 }

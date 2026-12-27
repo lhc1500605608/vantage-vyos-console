@@ -609,6 +609,7 @@ export interface WolResult {
 // ── Container engine (Podman-first, Docker-compatible) / App Center / declarative plugins ──
 
 export type ContainerState = 'running' | 'stopped' | 'restarting' | 'created' | 'exited' | 'paused' | 'dead' | 'removing' | 'unknown';
+export type ContainerHealth = 'healthy' | 'unhealthy' | 'starting' | 'none' | 'unknown';
 export type AppCategory = 'dns' | 'proxy' | 'monitoring' | 'storage' | 'home' | 'network' | 'security' | 'utility';
 
 export interface AppEnvField {
@@ -660,6 +661,9 @@ export interface AppTemplateStatus extends AppManifest {
   source: 'builtin' | 'local';
   installedCount: number;
   installedIds: string[];
+  /** Whether the exact template image tag is already present in the local engine. */
+  imagePresent: boolean;
+  imageSizeBytes: number | null;
 }
 
 export interface InstalledAppPort {
@@ -688,6 +692,7 @@ export interface InstalledApp {
   containerId: string;
   containerName: string;
   status: ContainerState;
+  health: ContainerHealth;
   statusText: string;
   image: string;
   createdAt: number;
@@ -732,9 +737,12 @@ export interface DockerContainer {
   image: string;
   command: string;
   state: ContainerState;
+  health: ContainerHealth;
   statusText: string;
   createdAt: number;
   startedAt: number | null;
+  /** Writable layer size from the engine when available (not the image size). */
+  writableBytes: number | null;
   ports: InstalledAppPort[];
   labels: Record<string, string>;
   appId: string | null;
@@ -776,6 +784,18 @@ export interface DockerVolume {
   sizeBytes: number | null;
 }
 
+export interface DockerUsage {
+  imagesBytes: number;
+  volumesBytes: number;
+  containersWritableBytes: number;
+  totalBytes: number;
+  reclaimableImagesBytes: number;
+  reclaimableVolumesBytes: number;
+  /** False when the engine did not report volume usage; unknown sizes are never presented as zero usage. */
+  volumesSizeKnown: boolean;
+  containersWritableKnown: boolean;
+}
+
 export interface DockerData {
   mode: OperatingMode;
   engine: DockerEngineInfo;
@@ -783,6 +803,77 @@ export interface DockerData {
   images: DockerImage[];
   networks: DockerNetwork[];
   volumes: DockerVolume[];
+  usage: DockerUsage;
+}
+
+export type ImagePullStatus = 'queued' | 'pulling' | 'done' | 'error';
+
+export interface ImagePullProgress {
+  status: string;
+  current: number | null;
+  total: number | null;
+  percent: number | null;
+}
+
+export interface ImagePullJob {
+  id: string;
+  reference: string;
+  status: ImagePullStatus;
+  progress: ImagePullProgress;
+  error: string | null;
+  startedAt: number;
+  finishedAt: number | null;
+  simulated: boolean;
+  imageId: string | null;
+  sizeBytes: number | null;
+}
+
+export interface ComposeValidationResult {
+  valid: boolean;
+  name: string | null;
+  services: { name: string; image: string; ports: number; dependsOn: string[]; hasHealthcheck: boolean }[];
+  networks: string[];
+  volumes: string[];
+  warnings: string[];
+  error: string | null;
+}
+
+export type ComposeStackStatus = 'running' | 'degraded' | 'stopped' | 'failed' | 'deploying' | 'unknown';
+
+export interface ComposeServiceStatus {
+  name: string;
+  containerName: string;
+  containerId: string | null;
+  image: string;
+  state: ContainerState | 'missing';
+  statusText: string;
+  health: ContainerHealth;
+  ports: InstalledAppPort[];
+  dependsOn: string[];
+  cpuPercent: number | null;
+  memoryBytes: number | null;
+}
+
+export interface ComposeStack {
+  name: string;
+  description: string;
+  status: ComposeStackStatus;
+  services: ComposeServiceStatus[];
+  runningCount: number;
+  totalCount: number;
+  networks: string[];
+  volumes: string[];
+  createdAt: number;
+  updatedAt: number;
+  composeYaml: string;
+  simulated: boolean;
+  lastError: string | null;
+}
+
+export interface ComposeStackData {
+  mode: OperatingMode;
+  engine: DockerEngineInfo;
+  stacks: ComposeStack[];
 }
 
 export interface ContainerLogs {

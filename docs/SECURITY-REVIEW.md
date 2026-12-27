@@ -44,7 +44,7 @@
 - 红队 Web 修复版：原型键类别在干净实例不再造成白屏；外部返回路径落根、内部路径保留；XSS 尝试仍全部失败。
 - 蓝队防护复测：D2 审计、D3 精确 MIME、D4 no-store、D5 分页全部通过；正常登录、RBAC、导出、并发正常。
 - 蓝队源码复审：主修复成立；其追加发现的跨模式遥测残留、通用 key 脱敏尾随词、IPv6 绑定已再修复。
-- 最终自动化：**后端 71/71 通过；浏览器 E2E 14/14 步通过，0 条控制台/页面/HTTP 错误**。真实 VyOS 2026.11 的可信测试机验收见 [LIVE-DEPLOYMENT.md](LIVE-DEPLOYMENT.md)，本次攻防流量没有发往该设备。
+- 最终自动化：**后端 91/91 通过；浏览器 E2E 15/15 步通过，0 条控制台/页面/HTTP 错误**。真实 VyOS 2026.11 的可信测试机验收见 [LIVE-DEPLOYMENT.md](LIVE-DEPLOYMENT.md)，本次攻防流量没有发往该设备。
 
 ## 2.1 新增防火墙对象与诊断功能的安全复核
 
@@ -60,6 +60,15 @@
 - **WireGuard 私钥 hygiene**：本版不接收/创建/返回接口私钥或 PSK，只读配置里的私钥仅在内存派生公钥且不回显；Peer 公钥做 X25519 32 字节 Base64 校验，Allowed IPs/Endpoint/Keepalive 严格规范化，重复名称/公钥拒绝。编辑仅写受管叶子并保留 PSK/未知配置，仍走管理员应用/限时确认/回滚。公钥、Allowed IPs 与 Endpoint 对已登录只读用户可见，部署者应按运维人员范围控制账号。
 - **真实设备复核发现**：对隔离 VyOS 2026.11 实测时发现 rolling 的 WireGuard Endpoint 已拆分为 `address|host-name` + `port`，旧单叶写法被设备拒绝。已按真实设备响应修正写入与解析、更新回归测试并完成新增/修改/清空/域名/删除全流程；实验接口 `wg88` 与探测用 peer 已从运行和启动配置清理。未进行真实 Podman 安装/Tailscale tailnet/WoL 局域网发包，仅有 mock/解析/降级验证，部署到生产前应先在隔离主机做这三项验收。
 - **容器删除与数据**：默认卸载保留命名卷，只有管理员显式勾选才删除应用专属命名卷。live `v=1` 不足时由 Vantage 额外按托管标签删除命名卷，避免“提示已删除但数据残留”或误删非托管卷。日志仅以 React 文本节点/`<pre>` 呈现，不执行 HTML/ANSI 控制指令。
+
+## 2.3 Docker 商店、镜像拉取与 Compose 安全复核
+
+- **镜像拉取**：仅管理员可创建任务，引用限长300、小写仓库/tag或digest正则，拒绝空格、shell 元字符、附加字段；无用户输入命令、无 registry 凭据。任务 ID 为服务端随机 UUID，查询限 admin/operator；相同引用活动任务合并，最近最多50条。错误由适配器脱敏且 API 仅返回截断的简短消息；进度通过白名单数值映射，不向前端注入引擎原始对象。演示不访问网络；真实拉取只发送固定 Docker/Podman compat `/images/create` 编码参数。
+- **占用与健康**：实时占用仅由引擎 Size/SizeRw/UsageData 推导，未知项 flags 明示，不以 0 或宿主容量冒充；健康只读引擎状态，不增加可被滥用为 SSRF 的任意 URL 主动探测。demo 合成占用/健康在 UI 标注模拟。
+- **Compose 安全子集**：YAML 最大128KB、唯一键、拒绝解析警告/歧义、使用 `yaml` 安全核心 schema，`toJS` 限别名；不使用 `eval`/JS 对象反序列化/`dangerouslySetInnerHTML`。顶层/服务/网络/卷字段白名单，`privileged`、host namespace、capabilities、设备、security_opt、构建、extends、宿主 bind、外部卷、driver_opts、非 bridge/local 驱动等直接拒绝。端口仅固定数字，名称/长度/必填/重复/环依赖/引用完整性全部校验；保留 `vantage.*` 标签防篡改归属。`command/entrypoint/healthcheck` 只在目标容器内运行，不经 Vantage 宿主 shell。Compose 仍等同管理员可运行容器镜像，必须信任镜像并最小权限。
+- **权限与敏感信息**：部署/重新部署/下线/镜像拉取仅 admin；栈查看/生命周期、拉取进度、容器日志为 admin/operator；viewer 不返回 Compose 定义。Compose env 可能含密码，需保留定义用于回看/重部署，因此明文保存于本机 SQLite，界面/文档明确警示；审计只记录栈名、服务/卷数量和状态，不记录 env 值。示例中的数据库密码是需修改的占位值；测试确认审计与资源占用不含测试密钥。商店密码 env 仍不回显、不写 SQLite。
+- **编排回滚与资源**：部署前预检端口/名称冲突；中途失败仅回滚本次新建容器/卷/网络，保留 failed 定义与安全 lastError；重新部署先校验新 YAML，无效不中断旧栈；下线默认保留命名卷，显式勾选才删除。固定 `vantage-stack-*` 命名并限制长度，避免误删其它卷；栈容器不计入商店已安装应用。默认保留网络/卷是数据保护设计，不把“下线”等同于清空持久化数据。
+- **验证边界**：新增 Compose/拉取/占用/健康在 demo 全链路与真实浏览器通过；实时 Podman 引擎适配器扩展仅 mock 测试（共49项），当前环境没有真实 Podman daemon。部署生产前必须在隔离 Podman 主机验收实际镜像拉取、Healthcheck/SizeRw/卷 UsageData、多网络和 Compose 容器生命周期，并确认 SQLite 文件仅服务账号可读。
 
 ## 4. 残余风险与部署建议
 

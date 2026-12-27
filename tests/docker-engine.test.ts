@@ -9,6 +9,7 @@ import path from 'node:path';
 import { LiveDockerBackend } from '../server/docker/engine';
 import { AppError } from '../server/errors';
 import type { ContainerSpec } from '../server/docker/backend';
+import type { ImagePullProgress } from '../shared/types';
 
 interface RecordedRequest {
   method: string;
@@ -192,6 +193,8 @@ function inspectFixture(
     entrypoint?: string[];
     labels?: Record<string, string>;
     ports?: Record<string, unknown>;
+    health?: string;
+    sizeRw?: number;
   } = {},
 ): Record<string, unknown> {
   const id = overrides.id ?? 'a'.repeat(64);
@@ -202,12 +205,14 @@ function inspectFixture(
     Created: '2026-12-20T08:00:00.123456789Z',
     Image: 'sha256:image-id',
     RestartCount: overrides.restartCount ?? 0,
+    ...(overrides.sizeRw !== undefined ? { SizeRw: overrides.sizeRw } : {}),
     State: {
       Status: status,
       Running: status === 'running',
       ExitCode: overrides.exitCode ?? 0,
       StartedAt: overrides.startedAt ?? '2026-12-20T08:00:05.987654321Z',
       FinishedAt: '0001-01-01T00:00:00Z',
+      ...(overrides.health !== undefined ? { Health: { Status: overrides.health, FailingStreak: 0, Log: [] } } : {}),
     },
     Config: {
       Image: overrides.image ?? 'adguard/adguardhome:latest',
@@ -262,7 +267,8 @@ test('snapshot maps Podman compat responses, derives counts and detects engine=p
       Command: '/opt/adguardhome/AdGuardHome --no-check-update',
       Created: '2026-12-18T01:02:03.123456789Z',
       State: 'running',
-      Status: 'Up 2 hours',
+      Status: 'Up 2 hours (healthy)',
+      SizeRw: 4096,
       Ports: [
         { IP: '0.0.0.0', PrivatePort: 53, PublicPort: 5353, Type: 'udp' },
         { PrivatePort: 3000, Type: 'tcp' },
@@ -383,7 +389,7 @@ test('snapshot maps Podman compat responses, derives counts and detects engine=p
   // Versioned paths follow Podman's advertised compat API version; health/version stay unversioned.
   for (const url of [
     '/v1.41/info',
-    '/v1.41/containers/json?all=1',
+    '/v1.41/containers/json?all=1&size=1',
     '/v1.41/images/json',
     '/v1.41/networks',
     '/v1.41/volumes',
@@ -394,6 +400,8 @@ test('snapshot maps Podman compat responses, derives counts and detects engine=p
     );
   }
   assert.equal(engine.requests.some((request) => request.url.startsWith('/v1.41/version')), false);
+  // A supported size=1 request must not trigger the plain fallback list request.
+  assert.equal(engine.calls('GET', '/containers/json').length, 1);
 
   assert.equal(snapshot.containers.length, 2);
   const running = snapshot.containers[0]!;
@@ -402,9 +410,11 @@ test('snapshot maps Podman compat responses, derives counts and detects engine=p
   assert.equal(running.image, 'adguard/adguardhome:latest');
   assert.equal(running.command, '/opt/adguardhome/AdGuardHome --no-check-update');
   assert.equal(running.state, 'running');
-  assert.equal(running.statusText, 'Up 2 hours');
+  assert.equal(running.health, 'healthy');
+  assert.equal(running.statusText, 'Up 2 hours (healthy)');
   assert.equal(running.createdAt, Date.parse('2026-12-18T01:02:03.123Z'));
   assert.equal(running.startedAt, null);
+  assert.equal(running.writableBytes, 4096);
   assert.deepEqual(running.ports, [
     { name: '53/udp', hostPort: 5353, containerPort: 53, protocol: 'udp', hostIp: '0.0.0.0' },
     { name: '80/tcp', hostPort: 8088, containerPort: 80, protocol: 'tcp', hostIp: null },
@@ -421,6 +431,8 @@ test('snapshot maps Podman compat responses, derives counts and detects engine=p
   const stopped = snapshot.containers[1]!;
   assert.equal(stopped.name, 'stopped-app');
   assert.equal(stopped.state, 'exited');
+  assert.equal(stopped.health, 'none');
+  assert.equal(stopped.writableBytes, null);
   assert.deepEqual(stopped.labels, {});
   assert.equal(stopped.createdAt, 1_766_000_000_000);
   assert.equal(stopped.appId, null);
@@ -525,7 +537,7 @@ test('snapshot detects Docker, caps the API version at v1.47 and reads Docker-st
   assert.deepEqual(snapshot.volumes, []);
 
   assert.ok(engine.requests.some((request) => request.url === '/v1.47/info'));
-  assert.ok(engine.requests.some((request) => request.url === '/v1.47/containers/json?all=1'));
+  assert.ok(engine.requests.some((request) => request.url === '/v1.47/containers/json?all=1&size=1'));
   assert.ok(engine.requests.some((request) => request.url === '/v1.47/images/json'));
   assert.equal(engine.requests.some((request) => request.url.startsWith('/v1.52')), false);
 });
@@ -669,7 +681,7 @@ test('API version negotiation falls back to /version when /_ping lacks Api-Versi
   assert.equal(snapshot.engine.engine, 'podman');
   assert.equal(snapshot.engine.apiVersion, '1.41');
   assert.ok(engine.requests.some((request) => request.url === '/v1.41/info'));
-  assert.ok(engine.requests.some((request) => request.url === '/v1.41/containers/json?all=1'));
+  assert.ok(engine.requests.some((request) => request.url === '/v1.41/containers/json?all=1&size=1'));
 });
 
 test('snapshot stays available when /_ping fails but /version answers and reports partial failures', async (t) => {
@@ -807,6 +819,7 @@ test('createAndStart ensures the app network, pulls, creates, starts and inspect
     sendJson(res, 201, { Id: id, Warnings: [] });
   });
   engine.json('POST', `/containers/${id}/start`, 204, undefined);
+  engine.json('GET', '/images/adguard/adguardhome%3Alatest/json', 200, { Id: 'sha256:img-adguard', RepoTags: ['adguard/adguardhome:latest'], Size: 188_743_680 });
   engine.json('GET', `/containers/${id}/json`, 200, inspectFixture({ id, name: '/vantage-adguard', restartCount: 0, labels: { ...sampleSpec().labels } }));
 
   const result = await engine.backend().createAndStart(sampleSpec());
@@ -815,6 +828,8 @@ test('createAndStart ensures the app network, pulls, creates, starts and inspect
   assert.equal(result.name, 'vantage-adguard');
   assert.equal(result.image, 'adguard/adguardhome:latest');
   assert.equal(result.state, 'running');
+  assert.equal(result.health, 'none');
+  assert.equal(result.writableBytes, null);
   assert.equal(result.statusText, '运行中');
   assert.equal(result.command, '/opt/adguardhome/AdGuardHome --no-check-update --work-dir /opt/adguardhome/work');
   assert.equal(result.startedAt, Date.parse('2026-12-20T08:00:05.987Z'));
@@ -832,6 +847,7 @@ test('createAndStart ensures the app network, pulls, creates, starts and inspect
     'GET /networks/vantage-apps',
     'POST /networks/create',
     'POST /images/create?fromImage=adguard%2Fadguardhome&tag=latest',
+    'GET /images/adguard/adguardhome%3Alatest/json',
     'POST /containers/create?name=vantage-adguard',
     `POST /containers/${id}/start`,
     `GET /containers/${id}/json`,
@@ -1027,7 +1043,9 @@ test('lifecycle falls back to a fresh snapshot when the follow-up inspect fails'
   assert.equal(started.name, 'vantage-adguard');
   assert.equal(started.state, 'running');
   assert.equal(started.startedAt, null);
-  assert.ok(engine.requests.some((request) => request.url === '/v1.41/containers/json?all=1'));
+  assert.equal(started.health, 'none');
+  assert.equal(started.writableBytes, null);
+  assert.ok(engine.requests.some((request) => request.url === '/v1.41/containers/json?all=1&size=1'));
 });
 
 test('removeContainer inspects first, passes v=1/v=0 and maps 409 conflicts', async (t) => {
@@ -1361,4 +1379,575 @@ test('transport supports unix sockets and Windows named pipes', async (t) => {
   assert.equal(snapshot.engine.memoryBytes, 1024);
   assert.equal(snapshot.engine.architecture, 'arm64');
   assert.equal(snapshot.engine.error, null);
+});
+
+// ── Phase 2: health, writable layer size, extended specs, standalone image pull ────────────────
+
+test('snapshot parses health from status text or State.Health and maps SizeRw to writableBytes', async (t) => {
+  const engine = await FakeEngine.create(t);
+  const rows: { state?: unknown; status: string; sizeRw?: unknown; health: string; writableBytes: number | null }[] = [
+    { status: 'Up 2 hours (healthy)', sizeRw: 4096, health: 'healthy', writableBytes: 4096 },
+    { status: 'Up 1 minute (unhealthy)', sizeRw: 0, health: 'unhealthy', writableBytes: 0 },
+    { status: 'Up 10 seconds (health: starting)', sizeRw: 12.9, health: 'starting', writableBytes: 12 },
+    { status: 'Up 5 seconds (starting)', sizeRw: -1, health: 'starting', writableBytes: null },
+    { status: 'Up 2 hours', sizeRw: '123', health: 'none', writableBytes: null },
+    { status: 'Exited (0) 5 minutes ago', health: 'none', writableBytes: null },
+    // An explicit State.Health.Status wins over parenthesised text in Status.
+    { state: { Status: 'running', Health: { Status: 'unhealthy' } }, status: 'Up 2 hours (healthy)', sizeRw: 7, health: 'unhealthy', writableBytes: 7 },
+    { state: { Status: 'running', Health: { Status: 'starting' } }, status: 'Up 5 seconds (healthy)', sizeRw: 8, health: 'starting', writableBytes: 8 },
+    { state: { Status: 'running' }, status: 'Up 5 seconds (healthy)', sizeRw: 9, health: 'healthy', writableBytes: 9 },
+    { state: { Status: 'running', Health: { Status: 'none' } }, status: 'Up 5 seconds (unhealthy)', health: 'none', writableBytes: null },
+    { state: 'running', status: 'Up 5 seconds (unhealthy)', health: 'unhealthy', writableBytes: null },
+  ];
+  const containers = rows.map((row, index) => ({
+    Id: `h${index}`.padEnd(16, '0'),
+    Names: [`/health-${index}`],
+    Image: 'demo:latest',
+    ImageID: 'sha256:demo',
+    Command: '',
+    Created: '2026-12-01T00:00:00Z',
+    State: row.state ?? 'running',
+    Status: row.status,
+    ...(row.sizeRw !== undefined ? { SizeRw: row.sizeRw } : {}),
+    Ports: [],
+    Labels: {},
+  }));
+  serveSnapshot(engine, { containers });
+
+  const snapshot = await engine.backend().snapshot();
+  assert.equal(snapshot.engine.available, true);
+  assert.equal(snapshot.engine.error, null);
+  assert.equal(snapshot.containers.length, rows.length);
+  assert.ok(snapshot.containers.every((container) => container.state === 'running'));
+  assert.deepEqual(
+    snapshot.containers.map((container) => container.health),
+    rows.map((row) => row.health),
+  );
+  assert.deepEqual(
+    snapshot.containers.map((container) => container.writableBytes),
+    rows.map((row) => row.writableBytes),
+  );
+  assert.equal(snapshot.containers[0]!.statusText, 'Up 2 hours (healthy)');
+  assert.equal(snapshot.containers[5]!.statusText, 'Exited (0) 5 minutes ago');
+});
+
+test('snapshot falls back to an unsized container list when size=1 is rejected or malformed', async (t) => {
+  const engine = await FakeEngine.create(t);
+  let mode: 'reject' | 'garbage' = 'reject';
+  engine.on('GET', '/_ping', pingHandler('1.41'));
+  engine.json('GET', '/version', 200, PODMAN_VERSION);
+  engine.json('GET', '/info', 200, {});
+  engine.on('GET', '/containers/json', ({ req, res }) => {
+    if (req.query.get('size') === '1') {
+      if (mode === 'reject') {
+        sendJson(res, 400, { cause: 'unknown query parameter', message: 'size is not supported', response: 400 });
+      } else {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end('<html>not a list</html>');
+      }
+      return;
+    }
+    sendJson(res, 200, [
+      {
+        Id: 'p1'.repeat(32),
+        Names: ['/vantage-podman'],
+        Image: 'demo:latest',
+        ImageID: 'sha256:demo',
+        Command: '',
+        Created: '2026-12-01T00:00:00Z',
+        State: 'running',
+        Status: 'Up 1 minute (healthy)',
+        Ports: [],
+        Labels: { 'vantage.instance': 'podman' },
+      },
+    ]);
+  });
+  engine.json('GET', '/images/json', 200, []);
+  engine.json('GET', '/networks', 200, []);
+  engine.json('GET', '/volumes', 200, { Volumes: [] });
+
+  const backend = engine.backend();
+  const rejected = await backend.snapshot();
+  assert.equal(rejected.engine.available, true);
+  assert.equal(rejected.engine.error, null);
+  assert.equal(rejected.containers.length, 1);
+  assert.equal(rejected.containers[0]!.name, 'vantage-podman');
+  assert.equal(rejected.containers[0]!.writableBytes, null);
+  assert.equal(rejected.containers[0]!.health, 'healthy');
+  assert.deepEqual(
+    engine.calls('GET', '/containers/json').map((request) => request.url),
+    ['/v1.41/containers/json?all=1&size=1', '/v1.41/containers/json?all=1'],
+  );
+
+  mode = 'garbage';
+  const recovered = await backend.snapshot();
+  assert.equal(recovered.engine.available, true);
+  assert.equal(recovered.engine.error, null);
+  assert.equal(recovered.containers.length, 1);
+  assert.equal(recovered.containers[0]!.writableBytes, null);
+  assert.deepEqual(
+    engine.calls('GET', '/containers/json').map((request) => request.url),
+    [
+      '/v1.41/containers/json?all=1&size=1',
+      '/v1.41/containers/json?all=1',
+      '/v1.41/containers/json?all=1&size=1',
+      '/v1.41/containers/json?all=1',
+    ],
+  );
+});
+
+test('lifecycle inspect maps State.Health and SizeRw to health and writableBytes', async (t) => {
+  const engine = await FakeEngine.create(t);
+  const id = 'b4'.repeat(32);
+  let health: string | undefined = 'healthy';
+  let sizeRw: number | undefined = 2048;
+  engine.on('GET', '/_ping', pingHandler('1.41'));
+  engine.json('POST', `/containers/${id}/start`, 204, undefined);
+  engine.json('POST', `/containers/${id}/stop`, 204, undefined);
+  engine.json('POST', `/containers/${id}/restart`, 204, undefined);
+  engine.on('GET', `/containers/${id}/json`, ({ res }) => {
+    sendJson(res, 200, inspectFixture({ id, name: '/vantage-adguard', status: 'running', health, sizeRw }));
+  });
+
+  const backend = engine.backend();
+  const started = await backend.start(id);
+  assert.equal(started.health, 'healthy');
+  assert.equal(started.writableBytes, 2048);
+
+  health = 'unhealthy';
+  sizeRw = 4096;
+  const stopped = await backend.stop(id);
+  assert.equal(stopped.health, 'unhealthy');
+  assert.equal(stopped.writableBytes, 4096);
+
+  health = 'starting';
+  sizeRw = -5;
+  const restarted = await backend.restart(id);
+  assert.equal(restarted.health, 'starting');
+  assert.equal(restarted.writableBytes, null);
+
+  health = undefined;
+  sizeRw = undefined;
+  const plain = await backend.start(id);
+  assert.equal(plain.health, 'none');
+  assert.equal(plain.writableBytes, null);
+});
+
+test('createAndStart maps cmd, entrypoint, restart policy, healthcheck and extra networks', async (t) => {
+  const engine = await FakeEngine.create(t);
+  const id = 'e2'.repeat(32);
+  const spec: ContainerSpec = {
+    ...sampleSpec(),
+    name: 'vantage-compose-web',
+    image: 'ghcr.io/acme/demo:1.2.3',
+    command: ['/bin/demo', 'serve', '--port', '3000'],
+    entrypoint: ['/usr/local/bin/tini', '--'],
+    networks: ['vantage-apps', 'extra-net', 'missing-net', 'extra-net'],
+    restartPolicy: 'on-failure',
+    healthcheck: {
+      test: ['CMD-SHELL', 'curl -fsS http://127.0.0.1:3000/health || exit 1'],
+      intervalMs: 30_000,
+      timeoutMs: 5_000,
+      startPeriodMs: 10_000,
+      retries: 3,
+    },
+  };
+  engine.on('GET', '/_ping', pingHandler('1.41'));
+  engine.json('GET', '/networks/vantage-apps', 200, { Id: 'net-apps', Name: 'vantage-apps' });
+  engine.json('GET', '/networks/extra-net', 200, { Id: 'net-extra', Name: 'extra-net' });
+  engine.json('GET', '/networks/missing-net', 404, { message: 'network missing-net not found' });
+  engine.on('POST', '/networks/create', ({ res, req }) => {
+    assert.equal(req.json.Name, 'missing-net');
+    sendJson(res, 201, { Id: 'net-missing', Warning: '' });
+  });
+  engine.json('POST', '/images/create', 200, { status: 'Done' });
+  engine.json('GET', '/images/ghcr.io/acme/demo%3A1.2.3/json', 200, { Id: 'sha256:demo', RepoTags: ['ghcr.io/acme/demo:1.2.3'], Size: 1000 });
+  engine.json('POST', '/containers/create', 201, { Id: id, Warnings: [] });
+  engine.json('POST', '/networks/net-extra/connect', 200, '');
+  engine.json('POST', '/networks/net-missing/connect', 200, '');
+  engine.json('POST', `/containers/${id}/start`, 204, undefined);
+  engine.json('GET', `/containers/${id}/json`, 200, inspectFixture({ id, name: '/vantage-compose-web', health: 'starting', sizeRw: 512 }));
+
+  const result = await engine.backend().createAndStart(spec);
+  assert.equal(result.id, id);
+  assert.equal(result.name, 'vantage-compose-web');
+  assert.equal(result.state, 'running');
+  assert.equal(result.health, 'starting');
+  assert.equal(result.writableBytes, 512);
+
+  assert.deepEqual(engine.trace(), [
+    'GET /_ping',
+    'GET /networks/vantage-apps',
+    'GET /networks/extra-net',
+    'GET /networks/missing-net',
+    'POST /networks/create',
+    'POST /images/create?fromImage=ghcr.io%2Facme%2Fdemo&tag=1.2.3',
+    'GET /images/ghcr.io/acme/demo%3A1.2.3/json',
+    'POST /containers/create?name=vantage-compose-web',
+    'POST /networks/net-extra/connect',
+    'POST /networks/net-missing/connect',
+    `POST /containers/${id}/start`,
+    `GET /containers/${id}/json`,
+  ]);
+
+  const createRequest = engine.calls('POST', '/containers/create')[0]!;
+  assert.equal(createRequest.query.get('name'), 'vantage-compose-web');
+  assert.equal(createRequest.json.Image, 'ghcr.io/acme/demo:1.2.3');
+  assert.deepEqual(createRequest.json.Cmd, ['/bin/demo', 'serve', '--port', '3000']);
+  assert.deepEqual(createRequest.json.Entrypoint, ['/usr/local/bin/tini', '--']);
+  assert.equal(createRequest.json.HostConfig.RestartPolicy.Name, 'on-failure');
+  assert.equal(createRequest.json.HostConfig.NetworkMode, 'vantage-apps');
+  assert.equal(createRequest.json.HostConfig.Privileged, undefined);
+  assert.deepEqual(createRequest.json.Healthcheck, {
+    Test: ['CMD-SHELL', 'curl -fsS http://127.0.0.1:3000/health || exit 1'],
+    Interval: 30_000_000_000,
+    Timeout: 5_000_000_000,
+    StartPeriod: 10_000_000_000,
+    Retries: 3,
+  });
+
+  const networkCreates = engine.calls('POST', '/networks/create');
+  assert.equal(networkCreates.length, 1);
+  assert.deepEqual(networkCreates[0]!.json, { Name: 'missing-net', Driver: 'bridge', Internal: false, CheckDuplicate: true });
+  const connects = engine.calls('POST', '/connect');
+  assert.deepEqual(
+    connects.map((request) => request.path.replace(/^\/v1\.41/, '')),
+    ['/networks/net-extra/connect', '/networks/net-missing/connect'],
+  );
+  for (const connect of connects) assert.deepEqual(connect.json, { Container: id, EndpointConfig: { Aliases: ['vantage-compose-web'] } });
+});
+
+test('createAndStart omits absent optional fields and honours restartPolicy=no', async (t) => {
+  const engine = await FakeEngine.create(t);
+  const id = 'e3'.repeat(32);
+  const spec: ContainerSpec = {
+    ...sampleSpec(),
+    name: 'vantage-oneshot',
+    image: 'demo:1',
+    restartPolicy: 'no',
+    healthcheck: { test: ['CMD', '/bin/true'], intervalMs: 1000, timeoutMs: 500, retries: 1 },
+  };
+  engine.on('GET', '/_ping', pingHandler('1.41'));
+  engine.json('GET', '/networks/vantage-apps', 200, { Id: 'net-apps', Name: 'vantage-apps' });
+  engine.json('POST', '/images/create', 200, { status: 'Done' });
+  engine.json('GET', '/images/demo%3A1/json', 200, { Id: 'sha256:demo', RepoTags: ['demo:1'], Size: 10 });
+  engine.json('POST', '/containers/create', 201, { Id: id, Warnings: [] });
+  engine.json('POST', `/containers/${id}/start`, 204, undefined);
+  engine.json('GET', `/containers/${id}/json`, 200, inspectFixture({ id, name: '/vantage-oneshot' }));
+
+  const result = await engine.backend().createAndStart(spec);
+  assert.equal(result.health, 'none');
+  assert.equal(result.writableBytes, null);
+  const createRequest = engine.calls('POST', '/containers/create')[0]!;
+  assert.equal('Cmd' in createRequest.json, false);
+  assert.equal('Entrypoint' in createRequest.json, false);
+  assert.equal(createRequest.json.HostConfig.RestartPolicy.Name, 'no');
+  assert.equal(createRequest.json.HostConfig.NetworkMode, 'vantage-apps');
+  assert.deepEqual(createRequest.json.Healthcheck, { Test: ['CMD', '/bin/true'], Interval: 1_000_000_000, Timeout: 500_000_000, Retries: 1 });
+  assert.equal('StartPeriod' in createRequest.json.Healthcheck, false);
+  assert.equal(engine.calls('POST', '/connect').length, 0);
+});
+
+test('createAndStart rolls back the container and throws 503 when connecting an extra network fails', async (t) => {
+  const engine = await FakeEngine.create(t);
+  const id = 'e4'.repeat(32);
+  engine.on('GET', '/_ping', pingHandler('1.41'));
+  engine.json('GET', '/networks/vantage-apps', 200, { Id: 'net-apps', Name: 'vantage-apps' });
+  engine.json('GET', '/networks/broken-net', 200, { Id: 'net-broken', Name: 'broken-net' });
+  engine.json('POST', '/images/create', 200, { status: 'Done' });
+  engine.json('POST', '/containers/create', 201, { Id: id, Warnings: [] });
+  engine.json('POST', '/networks/net-broken/connect', 500, { message: 'failed to connect network: password=hunter2 subnet overlap' });
+  engine.json('DELETE', `/containers/${id}`, 204, undefined);
+  engine.json('POST', `/containers/${id}/start`, 204, undefined);
+
+  const spec: ContainerSpec = { ...sampleSpec(), name: 'vantage-multi', networks: ['vantage-apps', 'broken-net'] };
+  const error = await expectAppError(engine.backend().createAndStart(spec), 503, 'DOCKER_UNAVAILABLE', '连接容器网络失败');
+  assert.ok(error.message.includes('subnet overlap'));
+  assert.ok(!error.message.includes('hunter2'));
+  assert.ok(error.message.includes('password=***'));
+  assert.equal(engine.calls('DELETE', `/containers/${id}`)[0]!.url, `/v1.41/containers/${id}?force=1&v=0`);
+  assert.equal(engine.calls('POST', '/start').length, 0);
+  assert.equal(engine.calls('GET', `/containers/${id}/json`).length, 0);
+});
+
+test('createAndStart keeps 409 and rolls back when an extra network connect conflicts', async (t) => {
+  const engine = await FakeEngine.create(t);
+  const id = 'e5'.repeat(32);
+  engine.on('GET', '/_ping', pingHandler('1.41'));
+  engine.json('GET', '/networks/vantage-apps', 200, { Id: 'net-apps', Name: 'vantage-apps' });
+  engine.json('GET', '/networks/taken-net', 200, { Id: 'net-taken', Name: 'taken-net' });
+  engine.json('POST', '/images/create', 200, { status: 'Done' });
+  engine.json('POST', '/containers/create', 201, { Id: id, Warnings: [] });
+  engine.json('POST', '/networks/net-taken/connect', 409, { message: 'endpoint with name vantage-multi already exists in network taken-net' });
+  engine.json('DELETE', `/containers/${id}`, 204, undefined);
+
+  const spec: ContainerSpec = { ...sampleSpec(), name: 'vantage-multi', networks: ['vantage-apps', 'taken-net'] };
+  const error = await expectAppError(engine.backend().createAndStart(spec), 409, 'DOCKER_CONFLICT');
+  assert.equal(error.message, '容器无法连接到所选网络，可能存在网络冲突。');
+  assert.equal(engine.calls('DELETE', `/containers/${id}`)[0]!.url, `/v1.41/containers/${id}?force=1&v=0`);
+  assert.equal(engine.calls('POST', '/start').length, 0);
+});
+
+test('createAndStart refuses host and none network modes before any engine request', async (t) => {
+  const engine = await FakeEngine.create(t);
+  const backend = engine.backend();
+  for (const network of ['host', 'none']) {
+    const error = await expectAppError(backend.createAndStart({ ...sampleSpec(), networks: ['vantage-apps', network] }), 400, 'VALIDATION_ERROR');
+    assert.match(error.message, /host 或 none/);
+  }
+  assert.equal(engine.requests.length, 0);
+});
+
+test('createAndStart falls back to a running object with health starting when inspect fails', async (t) => {
+  const engine = await FakeEngine.create(t);
+  const id = 'e6'.repeat(32);
+  engine.on('GET', '/_ping', pingHandler('1.41'));
+  engine.json('GET', '/networks/vantage-apps', 200, { Id: 'net-apps', Name: 'vantage-apps' });
+  engine.json('POST', '/images/create', 200, { status: 'Done' });
+  engine.json('POST', '/containers/create', 201, { Id: id, Warnings: [] });
+  engine.json('POST', `/containers/${id}/start`, 204, undefined);
+  engine.json('GET', `/containers/${id}/json`, 500, { message: 'inspect temporarily unavailable' });
+
+  const spec: ContainerSpec = {
+    ...sampleSpec(),
+    command: ['/bin/demo', 'run'],
+    healthcheck: { test: ['CMD', '/bin/true'], intervalMs: 1000, timeoutMs: 500, retries: 2 },
+  };
+  const result = await engine.backend().createAndStart(spec);
+  assert.equal(result.id, id);
+  assert.equal(result.state, 'running');
+  assert.equal(result.health, 'starting');
+  assert.equal(result.writableBytes, null);
+  assert.equal(result.command, '/bin/demo run');
+  assert.equal(result.appId, 'adguard');
+});
+
+test('pullImage streams NDJSON progress with per-layer aggregation, throttling and inspect metadata', async (t) => {
+  const engine = await FakeEngine.create(t);
+  engine.on('GET', '/_ping', pingHandler('1.41'));
+  engine.on('POST', '/images/create', async ({ req, res }) => {
+    assert.equal(req.query.get('fromImage'), 'demo');
+    assert.equal(req.query.get('tag'), 'latest');
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.write(
+      [
+        { status: 'Pulling from library/demo', id: 'latest' },
+        { status: 'Pulling fs layer', progressDetail: {}, id: 'aaa' },
+        { status: 'Downloading', progressDetail: { current: 60, total: 100 }, id: 'aaa' },
+      ]
+        .map((line) => `${JSON.stringify(line)}\n`)
+        .join(''),
+    );
+    await delay(130);
+    res.write(`${JSON.stringify({ status: 'Downloading', progressDetail: { current: 90, total: 100 }, id: 'bbb' })}\n`);
+    res.write(
+      [
+        { status: 'Pull complete', id: 'aaa' },
+        { status: 'Download complete', progressDetail: { current: 100, total: 100 }, id: 'bbb' },
+        { status: 'Status: Downloaded newer image for demo:latest' },
+      ]
+        .map((line) => `${JSON.stringify(line)}\n`)
+        .join(''),
+    );
+    res.end();
+  });
+  engine.json('GET', '/images/demo%3Alatest/json', 200, { Id: 'sha256:demo', RepoTags: ['demo:latest'], Size: 123_456_789 });
+
+  const events: ImagePullProgress[] = [];
+  const result = await engine.backend().pullImage('demo', (progress) => events.push({ ...progress }));
+
+  assert.deepEqual(result, { reference: 'demo:latest', imageId: 'sha256:demo', tags: ['demo:latest'], sizeBytes: 123_456_789 });
+  assert.deepEqual(events, [
+    { status: 'Pulling from library/demo', current: null, total: null, percent: null },
+    { status: 'Pulling fs layer', current: null, total: null, percent: null },
+    { status: 'Downloading', current: 60, total: 100, percent: 60 },
+    { status: 'Downloading', current: 150, total: 200, percent: 75 },
+    { status: 'Pull complete', current: 190, total: 200, percent: 95 },
+    { status: 'Download complete', current: 200, total: 200, percent: 100 },
+    { status: 'Status: Downloaded newer image for demo:latest', current: 200, total: 200, percent: 100 },
+    { status: '镜像拉取完成', current: 200, total: 200, percent: 100 },
+  ]);
+  assert.deepEqual(engine.trace(), [
+    'GET /_ping',
+    'POST /images/create?fromImage=demo&tag=latest',
+    'GET /images/demo%3Alatest/json',
+  ]);
+});
+
+test('pullImage coalesces a burst of same-status updates and reports the latest aggregate next window', async (t) => {
+  const engine = await FakeEngine.create(t);
+  engine.on('GET', '/_ping', pingHandler('1.41'));
+  engine.on('POST', '/images/create', async ({ res }) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    const burst = [
+      { status: 'Downloading', progressDetail: { current: 10, total: 100 }, id: 'aaa' },
+      { status: 'Downloading', progressDetail: { current: 20, total: 100 }, id: 'aaa' },
+      { status: 'Downloading', progressDetail: { current: 30, total: 100 }, id: 'aaa' },
+      { status: 'Downloading', progressDetail: { current: 40, total: 100 }, id: 'aaa' },
+      { status: 'Downloading', progressDetail: { current: 10, total: 100 }, id: 'bbb' },
+      { status: 'Downloading', progressDetail: { current: 60, total: 100 }, id: 'bbb' },
+    ];
+    res.write(burst.map((line) => `${JSON.stringify(line)}\n`).join(''));
+    await delay(130);
+    res.write(`${JSON.stringify({ status: 'Downloading', progressDetail: { current: 80, total: 100 }, id: 'aaa' })}\n`);
+    res.end();
+  });
+  engine.json('GET', '/images/demo%3A1/json', 200, { Id: 'sha256:demo1', RepoTags: ['demo:1'], Size: 10 });
+
+  const events: ImagePullProgress[] = [];
+  const result = await engine.backend().pullImage('demo:1', (progress) => events.push({ ...progress }));
+  assert.equal(result.imageId, 'sha256:demo1');
+  assert.equal(result.reference, 'demo:1');
+  assert.equal(result.sizeBytes, 10);
+  assert.deepEqual(events, [
+    { status: 'Downloading', current: 10, total: 100, percent: 10 },
+    { status: 'Downloading', current: 140, total: 200, percent: 70 },
+    { status: '镜像拉取完成', current: 200, total: 200, percent: 100 },
+  ]);
+  assert.ok(events.every((event) => event.percent === null || (event.percent >= 0 && event.percent <= 100)));
+});
+
+test('pullImage handles Podman stream-style lines and digest references without inspect metadata', async (t) => {
+  const engine = await FakeEngine.create(t);
+  engine.on('GET', '/_ping', pingHandler('1.41'));
+  engine.on('POST', '/images/create', async ({ req, res }) => {
+    assert.equal(req.query.get('fromImage'), 'registry.local:5000/team/app@sha256:abcdef');
+    assert.equal(req.query.has('tag'), false);
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    const lines = [
+      { stream: 'Trying to pull registry.local:5000/team/app@sha256:abcdef...\n' },
+      { stream: 'Getting image source signatures\n' },
+      { stream: 'Copying blob sha256:1111 done\n' },
+      { stream: 'Writing manifest to image destination\n' },
+    ];
+    for (const line of lines) {
+      res.write(`${JSON.stringify(line)}\n`);
+      await delay(5);
+    }
+    res.end();
+  });
+  // No image inspect route on purpose: metadata falls back to null/[] without failing the pull.
+  const events: ImagePullProgress[] = [];
+  const result = await engine.backend().pullImage('registry.local:5000/team/app@sha256:abcdef', (progress) => events.push({ ...progress }));
+  assert.deepEqual(result, { reference: 'registry.local:5000/team/app@sha256:abcdef', imageId: null, tags: [], sizeBytes: null });
+  assert.deepEqual(
+    events.map((event) => event.status),
+    [
+      'Trying to pull registry.local:5000/team/app@sha256:abcdef...',
+      'Getting image source signatures',
+      'Copying blob sha256:1111 done',
+      'Writing manifest to image destination',
+      '镜像拉取完成',
+    ],
+  );
+  assert.ok(events.every((event) => event.current === null && event.total === null && event.percent === null));
+  assert.equal(engine.calls('GET', '/json').length, 1);
+});
+
+test('pullImage splits registry ports, tags and digests into safe query parameters', async (t) => {
+  const engine = await FakeEngine.create(t);
+  const seen: { fromImage: string | null; tag: string | null }[] = [];
+  engine.on('GET', '/_ping', pingHandler('1.41'));
+  engine.on('POST', '/images/create', ({ req, res }) => {
+    seen.push({ fromImage: req.query.get('fromImage'), tag: req.query.get('tag') });
+    sendJson(res, 200, { status: 'Done' });
+  });
+  engine.json('GET', '/images/registry.local%3A5000/team/app%3Alatest/json', 200, { Id: 'sha256:reg', RepoTags: ['registry.local:5000/team/app:latest'], Size: 42 });
+  engine.json('GET', '/images/team/app%3Av2/json', 200, { Id: 'sha256:v2', RepoTags: ['team/app:v2'], Size: 7 });
+  engine.json('GET', '/images/team/app%40sha256%3Adeadbeef/json', 404, { message: 'no such image' });
+
+  const backend = engine.backend();
+  assert.deepEqual(await backend.pullImage('registry.local:5000/team/app'), {
+    reference: 'registry.local:5000/team/app:latest',
+    imageId: 'sha256:reg',
+    tags: ['registry.local:5000/team/app:latest'],
+    sizeBytes: 42,
+  });
+  assert.deepEqual(await backend.pullImage('team/app:v2'), { reference: 'team/app:v2', imageId: 'sha256:v2', tags: ['team/app:v2'], sizeBytes: 7 });
+  assert.deepEqual(await backend.pullImage('team/app@sha256:deadbeef'), { reference: 'team/app@sha256:deadbeef', imageId: null, tags: [], sizeBytes: null });
+  assert.deepEqual(seen, [
+    { fromImage: 'registry.local:5000/team/app', tag: 'latest' },
+    { fromImage: 'team/app', tag: 'v2' },
+    { fromImage: 'team/app@sha256:deadbeef', tag: null },
+  ]);
+  assert.deepEqual(
+    engine.calls('GET', '/json').map((request) => request.url),
+    [
+      '/v1.41/images/registry.local%3A5000/team/app%3Alatest/json',
+      '/v1.41/images/team/app%3Av2/json',
+      '/v1.41/images/team/app%40sha256%3Adeadbeef/json',
+    ],
+  );
+});
+
+test('pullImage rejects streamed errors with a sanitized 503 and no completion event', async (t) => {
+  const engine = await FakeEngine.create(t);
+  engine.on('GET', '/_ping', pingHandler('1.41'));
+  engine.on('POST', '/images/create', ({ res }) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.write(`${JSON.stringify({ status: 'Pulling fs layer', progressDetail: {}, id: 'aaa' })}\n`);
+    const message = 'pull access denied for https://bob:hunter2@registry.example/v2/private, password=hunter2 token: abc123';
+    res.write(`${JSON.stringify({ errorDetail: { message }, error: message })}\n`);
+    res.end();
+  });
+  engine.json('GET', '/images/private%3Alatest/json', 200, { Id: 'sha256:should-not-be-inspected' });
+
+  const events: ImagePullProgress[] = [];
+  const error = await expectAppError(engine.backend().pullImage('private', (progress) => events.push({ ...progress })), 503, 'DOCKER_UNAVAILABLE', '拉取镜像 private:latest 失败：');
+  for (const secret of ['bob', 'hunter2', 'abc123']) assert.ok(!error.message.includes(secret), `leaked ${secret}`);
+  assert.ok(error.message.includes('https://***@registry.example/v2/private'));
+  assert.ok(error.message.includes('password=***'));
+  assert.equal(events.some((event) => event.status === '镜像拉取完成'), false);
+  assert.equal(engine.calls('GET', '/json').length, 0);
+});
+
+test('pullImage maps HTTP failures to a sanitized 503 AppError', async (t) => {
+  const engine = await FakeEngine.create(t);
+  engine.on('GET', '/_ping', pingHandler('1.41'));
+  engine.json('POST', '/images/create', 500, {
+    cause: 'server error',
+    message: 'registry https://carol:hunter2@registry.example returned 500 for token=abc123',
+    response: 500,
+  });
+
+  const events: ImagePullProgress[] = [];
+  const error = await expectAppError(engine.backend().pullImage('broken:1', (progress) => events.push({ ...progress })), 503, 'DOCKER_UNAVAILABLE', '拉取镜像 broken:1 失败：');
+  for (const secret of ['carol', 'hunter2', 'abc123']) assert.ok(!error.message.includes(secret), `leaked ${secret}`);
+  assert.ok(error.message.includes('https://***@registry.example'));
+  assert.ok(error.message.includes('token=***'));
+  assert.deepEqual(events, []);
+  assert.equal(engine.calls('GET', '/json').length, 0);
+});
+
+test('pullImage rejects with 503 when the progress stream is interrupted', async (t) => {
+  const engine = await FakeEngine.create(t);
+  engine.on('GET', '/_ping', pingHandler('1.41'));
+  engine.on('POST', '/images/create', async ({ res }) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.write(`${JSON.stringify({ status: 'Downloading', progressDetail: { current: 50, total: 100 }, id: 'aaa' })}\n`);
+    await delay(15);
+    res.destroy();
+  });
+
+  const events: ImagePullProgress[] = [];
+  const error = await expectAppError(engine.backend().pullImage('interrupted:1', (progress) => events.push({ ...progress })), 503, 'DOCKER_UNAVAILABLE');
+  assert.ok(error.message.length > 0);
+  assert.equal(events.some((event) => event.status === '镜像拉取完成'), false);
+  assert.ok(events.every((event) => event.percent === null || event.percent < 100));
+  assert.equal(engine.calls('GET', '/json').length, 0);
+});
+
+test('pullImage rejects unsafe references before any request and tolerates throwing observers', async (t) => {
+  const engine = await FakeEngine.create(t);
+  engine.on('GET', '/_ping', pingHandler('1.41'));
+  const rejected = await expectAppError(engine.backend().pullImage('repo/../escape:latest'), 400, 'VALIDATION_ERROR');
+  assert.match(rejected.message, /镜像引用格式无效/);
+  assert.equal(engine.requests.length, 0);
+
+  engine.on('POST', '/images/create', ({ res }) => sendJson(res, 200, { status: 'Done' }));
+  engine.json('GET', '/images/demo%3Alatest/json', 200, { Id: 'sha256:demo', RepoTags: ['demo:latest'], Size: 5 });
+  const result = await engine.backend().pullImage('demo', () => {
+    throw new Error('observer boom');
+  });
+  assert.deepEqual(result, { reference: 'demo:latest', imageId: 'sha256:demo', tags: ['demo:latest'], sizeBytes: 5 });
 });

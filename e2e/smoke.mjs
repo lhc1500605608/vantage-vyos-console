@@ -484,11 +484,15 @@ const step = async (name, fn) => {
     await shot('smoke-diagnostics.png');
   });
 
-  await step('App Center: install declarative File Browser, stop/start, inspect Podman containers and resources', async () => {
+  await step('Docker Store: image readiness and health, install File Browser, stop/start, pull image and inspect Podman resources', async () => {
     await clearToasts();
     await page.goto(`${base}/apps`, { waitUntil: 'networkidle' });
     await page.waitForSelector('.apps-installed-card');
     assert.equal(await page.locator('.apps-installed-card').count(), 3);
+    assert.match(await page.locator('.apps-page').innerText(), /Docker 商店/);
+    assert.match(await page.locator('.apps-installed-card[data-app="adguard"]').innerText(), /健康/);
+    assert.match(await page.locator('.apps-installed-card[data-app="nginx-proxy"]').innerText(), /离线/);
+    assert.match(await page.locator('[data-template="adguard-home"]').innerText(), /镜像已就绪/);
     const fileTemplate = page.locator('[data-template="filebrowser"]');
     await fileTemplate.waitFor();
     assert.equal(await page.locator('[data-template="tailscale"]').count(), 1);
@@ -514,8 +518,18 @@ const step = async (name, fn) => {
     await page.goto(`${base}/containers`, { waitUntil: 'networkidle' });
     await page.waitForSelector('.ctr-item');
     const containerText = await page.locator('.ctr-page').innerText();
+    assert.match(containerText, /Podman 管理/);
     assert.match(containerText, /Podman 兼容模拟引擎/);
     assert.match(containerText, /vantage-adguard/);
+    await page.waitForSelector('.ctr-usage-card');
+    const usageText = await page.locator('.ctr-usage-card').innerText();
+    assert.match(usageText, /存储占用/);
+    assert.match(usageText, /已知占用合计/);
+    assert.match(usageText, /模拟占用/);
+    assert.match(usageText, /镜像占用/);
+    assert.match(usageText, /容器可写层/);
+    assert.match(usageText, /存储卷/);
+    assert.match(await page.locator('[data-container="vantage-adguard"]').innerText(), /健康/);
     await page.getByRole('button', { name: '查看容器 vantage-adguard 的日志' }).click();
     const logPre = page.locator('[aria-label="容器日志内容"]');
     await logPre.waitFor();
@@ -556,7 +570,109 @@ const step = async (name, fn) => {
     const imageList = page.locator('.ctr-table-card[aria-label="镜像列表"]');
     await imageList.waitFor();
     assert.match(await imageList.innerText(), /ghcr\.io\/tailscale\/tailscale/);
+    await page.getByRole('button', { name: '拉取镜像', exact: true }).first().click();
+    await page.locator('#container-pull-form').waitFor();
+    await page.locator('#container-pull-form input').fill('redis:7-alpine');
+    await page.locator('.modal').getByRole('button', { name: '开始拉取', exact: true }).click();
+    const pullResult = page.locator('.modal .pull-result');
+    await pullResult.waitFor({ timeout: 10000 });
+    assert.match(await pullResult.innerText(), /镜像已下载到本机镜像库/);
+    assert.match(await page.locator('.modal .pull-progress').innerText(), /已完成/);
+    assert.match(await page.locator('.modal .pull-progress').innerText(), /模拟拉取/);
+    await page.waitForFunction(() => /redis:7-alpine/.test(document.querySelector('.ctr-table-card[aria-label="镜像列表"]')?.textContent ?? ''));
+    await shot('smoke-image-pull-done.png');
+    await page.locator('.modal').getByRole('button', { name: '关闭', exact: true }).click();
+    await page.locator('.modal').waitFor({ state: 'detached' });
+    assert.match(await imageList.innerText(), /redis:7-alpine/);
     await shot('smoke-containers.png');
+  });
+
+  await step('Podman Compose: validate and deploy two-service stack, verify health, stop/start, redeploy port and down preserving named volume', async () => {
+    await clearToasts();
+    const composeYaml = [
+      'services:',
+      '  cache:',
+      '    image: redis:7-alpine',
+      '    restart: unless-stopped',
+      '    volumes:',
+      '      - cache_data:/data',
+      '    healthcheck:',
+      '      test: ["CMD", "redis-cli", "ping"]',
+      '      interval: 10s',
+      '      timeout: 3s',
+      '      retries: 3',
+      '  web:',
+      '    image: nginx:1.27-alpine',
+      '    depends_on:',
+      '      - cache',
+      '    ports:',
+      '      - "18090:80"',
+      'volumes:',
+      '  cache_data: {}',
+    ].join('\n');
+    await page.goto(`${base}/containers`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('.ctr-usage-card');
+    const tabs = page.locator('.ctr-tabs-row');
+    await tabs.getByText('Compose 栈', { exact: true }).click();
+    await page.waitForSelector('.compose-panel');
+    await page.locator('.compose-toolbar').getByRole('button', { name: /部署 Compose 栈/ }).click();
+    await page.locator('#compose-editor-form').waitFor();
+    await page.getByPlaceholder('例如 n8n-postgres').fill('e2e-compose');
+    await page.getByPlaceholder('说明这个栈的用途，最多 160 个字符').fill('E2E 两服务编排');
+    const editor = page.locator('[aria-label="Compose YAML"]');
+    await editor.fill(composeYaml);
+    await page.locator('.modal').getByRole('button', { name: '校验 YAML', exact: true }).click();
+    const validBox = page.locator('.compose-validation.is-valid');
+    await validBox.waitFor();
+    assert.match(await validBox.innerText(), /cache/);
+    assert.match(await validBox.innerText(), /web/);
+    assert.match(await validBox.innerText(), /cache_data/);
+    await page.locator('.modal').getByRole('button', { name: '部署并启动', exact: true }).click();
+    await page.locator('#compose-editor-form').waitFor({ state: 'detached', timeout: 15000 });
+    let stackCard = page.locator('[data-stack="e2e-compose"]');
+    await stackCard.waitFor();
+    let cardText = await stackCard.innerText();
+    assert.match(cardText, /2\s*\/\s*2 服务在线/);
+    assert.match(cardText, /cache/);
+    assert.match(cardText, /web/);
+    assert.match(cardText, /18090/);
+    assert.match(cardText, /vantage-stack-e2e-compose-cache_data/);
+    assert.match(await stackCard.locator('[data-service="cache"]').innerText(), /健康/);
+    assert.equal(await page.locator('.ctr-page').innerText().then((text) => text.includes('e2e-compose')), true);
+    await shot('smoke-compose-stack.png');
+
+    await stackCard.getByRole('button', { name: /^停止$/ }).click();
+    await page.waitForFunction(() => /0\s*\/\s*2 服务在线/.test(document.querySelector('[data-stack="e2e-compose"]')?.textContent ?? ''));
+    assert.match(await stackCard.innerText(), /已停止|离线/);
+    await stackCard.getByRole('button', { name: /^启动$/ }).click();
+    await page.waitForFunction(() => /2\s*\/\s*2 服务在线/.test(document.querySelector('[data-stack="e2e-compose"]')?.textContent ?? ''));
+    assert.match(await stackCard.locator('[data-service="cache"]').innerText(), /健康/);
+
+    await stackCard.getByRole('button', { name: /编辑 \/ 重新部署/ }).click();
+    await page.locator('#compose-editor-form').waitFor();
+    assert.equal(await page.getByPlaceholder('例如 n8n-postgres').isDisabled(), true, 'stack name is immutable during redeploy');
+    assert.match(await page.locator('[aria-label="Compose YAML"]').inputValue(), /18090:80/);
+    await page.locator('[aria-label="Compose YAML"]').fill(composeYaml.replace('18090:80', '18091:80'));
+    await page.locator('.modal').getByRole('button', { name: '保存并重新部署', exact: true }).click();
+    await page.locator('#compose-editor-form').waitFor({ state: 'detached', timeout: 15000 });
+    await page.waitForFunction(() => /18091/.test(document.querySelector('[data-stack="e2e-compose"]')?.textContent ?? ''));
+    stackCard = page.locator('[data-stack="e2e-compose"]');
+    assert.match(await stackCard.innerText(), /2\s*\/\s*2 服务在线/);
+    assert.match(await stackCard.innerText(), /18091/);
+    assert.doesNotMatch(await stackCard.innerText(), /18090/);
+
+    await stackCard.getByRole('button', { name: /^下线$/ }).click();
+    const downModal = page.locator('.modal');
+    await downModal.waitFor();
+    assert.match(await downModal.innerText(), /下线并保留卷/);
+    await downModal.getByRole('button', { name: '下线并保留卷', exact: true }).click();
+    await stackCard.waitFor({ state: 'detached', timeout: 15000 });
+    const dockerState = await page.evaluate(async () => (await fetch('/api/containers', { credentials: 'same-origin' })).json());
+    assert.equal(dockerState.containers.some((item) => item.labels['vantage.stack'] === 'e2e-compose'), false);
+    assert.equal(dockerState.networks.some((item) => item.name === 'vantage-stack-e2e-compose-default'), false);
+    const keptVolume = dockerState.volumes.find((item) => item.name === 'vantage-stack-e2e-compose-cache_data');
+    assert.ok(keptVolume && keptVolume.inUse === false, 'down without removeVolumes retains stack named volumes');
+    await shot('smoke-compose-after-down.png');
   });
 
   await step('Remote access: stage WireGuard peer through change center, verify Tailscale read-only visibility', async () => {

@@ -19,6 +19,7 @@ const GIB = 1024 * MIB;
 
 interface StoredContainer extends DockerContainer {
   logs: string[];
+  healthcheckConfigured: boolean;
 }
 
 interface StoredState {
@@ -106,8 +107,11 @@ function seedState(now = Date.now()): StoredState {
     image: item.image,
     command: `/init · ${item.app}`,
     state: item.state,
+    healthcheckConfigured: true,
+    health: item.state === 'running' ? 'healthy' : 'none',
     statusText: item.ageLabel,
     createdAt: item.created,
+    writableBytes: item.state === 'running' ? Math.round((3 + (hashText(item.name) % 48)) * MIB) : 0,
     startedAt: item.state === 'running' ? now - (now - item.created) : null,
     ports: item.ports,
     labels: labelsFor(item.app, item.instance, {
@@ -202,7 +206,7 @@ export class DemoDockerBackend implements DockerBackend {
   }
 
   async snapshot(): Promise<DockerSnapshot> {
-    const containers = this.state.containers.map(({ logs: _logs, ...container }) => ({
+    const containers = this.state.containers.map(({ logs: _logs, healthcheckConfigured: _hc, ...container }) => ({
       ...container,
       ports: container.ports.map((port) => ({ ...port })),
       labels: { ...container.labels },
@@ -228,14 +232,36 @@ export class DemoDockerBackend implements DockerBackend {
     const delay = Date.now() - container.createdAt;
     const hours = Math.floor(delay / 3_600_000);
     if (container.state === 'running') {
+      container.health = container.healthcheckConfigured ? 'healthy' : 'none';
       container.statusText = hours >= 24 ? `运行 ${Math.floor(hours / 24)} 天` : hours >= 1 ? `运行 ${hours} 小时` : '运行中';
       container.cpuPercent = container.cpuPercent && container.cpuPercent > 0 ? container.cpuPercent : Number((0.15 + (hashText(container.name) % 180) / 100).toFixed(2));
       container.memoryBytes = container.memoryBytes && container.memoryBytes > 0 ? container.memoryBytes : Math.round((48 + (hashText(container.id) % 120)) * MIB);
     } else {
       container.cpuPercent = null;
       container.memoryBytes = null;
+      container.health = 'none';
+      container.writableBytes = container.writableBytes ?? 0;
       container.statusText = container.state === 'paused' ? '已暂停' : '已停止';
     }
+  }
+
+  async pullImage(reference: string, onProgress?: (progress: import('../../shared/types').ImagePullProgress) => void): Promise<import('./backend').ImagePullResult> {
+    const [repo, tag = 'latest'] = reference.includes('@') ? [reference, 'digest'] : [reference.slice(0, reference.lastIndexOf(':') > reference.lastIndexOf('/') ? reference.lastIndexOf(':') : reference.length), reference.slice(reference.lastIndexOf(':') > reference.lastIndexOf('/') ? reference.lastIndexOf(':') + 1 : reference.length)];
+    const fullTag = tag === 'latest' && !reference.slice(repo.length).startsWith(':') ? `${repo}:latest` : reference;
+    const existing = this.state.images.find((image) => image.repoTags.includes(reference) || image.repoTags.includes(fullTag));
+    const total = existing?.sizeBytes ?? Math.round((128 + (hashText(reference) % 780)) * MIB);
+    const layers = [0.08, 0.31, 0.57, 0.83, 1];
+    for (const ratio of layers) {
+      onProgress?.({ status: ratio < 1 ? (existing ? '检查镜像层（模拟）' : '下载镜像层（模拟）') : '镜像已就绪（模拟）', current: Math.round(total * ratio), total, percent: Math.round(ratio * 100) });
+      await new Promise((resolve) => setTimeout(resolve, 65));
+    }
+    let image = existing;
+    if (!image) {
+      image = { id: `sha256:${idFor(`image:${reference}`)}`, repoTags: [fullTag], sizeBytes: total, createdAt: Date.now(), containers: 0, dangling: false };
+      this.state.images.push(image);
+      this.save();
+    }
+    return { reference: fullTag, imageId: image.id, tags: [...image.repoTags], sizeBytes: image.sizeBytes };
   }
 
   async logs(reference: string, tail: number): Promise<ContainerLogs> {
@@ -259,8 +285,9 @@ export class DemoDockerBackend implements DockerBackend {
     // Deliberately do not persist spec.env: secrets supplied at install time exist only in memory during this call.
     const app = spec.labels['vantage.app'] ?? 'app';
     const container: StoredContainer = {
-      id, name: spec.name, image: spec.image, command: `/init · ${app}`, state: 'running', statusText: '运行中', createdAt: now, startedAt: now,
-      ports: spec.ports.map((port) => ({ ...port, hostIp: '0.0.0.0' })), labels: { ...spec.labels }, appId: spec.labels['vantage.instance'] ?? null,
+      id, name: spec.name, image: spec.image, command: spec.command?.join(' ') || spec.entrypoint?.join(' ') || `/init · ${app}`, state: 'running', healthcheckConfigured: Boolean(spec.healthcheck), health: spec.healthcheck ? 'healthy' : 'none', statusText: '运行中', createdAt: now, startedAt: now,
+      writableBytes: Math.round((2 + (hashText(spec.name) % 30)) * MIB),
+      ports: spec.ports.map((port) => ({ ...port, hostIp: port.hostIp || '0.0.0.0' })), labels: { ...spec.labels }, appId: spec.labels['vantage.instance'] ?? null,
       cpuPercent: Number((0.2 + (hashText(spec.name) % 160) / 100).toFixed(2)), memoryBytes: Math.round((52 + (hashText(id) % 110)) * MIB), memoryLimitBytes: 2 * GIB, restartCount: 0,
       logs: demoLogLines(spec.name, app, 'running', spec.image),
     };
@@ -270,10 +297,13 @@ export class DemoDockerBackend implements DockerBackend {
       }
     }
     this.state.containers.push(container);
-    const network = this.state.networks.find((item) => item.name === 'vantage-apps');
-    network?.containers.push(spec.name);
+    const networkNames = spec.networks?.length ? spec.networks : ['vantage-apps'];
+    for (const networkName of networkNames) {
+      const network = this.state.networks.find((item) => item.name === networkName);
+      if (network && !network.containers.includes(spec.name)) network.containers.push(spec.name);
+    }
     this.save();
-    const { logs: _logs, ...clean } = container;
+    const { logs: _logs, healthcheckConfigured: _hc, ...clean } = container;
     return clean;
   }
 
@@ -282,6 +312,7 @@ export class DemoDockerBackend implements DockerBackend {
     if (container.state === 'running') return this.clean(container);
     container.state = 'running';
     container.startedAt = Date.now();
+    container.health = container.healthcheckConfigured ? 'healthy' : 'none';
     container.logs.push(`[info] container started at ${new Date().toISOString()}`, '[info] http service listening');
     this.refreshState(container);
     this.save();
@@ -303,6 +334,7 @@ export class DemoDockerBackend implements DockerBackend {
     container.state = 'running';
     container.startedAt = Date.now();
     container.restartCount = (container.restartCount ?? 0) + 1;
+    container.health = container.healthcheckConfigured ? 'healthy' : 'none';
     container.logs.push(`[info] container restarted at ${new Date().toISOString()}`, '[info] http service listening');
     this.refreshState(container);
     this.save();
@@ -368,7 +400,7 @@ export class DemoDockerBackend implements DockerBackend {
 
   async createVolume(name: string): Promise<DockerVolume> {
     if (this.state.volumes.some((item) => item.name === name)) throw new AppError(409, 'DOCKER_CONFLICT', `存储卷 ${name} 已存在。`);
-    const volume: DockerVolume = { name, driver: 'local', mountpoint: `/var/lib/docker/volumes/${name}/_data`, createdAt: Date.now(), labels: {}, inUse: false, sizeBytes: 0 };
+    const volume: DockerVolume = { name, driver: 'local', mountpoint: `/var/lib/docker/volumes/${name}/_data`, createdAt: Date.now(), labels: {}, inUse: false, sizeBytes: Math.round((2 + (hashText(name) % 18)) * MIB) };
     this.state.volumes.push(volume);
     this.save();
     return { ...volume, labels: {} };

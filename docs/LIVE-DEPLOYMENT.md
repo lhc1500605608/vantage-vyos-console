@@ -251,7 +251,13 @@ export PODMAN_HOST="unix://${XDG_RUNTIME_DIR}/podman/podman.sock"
 - Vantage 进程用户需要对 socket 的访问权限（rootless 时通常必须以同一用户运行，或正确配置 socket 权限/组）；不要把 socket 暴露到不可信网络。
 - `PLUGIN_DIR` 指定 `.vapp.json` 模板目录，默认项目 `plugins/`。应用中心“重新扫描插件”或管理员 `POST /api/apps/reload` 后刷新。模板仅数据，不执行脚本。
 - live 安装会真实拉取镜像、创建命名卷/网络、启动容器；公有镜像无需 registry 凭据，私有 registry 认证不在本版范围。首次在生产启用前请用非关键容器验证 rootless 端口映射（<1024 端口可能受限）、日志驱动及 SELinux/AppArmor 策略。
-- **验证状态：** 开发机没有 Podman socket，因此 Podman/Docker 适配器由 30 项 mock HTTP 测试覆盖；live 实例实际验证了引擎缺失时 `available:false` 明确降级，安装/生命周期按钮禁用，并未声称已对真实 Podman 执行安装。详见 [ISTORE-COMPATIBILITY.md](ISTORE-COMPATIBILITY.md)。
+- **验证状态：** 开发机没有 Podman socket，因此 Podman/Docker 适配器由 **49 项 mock HTTP 测试**覆盖（含真实形态的流式拉取进度、Health/SizeRw、命令/健康检查、多网络）；live 实例实际验证了引擎缺失时 `available:false` 明确降级，安装/拉取/生命周期/Compose 操作不会可用。并未声称已对真实 Podman 执行安装、拉取或 Compose 部署。详见 [ISTORE-COMPATIBILITY.md](ISTORE-COMPATIBILITY.md) 与 [DOCKER-STORE-COMPOSE.md](DOCKER-STORE-COMPOSE.md)。
+
+### Docker 商店、镜像拉取与 Compose 的实时行为
+
+- Docker 商店 `/apps` 用 `imagePresent/imageSizeBytes` 对比引擎本地镜像，手动拉取 `POST /api/images/pull` 走同一 Podman 兼容 `/images/create` 流；只支持公开镜像，不含私有 registry 登录。拉取任务保存在内存，Vantage 重启不会恢复进度，但镜像由 Podman 持久化。真实网络耗时/失败取决于 registry、磁盘、架构和 rate limit。
+- Podman 管理 `/containers` 的占用来自实际引擎：Docker/Podman `/containers/json?size=1` 支持程度随版本而变，不支持时只把 `containersWritableKnown` 标 false；卷 UsageData 未报告时 UI 显示未知，合计仅指已知项。健康状态来自引擎 HEALTHCHECK/Status，不额外发任意 HTTP 探针。
+- Compose 栈 `/api/stacks` 原生调用 Podman 兼容适配器创建容器/网络/卷，不运行宿主 Compose CLI。实时部署会拉取缺失镜像并按依赖顺序启动；创建多个服务时等待拉取/启动可能超过默认30秒，配置足够大的 `CONTAINER_ENGINE_TIMEOUT_MS` 并先在隔离主机验证。Compose 定义（含 environment 中的密码占位/敏感值）明文保存在 Vantage SQLite `container.stacks.v1`，请保护数据库和备份；默认下线保留命名卷，只有显式 `removeVolumes:true` 才删除。当前实时路径只经过 mock/demo 验证，未在真实 Podman 上运行。
 
 ### WireGuard（已对隔离 VyOS 2026.11 实测）
 

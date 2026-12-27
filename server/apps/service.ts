@@ -121,6 +121,7 @@ export class AppCenterService {
         containerId: container.id,
         containerName: container.name,
         status: container.state,
+        health: container.health,
         statusText: container.statusText,
         image: container.image,
         createdAt: container.createdAt,
@@ -146,7 +147,8 @@ export class AppCenterService {
     const installed = this.deriveInstalled(snapshot.containers);
     const catalog: AppTemplateStatus[] = this.manifests.map(({ manifest, source }) => {
       const matches = installed.filter((app) => app.templateId === manifest.id);
-      return { ...manifest, source, installedCount: matches.length, installedIds: matches.map((app) => app.id) };
+      const image = snapshot.images.find((item) => item.repoTags.includes(manifest.image));
+      return { ...manifest, source, installedCount: matches.length, installedIds: matches.map((app) => app.id), imagePresent: Boolean(image), imageSizeBytes: image?.sizeBytes ?? null };
     });
     return { mode: this.config.mode, engine: snapshot.engine, catalog, installed, pluginErrors: this.pluginErrors };
   }
