@@ -60,7 +60,7 @@
 | 服务 | `image`、`restart: no/always/unless-stopped/on-failure`、`depends_on`（列表，自动拓扑排序）、`labels` |
 | 命令 | `command` / `entrypoint`：字符串按容器内 `/bin/sh -c` 处理，或字符串数组；只在目标容器内运行 |
 | 环境 | `environment` 映射或 `KEY=VALUE` 列表；值规范化为字符串；不支持从宿主环境透传空值 |
-| 端口 | `主机端口:容器端口[/tcp|udp]`、`IPv4:主机端口:容器端口`；长语法 `target/published/protocol/host_ip/mode:host`；固定数字端口，无范围/随机端口 |
+| 端口 | `主机端口:容器端口[/tcp\|udp]`、`IPv4:主机端口:容器端口`；长语法 `target/published/protocol/host_ip/mode:host`；固定数字端口，无范围/随机端口。**未写 IP 时默认 `127.0.0.1`**，显式 `0.0.0.0` 允许但返回 DNAT/防火墙暴露警告 |
 | 持久化 | 仅命名卷 `source:/container/path` 或 `{type: volume, source, target}`；顶层可声明 local 卷；自动声明被服务使用的命名卷并警告 |
 | 网络 | 服务列表/映射到栈内 bridge 网络（可省略，自动 default）；顶层 `driver: bridge` 与 `internal`；每服务可多网络 |
 | 健康 | `healthcheck.test`（字符串/`CMD`/`CMD-SHELL`/`NONE`）、`interval`、`timeout`、`retries`、`start_period`、`disable`；Compose 时长如 `10s`、`1m30s`、`500ms` |
@@ -80,9 +80,11 @@
 
 ### 4.4 安全与敏感信息
 
-- 部署/重新部署/下线仅 `admin`；查看栈定义、启停/重启为 `admin/operator`；只读访客不返回 Compose 定义。所有写操作写审计（不记录环境变量值）。
-- **Compose 的 `environment` 可能含密码。** 与商店密码字段不同，Compose 定义需原样保存才能重新部署和回看，因此明文存于 Vantage 的 SQLite `container.stacks.v1`，API 只向管理员/操作员返回；请限制数据库文件权限、备份加密、优先用一次性初始密码并定期轮换。界面示例密码明确提示部署前修改。审计仅记录栈名、服务数量、运行计数，不记录 env。
-- `command/entrypoint/healthcheck` 是容器内指令，不经过 Vantage 宿主 shell；但镜像本身仍可执行任意代码。仅管理员可部署，等同于授予该主机上的容器管理员权限。应使用可信镜像、固定 tag/digest、rootless Podman，并定期清理未使用栈。
+- **细粒度权限（2026-12-27 整改）：** 默认 `operator` 仅 `containers.managed.operate`（可看脱敏后的栈摘要与启停/重启，原始 YAML 被剥离）；`compose.yaml.read`、`compose.deploy` 需管理员逐项授予。管理员隐式全部权限。部署/重新部署/下线或查看原始定义的非管理员若未获授权返回403并审计；审计不记录 env。
+- **Compose `environment` 敏感值：** 定义需保存以便回看/重部署。配置 `VANTAGE_DATA_KEY` 后 `composeYaml` 以 AES-256-GCM 加密写入 `container.stacks.v1`（`enc:v1:<iv>:<tag>:<ciphertext>`），POSIX DB/WAL/SHM 自动 `0600`、目录 `0700`；缺/错 key 或篡改拒绝读取，不会回退明文。未配 key 时为兼容明文；启用 key 前已存在的旧明文页/WAL/备份不会自动擦除，需轮换旧秘密或重建库。使用随机一次性密码，密钥独立妥善备份。审计仅记录栈名、服务数量、运行计数，不记录 env。
+- **部署前拦截与并发：** 3 个内置示例的端口全部回环；Redis 示例 `REDIS_ARGS` 带 `--requirepass change-this-redis-password`，n8n 保留数据库占位密码。原样部署/重部署含已知占位值返回 `400 VALIDATION_ERROR`，必须改为强密码。`AsyncMutex` 串行 deploy/redeploy/down/lifecycle；并发4路同名严格1成功+3×409仅一条记录。
+- `command/entrypoint/healthcheck` 是容器内指令，不经过 Vantage 宿主 shell；但镜像本身仍可执行任意代码。获 `compose.deploy` 的非管理员等同被授予该主机上部署容器权限，应仅授予受信任运维。应使用可信镜像、固定 tag/digest、rootless Podman，并定期清理未使用栈。
+- **真实 VM 复验：** 2026-12-27 新构建对接隔离 VyOS VM rootful Podman 5.8.8，配置 `VANTAGE_DATA_KEY` 后部署只含隐式 `"16379:6379"` 的栈，实际绑定 `127.0.0.1:16379`，Redis HEALTHCHECK `healthy`，`sudo nft list chain inet netavark NETAVARK-HOSTPORT-DNAT` 含 `ip daddr 127.0.0.1 tcp dport 16379`。测试定义、栈容器、卷、镜像及临时密钥已清理。
 - 示例只作模板，不代表已实际拉取/运行这些第三方镜像；生产使用前请核对镜像版本、许可证、架构与安全公告。
 
 ## 5. API 摘要
@@ -91,13 +93,13 @@
 | --- | --- | --- |
 | `POST /api/images/pull` | admin | 创建/复用拉取任务 202 |
 | `GET /api/images/pulls` / `/api/images/pulls/:id` | admin/operator | 任务列表/轮询进度 |
-| `GET /api/stacks` | admin/operator | 栈定义、派生状态、服务健康/占用 |
-| `GET /api/stacks/examples` | admin/operator | 3 个示例 Compose |
-| `POST /api/stacks/validate` | admin/operator | 只校验不部署，返回规范化摘要/warnings/error |
-| `POST /api/stacks` | admin | 部署并启动 |
-| `POST /api/stacks/:name/start|stop|restart` | admin/operator | 栈生命周期 |
-| `POST /api/stacks/:name/redeploy` | admin | 校验后重建容器，保留卷 |
-| `POST /api/stacks/:name/down` | admin | 下线；body `{removeVolumes:boolean}` |
+| `GET /api/stacks` | admin；或 `containers.managed.operate` / `compose.yaml.read` | 栈摘要；原始 `composeYaml` 仅 admin/`compose.yaml.read`，否则 null；非管理员 engine endpoint 清空 |
+| `GET /api/stacks/examples` | admin 或 `containers.managed.operate` | 3 个安全示例 Compose，端口回环 |
+| `POST /api/stacks/validate` | admin 或 `containers.managed.operate` | 只校验不部署，返回规范化摘要/warnings/error |
+| `POST /api/stacks` | admin 或 `compose.deploy` | 部署并启动；占位密码400；并发互斥 |
+| `POST /api/stacks/:name/start|stop|restart` | admin 或 `containers.managed.operate` | 栈生命周期，写操作互斥，返回脱敏 YAML |
+| `POST /api/stacks/:name/redeploy` | admin 或 `compose.deploy` | 校验后停止旧容器再重建，保留卷；并发互斥 |
+| `POST /api/stacks/:name/down` | admin 或 `compose.deploy` | 先停止再删除运行容器并下线；body `{removeVolumes:boolean}` |
 
 ## 6. 验证状态与下一步
 

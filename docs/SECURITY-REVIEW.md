@@ -5,6 +5,8 @@
 - **授权与边界**：用户明确要求在本机测试环境进行虚拟攻防。红队只访问分配给自己的 `127.0.0.1` demo 端口；蓝队只做只读源码审查或在专属 demo 端口验证防护。未对生产网络、真实路由器 `172.27.47.200` 的 live 实例或外部主机发起攻击流量。所有测试数据位于可丢弃的临时数据库。未进行大规模 DoS、持久化破坏或外网回连；XSS 证明只用无害的本地标记，不使用真实恶意载荷。
 - **子代理分工**：`red-api`（灰盒 API 渗透）、`red-web`（无头 Chrome 客户端攻防）、`blue-code`（防守源码审查与补丁复审）、`blue-controls`（防护控制/审计/并发实测）。主代理负责环境隔离、复核、修复与回归。
 
+> **2026-12-27 后续整改（优先于下文历史残余描述）：** 外部 Gemini 审计档 VULN-01～12 与多用户细粒度授权已落地，当前基线为后端 **142/142**、E2E **16/16**、生产构建无 source map，并通过隔离 VyOS VM 真实 Podman/nftables/加密落盘/Linux 0600/0700 复验。逐项映射、实测证据与剩余边界见 [AUDIT-REMEDIATION.md](AUDIT-REMEDIATION.md)。下文保留首轮演练历史，其中“Cookie Path=/”“缺省非浏览器写请求可无自定义头”“单一管理员角色静态模型”“Compose 明文保存”等旧描述已被本次整改替代；MFA/OIDC/SSO 等中长期路线仍未实现。
+
 ## 1. 结论
 
 演练发现的 **2 项高危、3 项中危/中高及多项低危问题均已修复并经过针对性复测**，包括真实上机验证过的凭据/数据隔离绕过、配置脱敏绕过、跨模式合成流量残留、持久客户端拒绝服务、状态机竞态和限流绕过。未发现可复现的 XSS、SQL 注入、跨角色越权或会话令牌泄露。
@@ -54,7 +56,7 @@
 
 ## 2.2 Podman、应用/插件、WireGuard、Tailscale 与 WoL 安全复核
 
-- **运行时权限**：容器引擎 socket（Podman rootful/rootless）本身是高权限管理面。Vantage 只允许管理员安装/卸载/删除及资源写操作，操作员仅启停/重启/查看日志，只读访客不可读日志。连接到不可信或被攻陷的 Podman socket 等价于容器宿主权限失陷；应使用专用低权限 Vantage 服务账号、rootless Podman socket、文件系统 ACL 和受信管理网。实时 TCP 默认拒绝，非回环明文需显式实验开关。
+- **运行时权限（已由整改升级）**：容器引擎 socket（Podman rootful/rootless）本身是高权限管理面。默认管理员全部；operator 仅托管容器/栈启停重启与日志；非托管容器读取/日志/启停/删除及镜像网络卷写、Compose 部署、VyOS apply 由管理员逐项授权，viewer 默认无附加权限。非管理员视图脱敏命令行凭据、宿主路径/引擎端点和 Tailscale 公网信息。连接到不可信或被攻陷的 Podman socket 等价于容器宿主权限失陷；应使用专用低权限 Vantage 服务账号、rootless Podman socket、文件系统 ACL 和受信管理网。实时 TCP 默认拒绝，非回环明文需显式实验开关。
 - **声明式插件边界**：`appManifestSchema.strict()` 拒绝未知字段，明确没有 privileged、host 网络、设备、任意 command/entrypoint、宿主路径 bind、compose、hooks、脚本或远程 UI 注入。仅命名卷、桥接端口、固定镜像引用；镜像名/路径/端口/env/卷路径均校验并去重。**镜像仍是会运行的第三方代码且并非强沙箱**；内置模板用滚动 tag 便于体验，生产建议固定 digest 并审查镜像来源。重新扫描仅管理员并写审计，坏清单跳过并报告。iStoreOS ipk/apk/LuCI/.run 不执行，结构不兼容证据见 [ISTORE-COMPATIBILITY.md](ISTORE-COMPATIBILITY.md)。
 - **密钥与命令边界**：App 安装的密码型 env 只随创建请求传给引擎，demo 不写入 SQLite，API/标签/审计只显示掩码；测试验证安装响应、应用列表、审计与持久化状态均不含测试密钥。`TailscaleService` 只执行固定无 shell 的 `status --json`，解析白名单字段，丢弃 PublicKey/PrivateKey/AuthKey 等。WoL 只发送固定 102 字节魔术包至 UDP 9，仅 admin/operator、每来源每分钟 10 次并审计；禁止组播/回环广播，无任意端口/载荷。
 - **WireGuard 私钥 hygiene**：本版不接收/创建/返回接口私钥或 PSK，只读配置里的私钥仅在内存派生公钥且不回显；Peer 公钥做 X25519 32 字节 Base64 校验，Allowed IPs/Endpoint/Keepalive 严格规范化，重复名称/公钥拒绝。编辑仅写受管叶子并保留 PSK/未知配置，仍走管理员应用/限时确认/回滚。公钥、Allowed IPs 与 Endpoint 对已登录只读用户可见，部署者应按运维人员范围控制账号。
@@ -66,15 +68,15 @@
 - **镜像拉取**：仅管理员可创建任务，引用限长300、小写仓库/tag或digest正则，拒绝空格、shell 元字符、附加字段；无用户输入命令、无 registry 凭据。任务 ID 为服务端随机 UUID，查询限 admin/operator；相同引用活动任务合并，最近最多50条。错误由适配器脱敏且 API 仅返回截断的简短消息；进度通过白名单数值映射，不向前端注入引擎原始对象。演示不访问网络；真实拉取只发送固定 Docker/Podman compat `/images/create` 编码参数。
 - **占用与健康**：实时占用仅由引擎 Size/SizeRw/UsageData 推导，未知项 flags 明示，不以 0 或宿主容量冒充；健康只读引擎状态，不增加可被滥用为 SSRF 的任意 URL 主动探测。demo 合成占用/健康在 UI 标注模拟。
 - **Compose 安全子集**：YAML 最大128KB、唯一键、拒绝解析警告/歧义、使用 `yaml` 安全核心 schema，`toJS` 限别名；不使用 `eval`/JS 对象反序列化/`dangerouslySetInnerHTML`。顶层/服务/网络/卷字段白名单，`privileged`、host namespace、capabilities、设备、security_opt、构建、extends、宿主 bind、外部卷、driver_opts、非 bridge/local 驱动等直接拒绝。端口仅固定数字，名称/长度/必填/重复/环依赖/引用完整性全部校验；保留 `vantage.*` 标签防篡改归属。`command/entrypoint/healthcheck` 只在目标容器内运行，不经 Vantage 宿主 shell。Compose 仍等同管理员可运行容器镜像，必须信任镜像并最小权限。
-- **权限与敏感信息**：部署/重新部署/下线/镜像拉取仅 admin；栈查看/生命周期、拉取进度、容器日志为 admin/operator；viewer 不返回 Compose 定义。Compose env 可能含密码，需保留定义用于回看/重部署，因此明文保存于本机 SQLite，界面/文档明确警示；审计只记录栈名、服务/卷数量和状态，不记录 env 值。示例中的数据库密码是需修改的占位值；测试确认审计与资源占用不含测试密钥。商店密码 env 仍不回显、不写 SQLite。
+- **权限与敏感信息（已由整改升级）**：默认 admin 拥有全部；operator 默认仅 `containers.managed.operate`，非托管容器权限、Compose 原始 YAML/部署、VyOS apply 需显式授权；viewer 默认无附加权限，仅个别低风险项可授予。Compose 定义只向 admin 或 `compose.yaml.read` 返回，配置 `VANTAGE_DATA_KEY` 后以 AES-256-GCM 加密落盘（历史明文可读并按首次保存升级）；未配置 key 时仍为明文兼容，旧明文页/WAL 残留需轮换密钥或重建库。审计不记录 env。示例占位密码必须修改，否则拒绝部署。商店密码 env 仍不回显、不写 SQLite。详见 [AUDIT-REMEDIATION.md](AUDIT-REMEDIATION.md)。
 - **编排回滚与资源**：部署前预检端口/名称冲突；中途失败仅回滚本次新建容器/卷/网络，保留 failed 定义与安全 lastError；重新部署先校验新 YAML，无效不中断旧栈；下线默认保留命名卷，显式勾选才删除。固定 `vantage-stack-*` 命名并限制长度，避免误删其它卷；栈容器不计入商店已安装应用。默认保留网络/卷是数据保护设计，不把“下线”等同于清空持久化数据。
 - **真实验收与边界**：除 demo/浏览器与49项 mock 外，2026-12-27在隔离 VyOS VM 的 rootful Podman 5.8.8 通过 SSH 加密隧道真实验证拉取、真实健康状态、Compose 部署/停止/启动/下线、占用与运行中容器安全删除。测试中发现并修复 Podman 运行中容器不能直接删除（现先 stop 再 remove）、兼容列表缺少 health（仅对 Vantage 托管运行容器补充 inspect）、实时端口名称映射导致 webUrl 为空。验收后测试 VM 已删除测试镜像/容器/卷/网络并停止临时 Podman API，恢复临时 DNS/默认路由；未访问生产。真实 VM 的 rootless bridge 因缺少 pasta 未通过，且 conmon 宿主端口转发超时，rootful Compose 真实证据不包含所有模板的公网端口可达性；生产前仍需按实际 rootless/rootful 网络与 SQLite 权限验收。
 
 ## 4. 残余风险与部署建议
 
 1. **演示弱口令（已接受，仅 demo）**：按用户要求本机便捷登录为 `admin/admin`，另两账号仍为内置公开演示口令。它们可被 `/api/meta` 或登录页取得，且现在仍受全局限流；这**不是生产凭据**。demo 默认只监听回环，非回环远程模式必须显式开关并替换全部密码。live 模式完全忽略这些账号，仍要求至少 12 位管理员密码。
-2. **限流可用性权衡**：单来源对管理员错密 5 次会锁该来源的新登录 15 分钟（共享 NAT 出口的所有用户受影响）；分布式来源累计 20 次可触发全局账号保护。已有管理员会话不被撤销，等待 15 分钟或重启服务可清空内存计数。对高可用生产入口，建议放在受信反向代理后按真实客户端限速、启用告警并保留带外恢复；如安全策略不接受硬锁定，可在部署层调整/移除账号全局门限并配合 MFA/网络 ACL（本版本未内置 MFA）。
-3. **缺失 Origin 的非浏览器请求**：带错误 `Origin` 被拒；不携带 `Origin` 但为 `application/json` 的脚本请求被接受以保持 API 可用。现代浏览器跨站 JSON 请求需 CORS 预检（未启用 CORS），Cookie 又为 `SameSite=Strict`，因此未证明可利用。若组织要求强制 Origin 或 CSRF token，建议在反向代理统一注入/校验额外头或后续版本引入显式 API 凭据。
+2. **限流可用性权衡**：单来源对管理员错密 5 次会锁该来源的新登录 15 分钟（共享 NAT 出口的所有用户受影响）；分布式来源累计 20 次可触发全局账号保护。已有管理员会话不被撤销，等待 15 分钟或重启服务可清空内存计数。对高可用生产入口，建议放在受信反向代理后按真实客户端限速、启用告警并保留带外恢复；本版限流键使用不可伪造 socket 对端（忽略 XFF），因此反代后用户会共享代理桶，需要代理层按真实客户端限流。如安全策略不接受硬锁定，可在部署层调整/移除账号全局门限并配合 MFA/网络 ACL（本版本未内置 MFA）。
+3. **CSRF（整改后）**：带错误 `Origin` 仍被拒；所有非机器 Bearer 写请求（含 DELETE 和无 Origin）默认还必须带 `X-Vantage-Client: web`，前端 `api()`/下载统一携带。`CSRF_REQUIRE_HEADER=false` 仅为兼容旧脚本的显式降级，不建议生产关闭。机器 ingest 以独立 Bearer 认证并限流，不使用 Cookie。自定义头不是抗恶意脚本的 token，而是阻止跨站简单表单/DELETE 的纵深措施；高危生产环境仍建议逆代 TLS/HSTS、网络 ACL 与 MFA。
 4. **遥测信任边界**：NetFlow v5 本身无认证，来源白名单只能降低误收/伪造，不能抵御能伪造源地址的链路攻击者；UDP 端口仍须由主机防火墙限制在管理/路由网段。HTTP ingest bearer 令牌一旦泄露可被重放灌入记录（有严格 schema、时间窗、每批 500 条上限，但无幂等去重）；请用 HTTPS、长随机令牌、最小权限采集器主机并定期轮换。
 5. **浏览器缓存与样式**：CSP `script-src 'self'` 较严格，但 React 内联样式需要 `style-src 'unsafe-inline'`；未使用 nonce 或 hash 白名单。脚本侧仍只有 `script-src 'self'`。HTTP 回环测试 Cookie 无 `Secure`、无 HSTS 属预期，HTTPS 远程部署必须设 `COOKIE_SECURE=true` 并经可信代理。
 6. **未覆盖范围**：本次动态攻击针对 demo mode，未对 live VyOS 连接器、真实 TLS 终止、SOC 告警系统或长期资源耗尽进行红队测试；live 的代码审查与真实设备功能验收是两项互补证据，不等同于对物理硬件的安全认证。

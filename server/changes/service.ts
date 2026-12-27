@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { AppConfig } from '../config';
 import type { Db } from '../db';
-import { AppError } from '../errors';
+import { AppError, errorMessage } from '../errors';
 import type { AuditTrail } from '../audit/trail';
 import type { RouterService } from '../routers/types';
 import type { ChangeAction, StoredChange } from './types';
@@ -36,6 +36,7 @@ export class ChangeService {
   private readonly config: AppConfig;
   private readonly timers = new Map<string, NodeJS.Timeout>();
   private tail: Promise<void> = Promise.resolve();
+  private recovery: Promise<void> | null = null;
 
   constructor(db: Db, router: RouterService, trail: AuditTrail, config: AppConfig) {
     this.db = db;
@@ -59,23 +60,95 @@ export class ChangeService {
     }
   }
 
+  /**
+   * Recovers unconfirmed changes left behind by a previous process. Live rollback verification
+   * can poll the router for up to 120 seconds, so live recovery reserves the exclusive change
+   * lock, runs in the background, and lets `initialize()` return promptly for app.listen().
+   * Demo snapshot reverts never poll the network, so they are awaited as before.
+   */
   async initialize(): Promise<void> {
-    const pending = this.db.prepare("SELECT * FROM changes WHERE status = 'pending_confirm'").all() as unknown as ChangeRow[];
-    for (const row of pending) {
-      const stored = this.rowToStored(row);
-      try {
-        await this.router.revertChange(stored, row.snapshot_json);
-      } catch {
-        // The record is still marked reverted so an operator can inspect what happened.
-      }
-      this.db
-        .prepare("UPDATE changes SET status = 'reverted', resolved_at = ?, note = ? WHERE id = ?")
-        .run(Date.now(), '服务重启时未确认，已自动回滚到应用前配置', row.id);
+    let run = this.recovery;
+    if (!run) {
+      run = this.exclusive(() => this.recoverPending());
+      this.recovery = run;
+      const clear = (): void => {
+        if (this.recovery === run) this.recovery = null;
+      };
+      run.then(clear, clear);
+    }
+    if (this.router.mode === 'live') {
+      // The lock is already reserved on `tail`; queued stage/apply calls wait behind it.
+      // Observe background failures so they are logged and audited instead of unhandled.
+      run.catch((error) => this.reportRecoveryFailure(error));
+      // Yield at most one event-loop turn: an empty queue or immediately failing revert is
+      // already reflected in the database when initialize() resolves, while a real VyOS
+      // rollback poll keeps running in the background under the exclusive lock.
+      const settled = run.then(
+        () => undefined,
+        () => undefined,
+      );
+      await Promise.race([settled, new Promise<void>((resolve) => setImmediate(resolve))]);
+      return;
+    }
+    await run;
+  }
+
+  /** Resolves once any background startup recovery has settled. Never rejects; failures are audited. */
+  async whenIdle(): Promise<void> {
+    const pending = this.recovery;
+    if (!pending) return;
+    try {
+      await pending;
+    } catch {
+      // reportRecoveryFailure already logged and audited the error.
+    }
+  }
+
+  private reportRecoveryFailure(error: unknown): void {
+    const message = errorMessage(error);
+    process.stderr.write(`[vantage] pending change recovery failed: ${message}\n`);
+    try {
       this.trail.log({
         actorName: '系统',
         action: 'change.reverted',
-        target: row.title,
-        detail: '服务重启时发现未确认的变更，已自动回滚',
+        target: '服务重启恢复未确认变更',
+        result: 'failure',
+        detail: `服务重启恢复未确认变更时出现未处理异常，请立即通过带外通道（SSH/串口/本地控制台）检查路由器：${message}`,
+      });
+    } catch (auditError) {
+      process.stderr.write(`[vantage] failed to audit recovery failure: ${errorMessage(auditError)}\n`);
+    }
+  }
+
+  private async recoverPending(): Promise<void> {
+    const pending = this.db.prepare("SELECT * FROM changes WHERE status = 'pending_confirm'").all() as unknown as ChangeRow[];
+    for (const row of pending) {
+      const stored = this.rowToStored(row);
+      let note = '服务重启时未确认，已自动回滚到应用前配置';
+      let result: 'success' | 'failure' = 'success';
+      let detail = '服务重启时发现未确认的变更，已自动回滚';
+      try {
+        await this.router.revertChange(stored, row.snapshot_json);
+      } catch (error) {
+        // The record is still marked reverted so an operator can inspect what happened, but the
+        // rollback could not be verified and must never be reported as a successful recovery.
+        note =
+          '服务重启时发现未确认变更，自动回滚核对异常：' +
+          errorMessage(error) +
+          '。未能确认路由器已恢复到应用前配置，请立即通过带外通道（SSH/串口/本地控制台）检查设备。';
+        result = 'failure';
+        detail = note;
+      }
+      const updated = this.db
+        .prepare("UPDATE changes SET status = 'reverted', resolved_at = ?, note = ? WHERE id = ? AND status = 'pending_confirm'")
+        .run(Date.now(), note, row.id);
+      if (updated.changes !== 1) continue;
+      this.trail.log({
+        actorName: '系统',
+        action: 'change.reverted',
+        target: stored.title,
+        result,
+        detail,
       });
     }
   }

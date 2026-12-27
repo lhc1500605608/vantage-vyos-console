@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api, errorMessage } from '../api';
 import type { AuthInfo, Meta, SessionUser } from '../../shared/types';
 
@@ -43,6 +43,43 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const handleUnauthorized = () => setUser(null);
     window.addEventListener('vantage:unauthorized', handleUnauthorized);
     return () => window.removeEventListener('vantage:unauthorized', handleUnauthorized);
+  }, []);
+
+  const userRef = useRef<SessionUser | null>(user);
+  userRef.current = user;
+
+  // Grants, role changes and session revocations take effect server-side immediately; keep the
+  // permission-aware UI in sync without forcing the user to sign out and back in.
+  useEffect(() => {
+    let cancelled = false;
+    const syncUser = async () => {
+      if (document.visibilityState === 'hidden') return;
+      const previous = userRef.current;
+      try {
+        const info = await api<AuthInfo>('/auth/me');
+        if (cancelled || userRef.current !== previous) return;
+        if (info.user?.id !== previous?.id || info.user?.role !== previous?.role || info.user?.enabled !== previous?.enabled) {
+          setUser(info.user);
+          return;
+        }
+        if (info.user && previous && info.user.permissions.join('|') !== previous.permissions.join('|')) {
+          setUser(info.user);
+        }
+      } catch {
+        // Keep the last known session view; a real 401 is handled by the unauthorized event.
+      }
+    };
+    const onFocus = () => { void syncUser(); };
+    const onVisibility = () => { if (document.visibilityState === 'visible') void syncUser(); };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+    const timer = window.setInterval(() => { void syncUser(); }, 20000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, []);
 
   const login = useCallback(async (username: string, password: string) => {

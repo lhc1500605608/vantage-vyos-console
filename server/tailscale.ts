@@ -1,4 +1,6 @@
 import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { posix, win32 } from 'node:path';
 import type {
   OperatingMode,
   TailscaleBackendState,
@@ -110,6 +112,49 @@ export interface TailscaleOptions {
   timeoutMs: number;
 }
 
+export interface TailscaleExecutableOptions {
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+  fileExists?: (candidate: string) => boolean;
+}
+
+const BARE_EXECUTABLE_NAME = /^[A-Za-z0-9._-]+$/;
+
+function isBareExecutableName(value: string): boolean {
+  return BARE_EXECUTABLE_NAME.test(value) && value !== '.' && value !== '..';
+}
+
+function windowsDirectory(value: string | undefined, fallback: string): string {
+  const dir = value?.trim() ?? '';
+  if (!dir || dir.length > 260 || /[\0\r\n]/.test(dir) || !win32.isAbsolute(dir)) return fallback;
+  return dir;
+}
+
+/** Resolve the Tailscale CLI to an absolute path. Explicit absolute TAILSCALE_BIN wins; bare names only search fixed system directories, never PATH. */
+export function resolveTailscaleExecutable(configuredBin: string, options: TailscaleExecutableOptions = {}): string | null {
+  if (!configuredBin || configuredBin.length > 260 || /[\0\r\n]/.test(configuredBin)) return null;
+  const bin = configuredBin.trim();
+  if (!bin) return null;
+  const platform = options.platform ?? process.platform;
+  const env = options.env ?? process.env;
+  const fileExists = options.fileExists ?? existsSync;
+  const paths = platform === 'win32' ? win32 : posix;
+  if (paths.isAbsolute(bin)) return bin;
+  if (!isBareExecutableName(bin)) return null;
+  const candidates: string[] = [];
+  if (platform === 'win32') {
+    const fileName = /\.exe$/i.test(bin) ? bin : `${bin}.exe`;
+    const systemRoot = windowsDirectory(env.SystemRoot || env.windir, 'C:\\Windows');
+    const programRoot = windowsDirectory(env.ProgramFiles || env.ProgramW6432, 'C:\\Program Files');
+    candidates.push(win32.join(systemRoot, 'System32', fileName), win32.join(programRoot, 'Tailscale', fileName));
+  } else if (platform === 'darwin') {
+    for (const dir of ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin']) candidates.push(posix.join(dir, bin));
+  } else {
+    for (const dir of ['/usr/bin', '/usr/local/bin', '/bin', '/usr/sbin', '/sbin', '/snap/bin']) candidates.push(posix.join(dir, bin));
+  }
+  return candidates.find((candidate) => paths.isAbsolute(candidate) && fileExists(candidate)) ?? null;
+}
+
 /** Read-only Tailscale integration. Live mode only runs the fixed command `tailscale status --json` on the console host. */
 export class TailscaleService {
   constructor(private readonly options: TailscaleOptions) {}
@@ -125,15 +170,24 @@ export class TailscaleService {
     if (!this.options.bin || this.options.bin.length > 260 || /[\0\r\n]/.test(this.options.bin)) {
       return { ...base, error: 'TAILSCALE_BIN 配置无效。' };
     }
+    const bin = this.options.bin.trim();
+    const isAbsolute = (process.platform === 'win32' ? win32 : posix).isAbsolute(bin);
+    if (!bin || (!isAbsolute && !isBareExecutableName(bin))) {
+      return { ...base, error: 'TAILSCALE_BIN 配置无效：请指定可执行文件绝对路径或命令名。' };
+    }
+    const executable = resolveTailscaleExecutable(bin);
+    if (!executable) {
+      return { ...base, error: '控制台主机未找到 tailscale 命令，可能未安装或不在标准系统目录；请通过 TAILSCALE_BIN 指定可执行文件绝对路径。' };
+    }
     const outcome = await new Promise<{ stdout: string; error: NodeJS.ErrnoException | null; timedOut: boolean }>((resolve) => {
-      execFile(this.options.bin, ['status', '--json'], { timeout: this.options.timeoutMs, windowsHide: true, maxBuffer: 2 * 1024 * 1024, encoding: 'utf8' }, (error, stdout) => {
+      execFile(executable, ['status', '--json'], { timeout: this.options.timeoutMs, windowsHide: true, maxBuffer: 2 * 1024 * 1024, encoding: 'utf8' }, (error, stdout) => {
         const failure = error as (NodeJS.ErrnoException & { killed?: boolean; signal?: string | null }) | null;
         resolve({ stdout: String(stdout ?? ''), error: failure, timedOut: Boolean(failure && (failure.killed || failure.signal === 'SIGTERM' || failure.code === 'ETIMEDOUT')) });
       });
     });
     if (outcome.error) {
       const code = outcome.error.code;
-      const error = outcome.timedOut ? 'Tailscale 状态查询超时。' : code === 'ENOENT' ? '控制台主机未找到 tailscale 命令，可能未安装或未加入 PATH。' : code === 'EACCES' ? '无权执行 tailscale 命令或访问 tailscaled socket。' : '无法从本机 tailscaled 读取状态（需要已登录且守护进程正在运行）。';
+      const error = outcome.timedOut ? 'Tailscale 状态查询超时。' : code === 'ENOENT' ? '控制台主机未找到 tailscale 命令，可能未安装；请检查 TAILSCALE_BIN 绝对路径。' : code === 'EACCES' ? '无权执行 tailscale 命令或访问 tailscaled socket。' : '无法从本机 tailscaled 读取状态（需要已登录且守护进程正在运行）。';
       return { ...base, error };
     }
     try {

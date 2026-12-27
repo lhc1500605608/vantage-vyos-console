@@ -25,7 +25,9 @@ export class TestClient {
 
   async request<T = any>(path: string, options: RequestOptions = {}): Promise<ApiResponse<T>> {
     const method = options.method ?? 'GET';
-    const headers: Record<string, string> = { ...(options.headers ?? {}) };
+    // Mirror the browser client: every API request carries the custom client header. Tests can
+    // override it (for example with an empty value) to exercise CSRF rejection.
+    const headers: Record<string, string> = { 'X-Vantage-Client': 'web', ...(options.headers ?? {}) };
     let body: string | undefined;
     if (options.rawBody !== undefined) {
       body = options.rawBody;
@@ -46,7 +48,7 @@ export class TestClient {
         }
       }
     }
-    if (method === 'POST' && path === '/auth/logout') this.cookie = '';
+    if (method === 'POST' && path === '/auth/logout' && response.status === 200) this.cookie = '';
     const text = await response.text();
     let parsed: unknown;
     try {

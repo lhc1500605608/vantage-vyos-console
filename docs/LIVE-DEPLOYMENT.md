@@ -23,7 +23,8 @@ PORT=8787
 DATA_DIR=/var/lib/vantage
 
 VYOS_API_URL=https://192.0.2.10
-VYOS_API_KEY=replace-with-a-long-random-api-key
+# 必须替换为实际随机密钥；公开示例占位串会被拒绝启动
+VYOS_API_KEY=<random-lab-api-key-at-least-24-chars>
 # 仅当使用实验性自签证书且已评估风险时：
 # VYOS_TLS_INSECURE=false
 # VYOS_TIMEOUT_MS=15000
@@ -34,11 +35,20 @@ ROUTER_SITE=上海总部
 # CONFIRM_SECONDS=90
 
 DASHBOARD_ADMIN_USER=admin
-DASHBOARD_ADMIN_PASSWORD=use-a-long-random-password-here
+# 至少 12 位；不要使用 use-a-long-random-password-here 等占位串
+DASHBOARD_ADMIN_PASSWORD=<random-admin-password-at-least-12-chars>
+
+# Compose 定义静态加密（32 字节 hex/base64 或 >=16 字符强口令；独立备份此密钥）
+VANTAGE_DATA_KEY=<64-hex-characters-or-strong-passphrase>
+# 独立 HTTPS 主机名，用于生成应用打开链接（仅小写主机名/IP，不带协议/端口）
+CONTAINER_PUBLIC_HOST=vantage.example.internal
+# 新安装容器默认只绑定回环；只有明确需要局域网暴露时才修改
+CONTAINER_DEFAULT_BIND_IP=127.0.0.1
 
 # 经 HTTPS 反向代理对外时：
 COOKIE_SECURE=true
 TRUST_PROXY=true
+# 浏览器/脚本写请求默认需带 X-Vantage-Client: web；保留默认 true
 
 # 可选遥测入口
 # NETFLOW_PORT=2055
@@ -225,7 +235,7 @@ WantedBy=multi-user.target
 - 网络诊断在实时模式由 Vantage 控制台主机执行，不是 VyOS 路由器本地 op-mode：Ping/Traceroute 依赖主机系统命令，结果受主机网络位置、防火墙、DNS 与路由影响，不能据此断言路由器本机视角一定相同。仅管理员/操作员可调用，输入严格限制为 IP/主机名，原生探测不调用 shell，结果写入审计。
 - 流量审计不是 DPI 引擎：它负责存储、检索、聚合、展示与导出归一化流记录；域名、应用识别、风险与情报命中依赖外部数据源。
 - 实时模式的规则状态（命中次数、字节、最近命中时间）不读取；显示为空或 `null`，不会模拟。
-- 认证为本地账号 + 会话 Cookie；尚未提供 MFA、OIDC / LDAP / RADIUS 单点登录。演示模式默认 `admin/admin` 仅为本机便捷测试；实时模式不继承演示账号，仍要求至少 12 位管理员密码。攻防演练的修复与残余风险见[安全审查报告](SECURITY-REVIEW.md)。
+- 认证为本地多用户账号 + 会话 Cookie（`Path=/api; HttpOnly; SameSite=Strict`）；管理员可通过 `/admin/users` 创建/停用用户、分配角色与细粒度容器/Compose/apply 授权。正常 live 重启保留自定义用户与会话，仅 demo→live 迁移清除旧演示账号。尚未提供 MFA、OIDC / LDAP / RADIUS 单点登录。实时模式至少 12 位引导管理员密码，公开示例占位串会被拒绝。攻防演练与后续整改见[安全审查报告](SECURITY-REVIEW.md)、[审计整改报告](AUDIT-REMEDIATION.md)。
 - 仅对单一控制台事务提供应用前校验；未实现路由器级配置锁或与外部变更管理系统的分布式锁。
 - 未做多实例高可用：SQLite 与本地会话存储面向单实例部署。若需多副本，需要外置数据库与会话存储改造。
 
@@ -257,7 +267,7 @@ export PODMAN_HOST="unix://${XDG_RUNTIME_DIR}/podman/podman.sock"
 
 - Docker 商店 `/apps` 用 `imagePresent/imageSizeBytes` 对比引擎本地镜像，手动拉取 `POST /api/images/pull` 走同一 Podman 兼容 `/images/create` 流；只支持公开镜像，不含私有 registry 登录。拉取任务保存在内存，Vantage 重启不会恢复进度，但镜像由 Podman 持久化。真实网络耗时/失败取决于 registry、磁盘、架构和 rate limit。
 - Podman 管理 `/containers` 的占用来自实际引擎：Docker/Podman `/containers/json?size=1` 支持程度随版本而变，不支持时只把 `containersWritableKnown` 标 false；卷 UsageData 未报告时 UI 显示未知，合计仅指已知项。健康状态来自引擎 HEALTHCHECK/Status，不额外发任意 HTTP 探针。
-- Compose 栈 `/api/stacks` 原生调用 Podman 兼容适配器创建容器/网络/卷，不运行宿主 Compose CLI。实时部署会拉取缺失镜像并按依赖顺序启动；创建多个服务时等待拉取/启动可能超过默认30秒，配置足够大的 `CONTAINER_ENGINE_TIMEOUT_MS` 并先在隔离主机验证。Compose 定义（含 environment 中的密码占位/敏感值）明文保存在 Vantage SQLite `container.stacks.v1`，请保护数据库和备份；默认下线保留命名卷，只有显式 `removeVolumes:true` 才删除。实时路径已用隔离 VyOS VM 的 rootful Podman 5.8.8 验证拉取、真实健康检查、Compose 生命周期与删除修复；未在生产环境验证。真实 Podman 的兼容列表不返回 health 时，Vantage 会对带 `vantage.*` 标签的运行中容器补充 inspect。实时 CPU/内存仍不采集显示为未知，不伪造。
+- Compose 栈 `/api/stacks` 原生调用 Podman 兼容适配器创建容器/网络/卷，不运行宿主 Compose CLI。实时部署会拉取缺失镜像并按依赖顺序启动；创建多个服务时等待拉取/启动可能超过默认30秒，配置足够大的 `CONTAINER_ENGINE_TIMEOUT_MS` 并先在隔离主机验证。Compose 定义（含 environment 中的密码）保存在 Vantage SQLite `container.stacks.v1`；强烈建议配置 `VANTAGE_DATA_KEY`，新保存的定义会以 AES-256-GCM `enc:v1` 加密，POSIX 下数据库/WAL/SHM 自动 `0600`、目录 `0700`。未配置 key 时为明文兼容；启用 key 前已有的明文页/WAL/备份不会自动擦除，应轮换旧秘密或重建库，密钥需独立备份且丢失不可恢复。默认下线保留命名卷，只有显式 `removeVolumes:true` 才删除。新安装/Compose 隐式端口默认只绑定 `127.0.0.1`；显式 `0.0.0.0` 在软路由上可能经 PREROUTING DNAT 绕过 VyOS INPUT，必须确认策略。示例占位密码未改会拒绝部署。真实 VM nftables 已验证回环绑定。实时路径已用隔离 VyOS VM 的 rootful Podman 5.8.8 验证拉取、真实健康检查、Compose 生命周期与删除修复；未在生产环境验证。真实 Podman 的兼容列表不返回 health 时，Vantage 会对带 `vantage.*` 标签的运行中容器补充 inspect。实时 CPU/内存仍不采集显示为未知，不伪造。
 
 ### WireGuard（已对隔离 VyOS 2026.11 实测）
 
@@ -284,7 +294,7 @@ export PODMAN_HOST="unix://${XDG_RUNTIME_DIR}/podman/podman.sock"
 | --- | --- |
 | 启动立即退出，提示需要环境变量 | 实时模式必须配置 `VYOS_API_URL`、`VYOS_API_KEY`、至少 12 位的 `DASHBOARD_ADMIN_PASSWORD` |
 | 登录后页面提示 API 错误 | 检查 Vantage 主机到 VyOS HTTPS 端口的网络、证书信任、API Key；查看服务端日志（不会记录密钥） |
-| 浏览器写操作返回 `CSRF_FAILED` | 通过反向代理时确认保留原始 Host、`X-Forwarded-Proto`，且 `TRUST_PROXY=true` 只在可信代理后开启 |
+| 浏览器写操作返回 `CSRF_FAILED` | 浏览器客户端必须由官方前端发送 `X-Vantage-Client: web`；自行编写脚本/curl 除机器 Bearer ingest 外，POST/PUT/DELETE 均加此头。经反代时确认保留原始 Host、`X-Forwarded-Proto`，且 `TRUST_PROXY=true` 只在可信代理后开启 |
 | 登录后立刻掉线 | HTTPS 部署需 `COOKIE_SECURE=true`；检查代理是否正确传递 HTTPS；检查系统时间 |
 | 页面有配置但流量 / 审计为空 | 实时模式不模拟遥测；配置 `NETFLOW_PORT` 或 `INGEST_TOKEN` 接入真实数据 |
 | 防火墙某条规则看不到 | 可能是不支持的 action（如 `continue`）或结构；界面会给出解析提示。该规则编号仍被保留，不会被新规则覆盖 |

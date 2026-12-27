@@ -20,8 +20,10 @@ import {
 import { Badge, ConfirmDialog, EmptyState, ErrorState, LoadingState, Modal, Notice, Spinner } from './ui';
 import { api, errorMessage } from '../api';
 import { useApi } from '../hooks/useApi';
+import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { cx, formatBytes, formatCount, formatDateTime } from '../lib/format';
+import { hasPermission } from '../../shared/permissions';
 import type {
   ComposeServiceStatus,
   ComposeStack,
@@ -34,7 +36,6 @@ import type {
 } from '../../shared/types';
 
 export interface ComposePanelProps {
-  canAdmin: boolean;
   onCountChange?: (count: number | null) => void;
 }
 
@@ -126,10 +127,15 @@ function stackNameError(name: string): string | null {
   return null;
 }
 
-export function ComposePanel({ canAdmin, onCountChange }: ComposePanelProps) {
+export function ComposePanel({ onCountChange }: ComposePanelProps) {
   const toast = useToast();
+  const { user } = useAuth();
+  const canOperate = hasPermission(user, 'containers.managed.operate');
+  const canReadYaml = hasPermission(user, 'compose.yaml.read');
+  const canDeploy = hasPermission(user, 'compose.deploy');
+  const canEditExisting = canDeploy && canReadYaml;
   const { data, error, loading, refreshing, refetch } = useApi<ComposeStackData>('/stacks', { refreshMs: 15000 });
-  const examplesApi = useApi<ComposeExamplesResponse>('/stacks/examples', { enabled: canAdmin });
+  const examplesApi = useApi<ComposeExamplesResponse>('/stacks/examples', { enabled: canDeploy });
   const stacks = data?.stacks ?? [];
   const examples = examplesApi.data?.examples ?? [];
   const simulated = Boolean(data && (data.mode === 'demo' || data.engine.simulated || data.engine.engine === 'simulated'));
@@ -151,7 +157,7 @@ export function ComposePanel({ canAdmin, onCountChange }: ComposePanelProps) {
   const stackBusyRef = useRef<Set<string>>(new Set());
 
   const runStackAction = async (stack: ComposeStack, action: StackAction) => {
-    if (!engineReady || stackBusyRef.current.has(stack.name)) return;
+    if (!canOperate || !engineReady || stackBusyRef.current.has(stack.name)) return;
     stackBusyRef.current.add(stack.name);
     setStackBusy((prev) => ({ ...prev, [stack.name]: action }));
     try {
@@ -177,14 +183,14 @@ export function ComposePanel({ canAdmin, onCountChange }: ComposePanelProps) {
   const downBusyRef = useRef(false);
 
   const openDown = (stack: ComposeStack) => {
-    if (!canAdmin || !engineReady || stackBusyRef.current.has(stack.name)) return;
+    if (!canDeploy || !engineReady || stackBusyRef.current.has(stack.name)) return;
     setRemoveStackVolumes(false);
     setDownTarget(stack);
   };
 
   const handleDown = async () => {
     const target = downTarget;
-    if (!target || !canAdmin || downBusyRef.current) return;
+    if (!target || !canDeploy || downBusyRef.current) return;
     downBusyRef.current = true;
     setDownBusy(true);
     const remove = removeStackVolumes && target.volumes.length > 0;
@@ -226,7 +232,7 @@ export function ComposePanel({ canAdmin, onCountChange }: ComposePanelProps) {
   const editorBusy = validating || saving;
 
   const openDeploy = () => {
-    if (!canAdmin || !engineReady) return;
+    if (!canDeploy || !engineReady) return;
     setEditTarget(null);
     setStackName('');
     setDescription('');
@@ -239,7 +245,8 @@ export function ComposePanel({ canAdmin, onCountChange }: ComposePanelProps) {
   };
 
   const openEdit = (stack: ComposeStack) => {
-    if (!canAdmin || !engineReady || stackBusyRef.current.has(stack.name)) return;
+    if (!canEditExisting || !engineReady || stackBusyRef.current.has(stack.name)) return;
+    if (stack.composeYaml === null) return;
     setEditTarget(stack);
     setStackName(stack.name);
     setDescription(stack.description);
@@ -250,6 +257,20 @@ export function ComposePanel({ canAdmin, onCountChange }: ComposePanelProps) {
     setEditorOpen(true);
     if (examplesApi.error) examplesApi.refetch();
   };
+
+  const openViewYaml = (stack: ComposeStack) => {
+    if (!canReadYaml || stack.composeYaml === null || stackBusyRef.current.has(stack.name)) return;
+    setEditTarget(stack);
+    setStackName(stack.name);
+    setDescription(stack.description);
+    setComposeYaml(stack.composeYaml);
+    setSelectedExample(null);
+    setValidation(null);
+    setFormError(null);
+    setEditorOpen(true);
+  };
+
+  const readOnlyEditor = editorOpen && Boolean(editTarget) && !canDeploy;
 
   const closeEditor = () => {
     if (!editorBusyRef.current) setEditorOpen(false);
@@ -275,7 +296,7 @@ export function ComposePanel({ canAdmin, onCountChange }: ComposePanelProps) {
   };
 
   const handleValidate = async () => {
-    if (!canAdmin || editorBusyRef.current) return;
+    if (!canDeploy || readOnlyEditor || editorBusyRef.current) return;
     const input = readEditorInputs();
     if (input.error) {
       setValidation(null);
@@ -299,7 +320,7 @@ export function ComposePanel({ canAdmin, onCountChange }: ComposePanelProps) {
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!canAdmin || editorBusyRef.current) return;
+    if (!canDeploy || readOnlyEditor || editorBusyRef.current) return;
     const input = readEditorInputs();
     if (input.error) {
       setValidation(null);
@@ -307,6 +328,7 @@ export function ComposePanel({ canAdmin, onCountChange }: ComposePanelProps) {
       return;
     }
     const target = editTarget;
+    if (target && !canReadYaml) return;
     editorBusyRef.current = true;
     setFormError(null);
     try {
@@ -354,7 +376,7 @@ export function ComposePanel({ canAdmin, onCountChange }: ComposePanelProps) {
   const logSeq = useRef(0);
 
   const fetchServiceLogs = async (service: ComposeServiceStatus, reset: boolean) => {
-    if (!service.containerId) return;
+    if (!canOperate || !service.containerId) return;
     const seq = logSeq.current + 1;
     logSeq.current = seq;
     setLogLoading(true);
@@ -373,7 +395,7 @@ export function ComposePanel({ canAdmin, onCountChange }: ComposePanelProps) {
   };
 
   const openServiceLogs = (service: ComposeServiceStatus) => {
-    if (!service.containerId) return;
+    if (!canOperate || !service.containerId) return;
     setLogTarget(service);
     void fetchServiceLogs(service, true);
   };
@@ -393,6 +415,12 @@ export function ComposePanel({ canAdmin, onCountChange }: ComposePanelProps) {
       <Notice tone="info" compact title="原生 Compose 安全子集 · 不调用宿主命令、不经 Shell">
         Vantage 在受控容器后端上直接解析并编排 Compose 定义，不调用宿主 docker / podman compose 命令，也不经过 shell。仅支持 services（image / ports / environment / volumes / restart / command / entrypoint / healthcheck / depends_on / networks / labels）、命名卷与 bridge 网络；禁止 privileged、host 网络、宿主目录绑定与设备映射。栈定义与环境变量会存入 Vantage SQLite，请视为敏感运维配置。{simulated ? ' 当前为演示模式：部署、启停与下线只修改模拟状态，不操作真实容器。' : ''}
       </Notice>
+
+      {!canReadYaml && (
+        <Notice tone="info" compact title="原始 Compose YAML 已隐藏">
+          当前账号未获“读取 Compose 原始 YAML”权限，服务端不会向浏览器下发原始定义（其中可能包含环境变量密钥）。下方仅展示服务、状态、端口、网络与命名卷摘要。
+        </Notice>
+      )}
 
       {loading && !data && <LoadingState label="正在读取 Compose 栈…" rows={3} />}
       {error && !data && <ErrorState message={error} onRetry={refetch} />}
@@ -449,7 +477,7 @@ export function ComposePanel({ canAdmin, onCountChange }: ComposePanelProps) {
               <button type="button" className="btn btn-secondary btn-sm" onClick={refetch} disabled={refreshing || loading}>
                 <RefreshCw size={14} className={refreshing ? 'spin' : undefined} /> 刷新
               </button>
-              {canAdmin && (
+              {canDeploy && (
                 <button
                   type="button"
                   className="btn btn-primary btn-sm"
@@ -468,10 +496,12 @@ export function ComposePanel({ canAdmin, onCountChange }: ComposePanelProps) {
               <EmptyState
                 icon={Boxes}
                 title="还没有 Compose 栈"
-                description={canAdmin
+                description={canDeploy
                   ? '从示例模板开始，部署一个由多个容器组成的服务栈。所有 Compose 定义由 Vantage 安全子集解析，不调用宿主 docker compose 命令。'
-                  : '当前还没有 Compose 栈。部署、编辑与下线仅限管理员；操作员可以启动、停止、重启已有栈并查看服务状态。'}
-                action={canAdmin ? (
+                  : canOperate
+                    ? '当前还没有 Compose 栈。已获“托管容器操作与日志”权限的账号可启停、重启已有栈；新建、编辑与下线需要“部署 Compose 栈”权限。'
+                    : '当前还没有 Compose 栈。当前账号没有部署或操作 Compose 栈的权限。'}
+                action={canDeploy ? (
                   <button
                     type="button"
                     className="btn btn-primary"
@@ -539,7 +569,7 @@ export function ComposePanel({ canAdmin, onCountChange }: ComposePanelProps) {
                                 </div>
                                 <div className="compose-svc-end">
                                   {service.statusText && <span className="compose-svc-status-text" title={service.statusText}>{service.statusText}</span>}
-                                  {service.containerId && (
+                                  {canOperate && service.containerId && (
                                     <button
                                       type="button"
                                       className="icon-btn"
@@ -632,7 +662,7 @@ export function ComposePanel({ canAdmin, onCountChange }: ComposePanelProps) {
                         {stack.volumes.length > 0 ? ' · 下线默认保留命名卷' : ''}
                       </span>
                       <div className="compose-card-actions">
-                        {hasNonRunning && (
+                        {canOperate && hasNonRunning && (
                           <button
                             type="button"
                             className="btn btn-ghost btn-xs compose-action-btn compose-action-start"
@@ -643,7 +673,7 @@ export function ComposePanel({ canAdmin, onCountChange }: ComposePanelProps) {
                             {busy === 'start' ? <Spinner size={13} /> : <Play size={13} />} 启动
                           </button>
                         )}
-                        {hasRunning && (
+                        {canOperate && hasRunning && (
                           <button
                             type="button"
                             className="btn btn-ghost btn-xs compose-action-btn"
@@ -654,7 +684,7 @@ export function ComposePanel({ canAdmin, onCountChange }: ComposePanelProps) {
                             {busy === 'stop' ? <Spinner size={13} /> : <Square size={13} />} 停止
                           </button>
                         )}
-                        {hasContainers && (
+                        {canOperate && hasContainers && (
                           <button
                             type="button"
                             className="btn btn-ghost btn-xs compose-action-btn"
@@ -665,27 +695,60 @@ export function ComposePanel({ canAdmin, onCountChange }: ComposePanelProps) {
                             {busy === 'restart' ? <Spinner size={13} /> : <RotateCw size={13} />} 重启
                           </button>
                         )}
-                        {canAdmin && (
-                          <>
-                            <button
-                              type="button"
-                              className="btn btn-ghost btn-xs compose-action-btn"
-                              onClick={() => openEdit(stack)}
-                              disabled={locked}
-                              title={actionTitle('编辑 YAML 并重新部署；将重建容器并短暂中断，命名卷保留')}
-                            >
-                              <Pencil size={13} /> 编辑 / 重新部署
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-ghost btn-xs compose-action-btn compose-action-danger"
-                              onClick={() => openDown(stack)}
-                              disabled={locked}
-                              title={actionTitle('下线栈：移除容器、网络与 Compose 定义，默认保留命名卷')}
-                            >
-                              <Trash2 size={13} /> 下线
-                            </button>
-                          </>
+                        {canEditExisting && (
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-xs compose-action-btn"
+                            onClick={() => openEdit(stack)}
+                            disabled={locked || stack.composeYaml === null}
+                            title={
+                              busyKey
+                                ? '正在执行栈操作，请稍候…'
+                                : !engineReady
+                                  ? '容器引擎不可用，暂时无法编辑或重新部署 Compose 栈'
+                                  : stack.composeYaml === null
+                                    ? '服务端未返回原始 YAML，暂时无法编辑或重新部署'
+                                    : '编辑 YAML 并重新部署；将重建容器并短暂中断，命名卷保留'
+                            }
+                          >
+                            <Pencil size={13} /> 编辑 / 重新部署
+                          </button>
+                        )}
+                        {canReadYaml && !canDeploy && (
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-xs compose-action-btn compose-action-view"
+                            onClick={() => openViewYaml(stack)}
+                            disabled={busyKey || stack.composeYaml === null}
+                            title={
+                              stack.composeYaml === null
+                                ? '服务端未返回原始 YAML，或当前账号无权读取'
+                                : '只读查看 Compose 原始 YAML；编辑与重新部署需要“部署 Compose 栈”权限'
+                            }
+                          >
+                            <FileText size={13} /> 查看 YAML
+                          </button>
+                        )}
+                        {canDeploy && !canReadYaml && (
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-xs compose-action-btn"
+                            disabled
+                            title="需要“读取 Compose 原始 YAML”权限才能查看或编辑已有栈定义；你仍可部署新的 Compose 栈"
+                          >
+                            <Pencil size={13} /> 编辑 / 重新部署
+                          </button>
+                        )}
+                        {canDeploy && (
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-xs compose-action-btn compose-action-danger"
+                            onClick={() => openDown(stack)}
+                            disabled={locked}
+                            title={actionTitle('下线栈：移除容器、网络与 Compose 定义，默认保留命名卷')}
+                          >
+                            <Trash2 size={13} /> 下线
+                          </button>
                         )}
                       </div>
                     </footer>
@@ -700,26 +763,37 @@ export function ComposePanel({ canAdmin, onCountChange }: ComposePanelProps) {
       <Modal
         open={editorOpen}
         onClose={closeEditor}
-        title={editTarget ? `编辑 Compose 栈 · ${editTarget.name}` : '部署 Compose 栈'}
-        subtitle={editTarget ? '修改 YAML 与说明后重新部署；栈名称创建后不可修改。' : '定义服务后先校验再部署；仅支持 Vantage 的 Compose 安全子集。'}
+        title={editTarget ? (readOnlyEditor ? `查看 Compose 原始 YAML · ${editTarget.name}` : `编辑 Compose 栈 · ${editTarget.name}`) : '部署 Compose 栈'}
+        subtitle={
+          readOnlyEditor
+            ? '只读视图：原始 YAML 可能包含环境变量密钥；编辑与重新部署需要“部署 Compose 栈”权限。'
+            : editTarget
+              ? '修改 YAML 与说明后重新部署；栈名称创建后不可修改。'
+              : '定义服务后先校验再部署；仅支持 Vantage 的 Compose 安全子集。'
+        }
         icon={<Boxes size={20} />}
         size="lg"
         closeDisabled={editorBusy}
         footer={
-          <>
-            <button type="button" className="btn btn-secondary" onClick={closeEditor} disabled={editorBusy}>取消</button>
-            <button type="button" className="btn btn-secondary" onClick={() => void handleValidate()} disabled={editorBusy}>
-              {validating && !saving ? <Spinner size={15} /> : <ShieldCheck size={15} />}
-              校验 YAML
-            </button>
-            <button type="submit" form={formId} className="btn btn-primary" disabled={editorBusy}>
-              {editorBusy ? <Spinner size={15} /> : editTarget ? <RotateCw size={15} /> : <Plus size={15} />}
-              {saving ? (editTarget ? '正在重新部署…' : '正在部署…') : validating ? '正在校验…' : editTarget ? '保存并重新部署' : '部署并启动'}
-            </button>
-          </>
+          readOnlyEditor ? (
+            <button type="button" className="btn btn-primary" onClick={closeEditor}>关闭</button>
+          ) : (
+            <>
+              <button type="button" className="btn btn-secondary" onClick={closeEditor} disabled={editorBusy}>取消</button>
+              <button type="button" className="btn btn-secondary" onClick={() => void handleValidate()} disabled={editorBusy}>
+                {validating && !saving ? <Spinner size={15} /> : <ShieldCheck size={15} />}
+                校验 YAML
+              </button>
+              <button type="submit" form={formId} className="btn btn-primary" disabled={editorBusy}>
+                {editorBusy ? <Spinner size={15} /> : editTarget ? <RotateCw size={15} /> : <Plus size={15} />}
+                {saving ? (editTarget ? '正在重新部署…' : '正在部署…') : validating ? '正在校验…' : editTarget ? '保存并重新部署' : '部署并启动'}
+              </button>
+            </>
+          )
         }
       >
-        <div className="compose-editor">
+        <div className={cx('compose-editor', readOnlyEditor && 'is-readonly')}>
+          {!readOnlyEditor && (
           <div className="compose-examples">
             <div className="compose-examples-head">
               <span><Download size={13} aria-hidden="true" /> 加载示例模板</span>
@@ -752,10 +826,17 @@ export function ComposePanel({ canAdmin, onCountChange }: ComposePanelProps) {
               </div>
             )}
           </div>
+          )}
 
-          {editTarget && (
+          {editTarget && !readOnlyEditor && (
             <Notice tone="warning" compact title="重新部署会重建容器并短暂中断服务">
               保存后将按新定义重建该栈的全部容器，期间服务会短暂中断；栈内命名卷会保留，但未出现在新 YAML 中的旧服务容器也会被移除。确认内容无误后可直接保存并重新部署。
+            </Notice>
+          )}
+
+          {readOnlyEditor && (
+            <Notice tone="warning" compact title="只读查看 · 原始 YAML 含敏感配置">
+              当前账号仅可查看原始 Compose 定义，无法校验、修改或重新部署。原始 YAML 与环境变量可能包含密钥，请勿复制或传播到不受控位置。
             </Notice>
           )}
 
@@ -769,7 +850,7 @@ export function ComposePanel({ canAdmin, onCountChange }: ComposePanelProps) {
                   onChange={(event) => { setStackName(event.target.value); setValidation(null); setFormError(null); }}
                   placeholder="例如 n8n-postgres"
                   maxLength={20}
-                  disabled={Boolean(editTarget) || editorBusy}
+                  disabled={Boolean(editTarget) || editorBusy || readOnlyEditor}
                   autoComplete="off"
                   autoCapitalize="none"
                   spellCheck={false}
@@ -785,7 +866,7 @@ export function ComposePanel({ canAdmin, onCountChange }: ComposePanelProps) {
                   onChange={(event) => { setDescription(event.target.value); setFormError(null); }}
                   placeholder="说明这个栈的用途，最多 160 个字符"
                   maxLength={160}
-                  disabled={editorBusy}
+                  disabled={editorBusy || readOnlyEditor}
                   autoComplete="off"
                 />
                 <span className="field-hint">可留空；用于在栈列表中快速识别用途，不参与 Compose 编排。</span>
@@ -799,7 +880,13 @@ export function ComposePanel({ canAdmin, onCountChange }: ComposePanelProps) {
               <textarea
                 className="input textarea mono compose-editor-textarea"
                 value={composeYaml}
-                onChange={(event) => { setComposeYaml(event.target.value); setSelectedExample(null); setValidation(null); setFormError(null); }}
+                onChange={(event) => {
+                  if (readOnlyEditor) return;
+                  setComposeYaml(event.target.value);
+                  setSelectedExample(null);
+                  setValidation(null);
+                  setFormError(null);
+                }}
                 placeholder={'services:\n  web:\n    image: nginx:1.27\n    ports:\n      - "8080:80"\n    volumes:\n      - web_data:/usr/share/nginx/html\n\nvolumes:\n  web_data: {}\n'}
                 rows={20}
                 wrap="off"
@@ -807,14 +894,22 @@ export function ComposePanel({ canAdmin, onCountChange }: ComposePanelProps) {
                 autoCapitalize="none"
                 autoCorrect="off"
                 disabled={editorBusy}
+                readOnly={readOnlyEditor}
+                aria-readonly={readOnlyEditor || undefined}
                 aria-label="Compose YAML"
-                data-autofocus={editTarget ? true : undefined}
+                data-autofocus
               />
             </div>
 
-            <Notice tone="info" compact title="受支持的安全子集与敏感配置提示">
-              services 支持 image、ports、environment、volumes、restart、command、entrypoint、healthcheck、depends_on、networks、labels；仅支持命名卷与 bridge 网络。禁止 privileged、host 网络、宿主目录绑定、设备映射与 build。环境变量会存入 Vantage SQLite，请把栈定义视为敏感运维配置；示例中的数据库密码等为占位值，部署前请务必修改。
-            </Notice>
+            {readOnlyEditor ? (
+              <Notice tone="info" compact title="只读模式">
+                当前以只读方式展示服务端返回的原始 YAML；校验、编辑、重新部署与下线按钮均不可用。
+              </Notice>
+            ) : (
+              <Notice tone="info" compact title="受支持的安全子集与敏感配置提示">
+                services 支持 image、ports、environment、volumes、restart、command、entrypoint、healthcheck、depends_on、networks、labels；仅支持命名卷与 bridge 网络。禁止 privileged、host 网络、宿主目录绑定、设备映射与 build。环境变量会存入 Vantage SQLite，请把栈定义视为敏感运维配置；示例中的数据库密码等为占位值，部署前请务必修改。
+              </Notice>
+            )}
 
             {validation && validation.valid && (
               <div className="compose-validation is-valid" role="status" aria-live="polite">

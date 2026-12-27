@@ -64,8 +64,9 @@ function canonicalJson(value: unknown): string {
 // nodes so presence leaves such as `log: {}` or `disable: {}` still change the fingerprint.
 const CONFIG_CONTAINERS = new Set([
   'firewall', 'ipv4', 'forward', 'input', 'output', 'filter', 'rule',
+  'group', 'address-group', 'network-group', 'port-group', 'mac-group',
   'nat', 'destination', 'source', 'protocols', 'static', 'route',
-  'interfaces', 'ethernet', 'wireguard', 'bridge', 'pppoe',
+  'interfaces', 'ethernet', 'wireguard', 'peer', 'bridge', 'pppoe',
   'service', 'dhcp-server', 'shared-network-name', 'subnet', 'static-mapping',
 ]);
 
@@ -477,7 +478,9 @@ function activeBlocksFrom(chains: Record<FirewallChain, FirewallChainState>): Ac
   const groups = new Map<string, ActiveBlock>();
   for (const chain of CHAINS) {
     for (const rule of chains[chain].rules) {
-      if (rule.managedBy !== 'security' || !rule.groupId || !rule.enabled) continue;
+      // Only genuine enabled drop rules count as blocks. A tag found on an accept/reject rule
+      // (forged description or out-of-band edit) must never be shown as an enforced block.
+      if (rule.managedBy !== 'security' || !rule.groupId || !rule.enabled || rule.action !== 'drop') continue;
       let block = groups.get(rule.groupId);
       if (!block) {
         block = {
@@ -486,10 +489,20 @@ function activeBlocksFrom(chains: Record<FirewallChain, FirewallChainState>): Ac
           reason: rule.description.replace(/^安全封禁\s*·\s*/, ''),
           createdAt: null,
           rules: [],
+          degraded: false,
+          warning: null,
         };
         groups.set(rule.groupId, block);
       }
       block.rules.push({ chain, id: rule.id });
+    }
+  }
+  for (const block of groups.values()) {
+    const covered = new Set(block.rules.map((rule) => rule.chain));
+    const missing = (['forward', 'input'] as const).filter((chain) => !covered.has(chain));
+    if (missing.length > 0) {
+      block.degraded = true;
+      block.warning = `封禁不完整：规则组 ${block.groupId} 缺少 ${missing.join('、')} 链的 drop 规则，未同时覆盖转发链与管理面入站链；请解除后重新封禁。`;
     }
   }
   return [...groups.values()];

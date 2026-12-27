@@ -1,9 +1,8 @@
 import { createSocket } from 'node:dgram';
-import { isIP } from 'node:net';
 import { z } from 'zod';
 import type { OperatingMode, WolResult } from '../../shared/types';
 import { AppError } from '../errors';
-import { normalizeMac } from '../net';
+import { ipv4ToInt, normalizeMac } from '../net';
 
 const wolSchema = z.object({
   mac: z.string().trim().min(1).max(32),
@@ -18,6 +17,20 @@ export function buildMagicPacket(mac: string): Buffer {
   return Buffer.concat([Buffer.alloc(6, 0xff), ...Array.from({ length: 16 }, () => bytes)]);
 }
 
+const BROADCAST_ERROR = '广播地址必须是以 .255 结尾的 IPv4 定向广播地址（如 192.168.1.255 或 10.10.10.255）；仅 255.255.255.255 可作为受限广播，禁止使用组播/保留（224.0.0.0/4、240.0.0.0/4）、回环（127.0.0.0/8）、未指定（0.0.0.0/8）及链路本地（169.254.0.0/16）地址。';
+
+/** Validates an IPv4 WoL broadcast target: limited broadcast or a directed .255 address outside special-use ranges. */
+export function validateDirectedBroadcast(broadcast: string): void {
+  const value = ipv4ToInt(broadcast);
+  if (value === null || !broadcast.endsWith('.255')) throw new AppError(400, 'VALIDATION_ERROR', BROADCAST_ERROR);
+  if (value === 0xffffffff) return;
+  const firstOctet = value >>> 24;
+  const linkLocal = (value >>> 16) === 0xa9fe;
+  if (firstOctet >= 224 || firstOctet === 127 || firstOctet === 0 || linkLocal) {
+    throw new AppError(400, 'VALIDATION_ERROR', BROADCAST_ERROR);
+  }
+}
+
 export class WolService {
   constructor(private readonly mode: OperatingMode) {}
 
@@ -27,9 +40,7 @@ export class WolService {
     const mac = normalizeMac(parsed.data.mac);
     if (!mac) throw new AppError(400, 'VALIDATION_ERROR', 'MAC 地址无效：需要非零、非广播的单播 MAC。');
     const broadcast = parsed.data.broadcast ?? '255.255.255.255';
-    if (isIP(broadcast) !== 4 || broadcast.startsWith('127.') || broadcast.startsWith('0.') || broadcast.startsWith('224.') || !broadcast.endsWith('.255')) {
-      throw new AppError(400, 'VALIDATION_ERROR', '广播地址必须是 IPv4 广播地址，例如 255.255.255.255 或 10.10.10.255。');
-    }
+    validateDirectedBroadcast(broadcast);
     const startedAt = Date.now();
     if (this.mode === 'demo') {
       return {

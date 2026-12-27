@@ -10,7 +10,7 @@ export const COMPOSE_EXAMPLES: ComposeExample[] = [
   {
     id: 'n8n-postgres',
     title: 'n8n + PostgreSQL 自动化栈',
-    description: '演示多服务依赖、私有数据库网络、命名卷与健康检查。部署前请修改示例数据库密码。',
+    description: '演示多服务依赖、私有数据库网络、命名卷与健康检查。端口默认仅绑定 127.0.0.1；部署前必须将示例占位密码 change-this-database-password 修改为强密码。',
     tags: ['多服务', '数据库', '自动化'],
     composeYaml: `services:
   postgres:
@@ -38,7 +38,7 @@ export const COMPOSE_EXAMPLES: ComposeExample[] = [
     depends_on:
       - postgres
     ports:
-      - "5678:5678"
+      - "127.0.0.1:5678:5678"
     environment:
       DB_TYPE: postgresdb
       DB_POSTGRESDB_HOST: postgres
@@ -63,17 +63,17 @@ volumes:
   {
     id: 'redis-stack',
     title: 'Redis Stack 缓存与可视化',
-    description: '带持久化的 Redis 缓存，附带 RedisInsight 可视化界面与真实健康检查示例。',
+    description: '带持久化与密码认证的 Redis 缓存，附带 RedisInsight 可视化界面与真实健康检查示例。端口默认仅绑定 127.0.0.1；部署前必须将 REDIS_ARGS 中的示例占位密码 change-this-redis-password 修改为强密码。',
     tags: ['缓存', '健康检查', '单服务'],
     composeYaml: `services:
   redis:
     image: redis/redis-stack-server:latest
     restart: unless-stopped
     ports:
-      - "6379:6379"
-      - "8001:8001"
+      - "127.0.0.1:6379:6379"
+      - "127.0.0.1:8001:8001"
     environment:
-      REDIS_ARGS: --appendonly yes
+      REDIS_ARGS: --appendonly yes --requirepass change-this-redis-password
       TZ: Asia/Shanghai
     volumes:
       - redis_data:/data
@@ -90,14 +90,14 @@ volumes:
   {
     id: 'uptime-kuma-compose',
     title: 'Uptime Kuma 可用性监控',
-    description: '最小的生产式 Compose：固定重启策略、端口映射、持久化数据卷与容器名称标签。',
+    description: '最小的生产式 Compose：固定重启策略、仅绑定 127.0.0.1 的端口映射、持久化数据卷与容器名称标签。',
     tags: ['监控', '单服务', '入门'],
     composeYaml: `services:
   uptime-kuma:
     image: louislam/uptime-kuma:1
     restart: unless-stopped
     ports:
-      - "3001:3001"
+      - "127.0.0.1:3001:3001"
     environment:
       TZ: Asia/Shanghai
     volumes:

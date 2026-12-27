@@ -1,15 +1,18 @@
 import { z } from 'zod';
 import type { ComposeServiceStatus, ComposeStack, ComposeStackData, ComposeStackStatus } from '../../shared/types';
-import { getKv, setKv, type Db } from '../db';
+import { decryptSecret, encryptSecret, isEncryptedSecret, parseDataKey, type DataKey } from '../data-crypto';
+import { getKv, secureDatabaseFiles, setKv, type Db } from '../db';
 import type { ContainerSpec, DockerBackend, DockerSnapshot } from '../docker/backend';
 import { AppError, errorMessage } from '../errors';
 import type { AppConfig } from '../config';
+import { AsyncMutex } from '../mutex';
 import { composeSummary, parseComposeYaml, validateComposeDocument, type ComposeService, type ParsedCompose } from './compose';
 
 const STACKS_KEY = 'container.stacks.v1';
 const STACK_NAME = /^[a-z][a-z0-9-]{1,19}$/;
+const SAMPLE_PLACEHOLDERS = ['change-this-database-password', 'change-this-redis-password'] as const;
 
-interface StoredStack {
+export interface StoredStack {
   name: string;
   description: string;
   composeYaml: string;
@@ -35,31 +38,72 @@ function errorText(error: unknown): string {
   return errorMessage(error).slice(0, 240);
 }
 
+function assertNoSamplePlaceholders(parsed: ParsedCompose): void {
+  const affected: string[] = [];
+  for (const service of parsed.services) {
+    for (const [key, value] of Object.entries(service.environment)) {
+      if (SAMPLE_PLACEHOLDERS.some((placeholder) => value.includes(placeholder))) {
+        affected.push(`服务 ${service.name} 的环境变量 ${key}`);
+        break;
+      }
+    }
+  }
+  if (affected.length > 0) {
+    throw new AppError(400, 'VALIDATION_ERROR', `${affected.join('、')} 仍包含示例占位密码，请先修改为强密码后再部署（不要使用 change-this-database-password 或 change-this-redis-password）。`);
+  }
+}
+
 /** Native multi-container stack orchestrator over the Podman-compatible backend. Compose is never passed to a host shell. */
 export class StacksService {
   private stacks: StoredStack[];
+  private readonly mutex = new AsyncMutex();
+  private readonly dataKey: DataKey | null;
 
   constructor(private readonly backend: DockerBackend, private readonly db: Db, private readonly config: AppConfig) {
+    this.dataKey = parseDataKey(this.config.vantageDataKey);
     this.stacks = this.load();
   }
 
   private load(): StoredStack[] {
     const raw = getKv(this.db, STACKS_KEY);
     if (!raw) return [];
+    let parsed: unknown;
     try {
-      const parsed = JSON.parse(raw) as unknown;
-      if (!Array.isArray(parsed)) return [];
-      return parsed.filter((item): item is StoredStack => item !== null && typeof item === 'object'
-        && typeof (item as StoredStack).name === 'string' && STACK_NAME.test((item as StoredStack).name)
-        && typeof (item as StoredStack).composeYaml === 'string' && typeof (item as StoredStack).createdAt === 'number'
-        && typeof (item as StoredStack).updatedAt === 'number').map((item) => ({ ...item, description: typeof item.description === 'string' ? item.description : '', lastError: typeof item.lastError === 'string' ? item.lastError : null }));
+      parsed = JSON.parse(raw) as unknown;
     } catch {
       return [];
     }
+    if (!Array.isArray(parsed)) return [];
+    const stacks: StoredStack[] = [];
+    for (const item of parsed) {
+      if (item === null || typeof item !== 'object') continue;
+      const candidate = item as Partial<StoredStack>;
+      if (typeof candidate.name !== 'string' || !STACK_NAME.test(candidate.name)
+        || typeof candidate.composeYaml !== 'string' || typeof candidate.createdAt !== 'number'
+        || typeof candidate.updatedAt !== 'number') continue;
+      // Decryption failures and a missing key must surface as startup errors, never as an empty stack list.
+      const composeYaml = isEncryptedSecret(candidate.composeYaml)
+        ? decryptSecret(candidate.composeYaml, this.dataKey)
+        : candidate.composeYaml;
+      stacks.push({
+        name: candidate.name,
+        description: typeof candidate.description === 'string' ? candidate.description : '',
+        composeYaml,
+        createdAt: candidate.createdAt,
+        updatedAt: candidate.updatedAt,
+        lastError: typeof candidate.lastError === 'string' ? candidate.lastError : null,
+      });
+    }
+    return stacks;
   }
 
   private save(): void {
-    setKv(this.db, STACKS_KEY, JSON.stringify(this.stacks));
+    const key = this.dataKey;
+    const persisted = key
+      ? this.stacks.map((stack) => ({ ...stack, composeYaml: encryptSecret(stack.composeYaml, key) }))
+      : this.stacks;
+    setKv(this.db, STACKS_KEY, JSON.stringify(persisted));
+    if (this.config.dbPath !== ':memory:') secureDatabaseFiles(this.config.dbPath);
   }
 
   validate(input: unknown): ReturnType<typeof validateComposeDocument> {
@@ -230,19 +274,26 @@ export class StacksService {
   }
 
   async deploy(input: unknown): Promise<ComposeStack> {
+    return this.mutex.exclusive(() => this.deployUnlocked(input));
+  }
+
+  private async deployUnlocked(input: unknown): Promise<ComposeStack> {
     const parsedInput = deploySchema.safeParse(input);
     if (!parsedInput.success) throw new AppError(400, 'VALIDATION_ERROR', parsedInput.error.issues[0]?.message ?? '部署参数无效。');
     const { name, description = '', composeYaml } = parsedInput.data;
     if (this.stacks.some((item) => item.name === name)) throw new AppError(409, 'STACK_EXISTS', `Compose 栈 ${name} 已存在；请编辑后重新部署或先下线。`);
     const parsed = parseComposeYaml(composeYaml, name);
+    assertNoSamplePlaceholders(parsed);
     const now = Date.now();
     const stored: StoredStack = { name, description, composeYaml, createdAt: now, updatedAt: now, lastError: null };
     try {
       await this.createResources(stored, parsed);
     } catch (error) {
       stored.lastError = errorText(error);
-      this.stacks.push(stored);
-      this.save();
+      if (!this.stacks.some((item) => item.name === name)) {
+        this.stacks.push(stored);
+        this.save();
+      }
       throw error;
     }
     this.stacks.push(stored);
@@ -251,10 +302,15 @@ export class StacksService {
   }
 
   async redeploy(name: string, input: unknown): Promise<ComposeStack> {
+    return this.mutex.exclusive(() => this.redeployUnlocked(name, input));
+  }
+
+  private async redeployUnlocked(name: string, input: unknown): Promise<ComposeStack> {
     const stored = this.requireStored(name);
     const body = redeploySchema.safeParse(input);
     if (!body.success) throw new AppError(400, 'VALIDATION_ERROR', body.error.issues[0]?.message ?? '重新部署参数无效。');
     const parsed = parseComposeYaml(body.data.composeYaml, name);
+    assertNoSamplePlaceholders(parsed);
     await this.removeStackContainers(name);
     stored.composeYaml = body.data.composeYaml;
     if (body.data.description !== undefined) stored.description = body.data.description;
@@ -295,6 +351,10 @@ export class StacksService {
   }
 
   async lifecycle(name: string, action: 'start' | 'stop' | 'restart'): Promise<ComposeStack> {
+    return this.mutex.exclusive(() => this.lifecycleUnlocked(name, action));
+  }
+
+  private async lifecycleUnlocked(name: string, action: 'start' | 'stop' | 'restart'): Promise<ComposeStack> {
     const stored = this.requireStored(name);
     const parsed = this.parseStored(stored);
     const containers = await this.containersByService(stored, parsed);
@@ -317,6 +377,10 @@ export class StacksService {
   }
 
   async down(name: string, input: unknown): Promise<{ removed: true; name: string; volumesRemoved: string[] }> {
+    return this.mutex.exclusive(() => this.downUnlocked(name, input));
+  }
+
+  private async downUnlocked(name: string, input: unknown): Promise<{ removed: true; name: string; volumesRemoved: string[] }> {
     const stored = this.requireStored(name);
     const body = downSchema.safeParse(input ?? {});
     if (!body.success) throw new AppError(400, 'VALIDATION_ERROR', body.error.issues[0]?.message ?? '下线参数无效。');

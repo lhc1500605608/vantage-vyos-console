@@ -65,60 +65,51 @@ test('authentication: repeated failures trigger throttling without revealing acc
   }
 });
 
-test('authentication: rotating usernames or source addresses cannot bypass throttles', async () => {
-  const app = await startTestApp({ TRUST_PROXY: 'true' });
+test('authentication: forged X-Forwarded-For headers cannot bypass throttles under TRUST_PROXY', async () => {
+  // Repeated failures are bucketed by the TCP peer address, never by the spoofable header.
+  const perAccount = await startTestApp({ TRUST_PROXY: 'true' });
   try {
-    const rotatingNames = app.client();
-    for (let i = 0; i < 20; i += 1) {
-      const response = await rotatingNames.post('/auth/login', { username: `probe-${i}`, password: 'wrong' });
-      assert.equal(response.status, 401, `attempt ${i + 1} should still be evaluated`);
-    }
-    const ipBlocked = await rotatingNames.post('/auth/login', { username: 'admin', password: 'admin' });
-    assert.equal(ipBlocked.status, 429, 'one source cannot keep spending password hashes across arbitrary usernames');
-    assert.equal(ipBlocked.body.error.code, 'LOGIN_THROTTLED');
-
+    const attacker = perAccount.client();
     for (let i = 0; i < 5; i += 1) {
-      const attacker = app.client();
       const response = await attacker.request('/auth/login', {
         method: 'POST',
         body: { username: 'admin', password: `wrong-${i}` },
-        headers: { 'X-Forwarded-For': '198.51.100.10' },
+        headers: { 'X-Forwarded-For': `198.51.100.${i + 1}` },
       });
       assert.equal(response.status, 401);
     }
-    const sameSource = app.client();
-    const locallyLocked = await sameSource.request('/auth/login', {
+    const relocated = await attacker.request('/auth/login', {
       method: 'POST',
       body: { username: 'admin', password: 'admin' },
-      headers: { 'X-Forwarded-For': '198.51.100.10' },
+      headers: { 'X-Forwarded-For': '203.0.113.50' },
     });
-    assert.equal(locallyLocked.status, 429, 'repeated failures lock that source/account pair');
-    const legitimate = app.client();
-    const otherSource = await legitimate.request('/auth/login', {
-      method: 'POST',
-      body: { username: 'admin', password: 'admin' },
-      headers: { 'X-Forwarded-For': '198.51.100.20' },
-    });
-    assert.equal(otherSource.status, 200, 'one noisy source must not lock the administrator out everywhere');
+    assert.equal(relocated.status, 429, 'a fresh spoofed XFF must not reset the source/account failure bucket');
+    assert.equal(relocated.body.error.code, 'LOGIN_THROTTLED');
+  } finally {
+    await perAccount.close();
+  }
 
+  // Rotating usernames *and* forged source addresses still hit the per-source failure cap.
+  const rotating = await startTestApp({ TRUST_PROXY: 'true' });
+  try {
+    const attacker = rotating.client();
     for (let i = 0; i < 20; i += 1) {
-      const distributed = app.client();
-      const response = await distributed.request('/auth/login', {
+      const response = await attacker.request('/auth/login', {
         method: 'POST',
-        body: { username: 'operator', password: `wrong-${i}` },
+        body: { username: `probe-${i}`, password: 'wrong' },
         headers: { 'X-Forwarded-For': `203.0.113.${i + 1}` },
       });
-      assert.equal(response.status, 401);
+      assert.equal(response.status, 401, `attempt ${i + 1} should still be evaluated`);
     }
-    const lockedAcrossIps = app.client();
-    const blocked = await lockedAcrossIps.request('/auth/login', {
+    const ipBlocked = await attacker.request('/auth/login', {
       method: 'POST',
-      body: { username: 'operator', password: 'ops-demo' },
-      headers: { 'X-Forwarded-For': '203.0.113.200' },
+      body: { username: 'admin', password: 'admin' },
+      headers: { 'X-Forwarded-For': '198.51.100.200' },
     });
-    assert.equal(blocked.status, 429, 'a sustained distributed attack raises the account-wide threshold');
+    assert.equal(ipBlocked.status, 429, 'one source cannot keep spending password hashes across arbitrary usernames');
+    assert.equal(ipBlocked.body.error.code, 'LOGIN_THROTTLED');
   } finally {
-    await app.close();
+    await rotating.close();
   }
 });
 

@@ -21,6 +21,7 @@ import { ContainersPage } from './pages/ContainersPage';
 import { VpnPage } from './pages/VpnPage';
 import { SecurityPage } from './pages/SecurityPage';
 import { SystemPage } from './pages/SystemPage';
+import { UsersPage } from './pages/UsersPage';
 
 function BootScreen({ error, onRetry }: { error?: string | null; onRetry?: () => void }) {
   return (
@@ -112,6 +113,7 @@ function AppRoutes() {
         <Route path="/diagnostics" element={<DiagnosticsPage />} />
         <Route path="/security" element={<SecurityPage />} />
         <Route path="/system" element={<SystemPage />} />
+        <Route path="/admin/users" element={<UsersPage />} />
         <Route path="*" element={<NotFoundPage />} />
       </Route>
     </Routes>

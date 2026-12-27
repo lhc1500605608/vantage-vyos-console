@@ -1,3 +1,7 @@
+import type { Permission } from './permissions';
+
+export type { Permission };
+
 export type OperatingMode = 'demo' | 'live';
 export type Role = 'admin' | 'operator' | 'viewer';
 export type RiskLevel = 'low' | 'medium' | 'high' | 'critical';
@@ -7,6 +11,22 @@ export interface SessionUser {
   username: string;
   displayName: string;
   role: Role;
+  enabled: boolean;
+  /** Effective fine-grained permissions; admins implicitly hold all of them. */
+  permissions: Permission[];
+}
+
+/** Safe admin-facing user record. Never contains password hashes. */
+export interface ManagedUser {
+  id: number;
+  username: string;
+  displayName: string;
+  role: Role;
+  enabled: boolean;
+  permissions: Permission[];
+  createdAt: number;
+  updatedAt: number | null;
+  sessionCount: number;
 }
 
 export interface DemoAccount {
@@ -332,6 +352,9 @@ export interface ActiveBlock {
   reason: string;
   createdAt: number | null;
   rules: { chain: FirewallChain; id: number }[];
+  /** True when the managed rule pair no longer covers both forward and input drop chains. */
+  degraded?: boolean;
+  warning?: string | null;
 }
 
 export interface SecurityControl {
@@ -713,6 +736,10 @@ export interface AppCenterData {
   catalog: AppTemplateStatus[];
   installed: InstalledApp[];
   pluginErrors: { file: string; message: string }[];
+  /** Operator-configured hostname/IP for links to container web UIs. */
+  publicHost: string | null;
+  /** Default host address used when installing a new app port mapping. */
+  defaultBindIp: string;
 }
 
 export interface DockerEngineInfo {
@@ -867,7 +894,8 @@ export interface ComposeStack {
   volumes: string[];
   createdAt: number;
   updatedAt: number;
-  composeYaml: string;
+  /** Null when the caller lacks compose.yaml.read; raw YAML may contain environment secrets. */
+  composeYaml: string | null;
   simulated: boolean;
   lastError: string | null;
 }

@@ -509,7 +509,12 @@ function TailscaleView({ data, now, onCopy }: { data: TailscaleStatus; now: numb
           <div><dt>版本</dt><dd className="mono">{data.version ?? '—'}</dd></div>
           <div><dt>Tailnet</dt><dd className="mono">{data.tailnetName ?? '—'}</dd></div>
           <div><dt>MagicDNS 后缀</dt><dd className="mono">{data.magicDnsSuffix ?? '—'}</dd></div>
-          {data.account && <div><dt>账户</dt><dd>{data.account}</dd></div>}
+          <div>
+            <dt>账户</dt>
+            <dd title={data.account ? undefined : '当前账号无权查看，或 tailscale status 未报告该字段'}>
+              {data.account ?? <span className="vpn-empty-text">未提供或已脱敏</span>}
+            </dd>
+          </div>
           <div>
             <dt>最近读取</dt>
             <dd className="mono" title={formatDateTime(data.fetchedAt, true)}>{formatTime(data.fetchedAt, true)}</dd>
@@ -565,7 +570,12 @@ function TailscaleView({ data, now, onCopy }: { data: TailscaleStatus; now: numb
                   <dt>当前路径 / Relay</dt>
                   <dd>
                     <div className="vpn-stack">
-                      <code className="mono vpn-endpoint" title={self.currentAddress ?? undefined}>{self.currentAddress ?? '—'}</code>
+                      <code
+                        className={cx('mono vpn-endpoint', !self.currentAddress && 'is-redacted')}
+                        title={self.currentAddress ?? '当前账号无权查看公网路径地址（已脱敏），或 tailscale status 未报告该字段'}
+                      >
+                        {self.currentAddress ?? '未提供或已脱敏'}
+                      </code>
                       <span className="vpn-subline">Relay <span className="mono">{self.relay ?? '—'}</span></span>
                     </div>
                   </dd>
@@ -657,7 +667,12 @@ function TailscaleView({ data, now, onCopy }: { data: TailscaleStatus; now: numb
                     <td data-label="收 / 发流量"><TrafficLines rx={peer.rxBytes} tx={peer.txBytes} /></td>
                     <td data-label="路径 / Relay">
                       <div className="vpn-stack">
-                        <code className="mono vpn-endpoint" title={peer.currentAddress ?? undefined}>{peer.currentAddress ?? '—'}</code>
+                        <code
+                          className={cx('mono vpn-endpoint', !peer.currentAddress && 'is-redacted')}
+                          title={peer.currentAddress ?? '当前账号无权查看对等端公网路径地址（已脱敏），或 tailscale status 未报告该字段'}
+                        >
+                          {peer.currentAddress ?? '未提供或已脱敏'}
+                        </code>
                         <span className="vpn-subline">Relay <span className="mono">{peer.relay || '—'}</span></span>
                       </div>
                     </td>

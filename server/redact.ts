@@ -24,12 +24,21 @@ const SECRET_LEAVES = new Set([
   'access-key',
   'signing-key',
   'encryption-key',
+  'psk',
 ]);
 
-const SECRET_SUFFIX = /(?:^|-)(?:password|passwd|passphrase|secret|token|community|private-key|key-string)$/;
+const SECRET_SUFFIX = /(?:^|-)(?:password|passwd|passphrase|secret|token|community|private-key|key-string|psk|hash)$/;
+
+type Quote = "'" | '"';
+
+interface ShellScan {
+  words: string[];
+  unclosedQuote: Quote | null;
+  danglingEscape: boolean;
+}
 
 /** Splits VyOS `show configuration commands` output into shell-like words, keeping quoted spaces intact. */
-function shellWords(line: string): string[] | null {
+function scanShellWords(line: string): ShellScan {
   const words: string[] = [];
   let i = 0;
   while (i < line.length) {
@@ -40,7 +49,7 @@ function shellWords(line: string): string[] | null {
       const ch = line[i];
       if (ch === "'") {
         const end = line.indexOf("'", i + 1);
-        if (end < 0) return null;
+        if (end < 0) return { words, unclosedQuote: "'", danglingEscape: false };
         word += line.slice(i + 1, end);
         i = end + 1;
       } else if (ch === '"') {
@@ -61,9 +70,9 @@ function shellWords(line: string): string[] | null {
             i += 1;
           }
         }
-        if (!closed) return null;
+        if (!closed) return { words, unclosedQuote: '"', danglingEscape: false };
       } else if (ch === '\\') {
-        if (i + 1 >= line.length) return null;
+        if (i + 1 >= line.length) return { words, unclosedQuote: null, danglingEscape: true };
         word += line[i + 1];
         i += 2;
       } else {
@@ -73,50 +82,133 @@ function shellWords(line: string): string[] | null {
     }
     words.push(word);
   }
-  return words;
+  return { words, unclosedQuote: null, danglingEscape: false };
+}
+
+function isKnownSshPublicKeyPath(tokens: string[]): boolean {
+  return (
+    tokens.length === 8 &&
+    tokens[0] === 'system' &&
+    tokens[1] === 'login' &&
+    tokens[2] === 'user' &&
+    tokens[3].length > 0 &&
+    tokens[4] === 'authentication' &&
+    tokens[5] === 'public-keys' &&
+    tokens[6].length > 0 &&
+    tokens[7] === 'key'
+  );
 }
 
 function isSensitivePath(path: string[]): boolean {
   const tokens = path.map((token) => token.toLowerCase());
+  if (tokens.includes('private')) return true;
   const leaf = tokens[tokens.length - 1] ?? '';
   if (SECRET_LEAVES.has(leaf) || SECRET_SUFFIX.test(leaf)) return true;
-  const isPublicKey = leaf === 'public-key' || tokens.includes('public-keys');
-  if (leaf === 'key' && !isPublicKey) return true;
+  if (leaf === 'key') return !isKnownSshPublicKeyPath(tokens);
   if (leaf === 'value' && tokens[0] === 'container' && tokens[1] === 'name' && tokens[3] === 'environment') return true;
   return false;
+}
+
+const URI_CREDENTIALS = /([a-z][a-z0-9+.-]*:\/\/[^/\s:@'"]+:)(?:[^/\s@'"]+)(@)/gi;
+
+function redactUriCredentials(line: string): string {
+  return line.replace(URI_CREDENTIALS, (_match, prefix: string, at: string) => `${prefix}<redacted>${at}`);
+}
+
+/** Advances multiline quote state through a redacted continuation line. */
+function advanceContinuationQuote(line: string, openQuote: Quote): { quote: Quote | null; danglingEscape: boolean } {
+  let quote: Quote | null = openQuote;
+  let i = 0;
+  while (i < line.length) {
+    const ch = line[i];
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      i += 1;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '\\' && i + 1 < line.length && ['"', '\\', '$', '`'].includes(line[i + 1])) {
+        i += 2;
+        continue;
+      }
+      if (ch === '"') quote = null;
+      i += 1;
+      continue;
+    }
+    if (ch === '\\') {
+      if (i + 1 >= line.length) return { quote: null, danglingEscape: true };
+      i += 2;
+      continue;
+    }
+    if (ch === "'" || ch === '"') quote = ch;
+    i += 1;
+  }
+  return { quote, danglingEscape: false };
+}
+
+function startsSetCommand(line: string): boolean {
+  if (!/^\s*set\s+/.test(line)) return false;
+  const parsed = scanShellWords(line);
+  return parsed.words[0] === 'set' && parsed.words.length >= 3;
 }
 
 /**
  * Removes credential values from `show configuration commands` text before it is shown or exported.
  * VyOS returns secrets such as API keys, PPPoE passwords and RADIUS keys in clear text on that endpoint.
- * Quoted values are tokenized as a whole, and malformed `set` lines fail closed rather than leaking.
+ * Quoted values are tokenized as a whole, multiline quoted values are tracked across lines,
+ * embedded URI credentials are masked, and malformed `set` lines fail closed rather than leaking.
  */
 export function redactConfigText(text: string): string {
-  return text
-    .split('\n')
-    .map((rawLine) => {
-      const hasCr = rawLine.endsWith('\r');
-      const line = hasCr ? rawLine.slice(0, -1) : rawLine;
-      const ending = hasCr ? '\r' : '';
-      if (!/^\s*set\s+/.test(line)) return rawLine;
-      const words = shellWords(line);
-      if (!words || words[0] !== 'set' || words.length < 3) {
-        return `set <redacted-unparseable>${ending}`;
+  const output: string[] = [];
+  let multilineQuote: Quote | null = null;
+  let danglingEscape = false;
+
+  for (const rawLine of text.split('\n')) {
+    const hasCr = rawLine.endsWith('\r');
+    const line = hasCr ? rawLine.slice(0, -1) : rawLine;
+    const ending = hasCr ? '\r' : '';
+
+    if ((multilineQuote !== null || danglingEscape) && !startsSetCommand(line)) {
+      output.push(`<redacted-continuation>${ending}`);
+      if (multilineQuote !== null) {
+        const next = advanceContinuationQuote(line, multilineQuote);
+        multilineQuote = next.quote;
+        danglingEscape = next.danglingEscape;
       }
-      // A three-word command is a valueless presence node such as `set service ssh`.
-      if (words.length === 3) return rawLine;
-      // `set <path…> <leaf> <value…>`: a quoted value is one word, so leaf and value stay separate.
-      const path = words.slice(1, -1);
-      const sensitiveLeaf = isSensitivePath(path);
-      // If any shorter prefix already looks like a sensitive leaf, the trailing words make the
-      // line ambiguous/malformed. Re-check through the shared rules so generic `key` and
-      // container `value` are covered too, while public-key paths keep their exception.
-      const earlierSensitive = path.slice(0, -1).some((_, index) => isSensitivePath(path.slice(0, index + 1)));
-      // A sensitive leaf before extra trailing words means the line is malformed; fail closed
-      // instead of echoing the earlier value as part of the normalized path.
-      if (earlierSensitive) return `set <redacted-unparseable>${ending}`;
-      if (!sensitiveLeaf) return rawLine;
-      return `${['set', ...path].join(' ')} '<redacted>'${ending}`;
-    })
-    .join('\n');
+      continue;
+    }
+    multilineQuote = null;
+    danglingEscape = false;
+
+    let result: string;
+    if (!/^\s*set\s+/.test(line)) {
+      result = line;
+    } else {
+      const parsed = scanShellWords(line);
+      if (parsed.unclosedQuote !== null) {
+        multilineQuote = parsed.unclosedQuote;
+        result = 'set <redacted-unparseable>';
+      } else if (parsed.danglingEscape) {
+        danglingEscape = true;
+        result = 'set <redacted-unparseable>';
+      } else if (parsed.words[0] !== 'set' || parsed.words.length < 3) {
+        result = 'set <redacted-unparseable>';
+      } else if (parsed.words.length === 3) {
+        result = line;
+      } else {
+        const path = parsed.words.slice(1, -1);
+        const sensitiveLeaf = isSensitivePath(path);
+        // `private key` is a two-word sensitive leaf; the `private` node alone is structural.
+        const earlierSensitive = path.slice(0, -1).some((token, index) => {
+          if (token.toLowerCase() === 'private' && path[index + 1]?.toLowerCase() === 'key') return false;
+          return isSensitivePath(path.slice(0, index + 1));
+        });
+        if (earlierSensitive) result = 'set <redacted-unparseable>';
+        else if (!sensitiveLeaf) result = line;
+        else result = `${['set', ...path].join(' ')} '<redacted>'`;
+      }
+    }
+    output.push(`${redactUriCredentials(result)}${ending}`);
+  }
+  return output.join('\n');
 }

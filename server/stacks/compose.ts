@@ -37,6 +37,7 @@ const RESOURCE_NAME = /^[a-z0-9][a-z0-9_.-]{0,39}$/;
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 const MAX_YAML_BYTES = 128 * 1024;
 const MAX_SERVICES = 16;
+const DEFAULT_PORT_HOST_IP = '127.0.0.1';
 const TOP_KEYS = new Set(['name', 'version', 'services', 'networks', 'volumes']);
 const SERVICE_KEYS = new Set(['image', 'restart', 'command', 'entrypoint', 'environment', 'ports', 'volumes', 'depends_on', 'networks', 'labels', 'healthcheck']);
 const DANGEROUS_KEYS = new Set(['privileged', 'network_mode', 'pid', 'ipc', 'uts', 'cap_add', 'cap_drop', 'devices', 'device_cgroup_rules', 'security_opt', 'user', 'userns_mode', 'sysctls', 'cgroup_parent', 'volumes_from', 'extends', 'build', 'deploy', 'secrets', 'configs', 'runtime']);
@@ -103,7 +104,7 @@ function parsePort(raw: unknown, label: string): ComposePort {
     const protocol = raw.protocol === undefined ? 'tcp' : raw.protocol;
     if (!Number.isInteger(target) || target < 1 || target > 65535 || !Number.isInteger(host) || host < 1 || host > 65535) bad(`${label} target 与 published 必须是 1–65535 的整数端口。`);
     if (protocol !== 'tcp' && protocol !== 'udp') bad(`${label} protocol 仅支持 tcp 或 udp。`);
-    const hostIp = raw.host_ip === undefined ? '0.0.0.0' : String(raw.host_ip);
+    const hostIp = raw.host_ip === undefined ? DEFAULT_PORT_HOST_IP : String(raw.host_ip);
     if (isIP(hostIp) !== 4) bad(`${label} host_ip 仅支持 IPv4 地址。`);
     return { hostIp, hostPort: host, containerPort: target, protocol };
   }
@@ -113,7 +114,7 @@ function parsePort(raw: unknown, label: string): ComposePort {
   if (rest.length > 0 || (protocolPart !== 'tcp' && protocolPart !== 'udp')) bad(`${label} 协议仅支持 tcp 或 udp。`);
   const parts = mappingPart!.split(':');
   if (parts.length < 2 || parts.length > 3) bad(`${label} 请使用 "主机端口:容器端口" 或 "绑定IP:主机端口:容器端口"。`);
-  const hostIp = parts.length === 3 ? parts[0]! : '0.0.0.0';
+  const hostIp = parts.length === 3 ? parts[0]! : DEFAULT_PORT_HOST_IP;
   if (parts.length === 3 && isIP(hostIp) !== 4) bad(`${label} 绑定 IP 仅支持 IPv4。`);
   const hostText = parts.at(-2)!;
   const targetText = parts.at(-1)!;
@@ -288,6 +289,9 @@ export function parseComposeYaml(yamlText: string, stackName: string): ParsedCom
         if (portBindings.has(protocolKey)) bad(`services.${name}.ports 重复绑定主机端口 ${port.hostPort}/${port.protocol}。`);
         portBindings.add(protocolKey);
         ports.push(port);
+        if (port.hostIp === '0.0.0.0') {
+          warnings.push(`服务 ${name} 的端口 ${port.hostPort}/${port.protocol} 显式绑定 0.0.0.0（所有网口），在软路由/多网卡宿主机上可能通过 PREROUTING DNAT 绕过 VyOS INPUT 防火墙；建议改用 127.0.0.1 或指定内网地址。`);
+        }
       }
     }
     const volumes: { source: string; target: string }[] = [];

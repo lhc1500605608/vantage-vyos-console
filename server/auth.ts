@@ -3,6 +3,7 @@ import type { NextFunction, Request, Response } from 'express';
 import type { AppConfig } from './config';
 import { withTransaction, type Db } from './db';
 import { AppError } from './errors';
+import { PERMISSIONS, defaultPermissionsForRole, hasPermission, isPermission, type Permission } from '../shared/permissions';
 import type { Role, SessionUser } from '../shared/types';
 
 export const SESSION_COOKIE = 'vantage_session';
@@ -37,32 +38,99 @@ export function verifyPassword(password: string, stored: string): boolean {
 // A fixed hash makes the "unknown user" path cost roughly the same as a real verification.
 const DUMMY_HASH = hashPassword('not-a-real-password');
 
-export function seedUsers(db: Db, config: AppConfig): void {
+interface StoredUserRow {
+  id: number;
+  username: string;
+  password_hash: string;
+  display_name: string;
+  role: Role;
+  enabled: number;
+}
+
+export function loadUserPermissions(db: Db, userId: number, role: Role): Permission[] {
+  if (role === 'admin') return [...PERMISSIONS];
+  const rows = db.prepare('SELECT permission FROM user_permissions WHERE user_id = ? ORDER BY permission').all(userId) as { permission: string }[];
+  return rows.map((row) => row.permission).filter(isPermission);
+}
+
+export function revokeUserSessions(db: Db, userId: number): void {
+  db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
+}
+
+/**
+ * Seeds demo accounts or the live bootstrap administrator. `migratedFromDemo` is true only when
+ * prepareDatabaseMode detected a demo→live transition; normal live restarts keep custom users and sessions.
+ */
+export function seedUsers(db: Db, config: AppConfig, migratedFromDemo = false): void {
   const now = Date.now();
-  const upsert = db.prepare(
-    `INSERT INTO users(username, password_hash, display_name, role, created_at)
-     VALUES(?, ?, ?, ?, ?)
-     ON CONFLICT(username) DO UPDATE SET password_hash = excluded.password_hash,
-       display_name = excluded.display_name, role = excluded.role`,
+  const insertPermission = db.prepare(
+    'INSERT OR IGNORE INTO user_permissions(user_id, permission, granted_by, granted_at) VALUES(?, ?, NULL, ?)',
   );
   if (config.mode === 'live') {
-    // A database previously used for demo must never carry demo accounts or sessions into live mode.
+    const bootstrapPassword = config.adminPassword ?? '';
     withTransaction(db, () => {
-      db.prepare('DELETE FROM sessions').run();
-      db.prepare('DELETE FROM users WHERE username <> ?').run(config.adminUser);
-      upsert.run(
-        config.adminUser,
-        hashPassword(config.adminPassword ?? ''),
-        '路由器管理员',
-        'admin' satisfies Role,
-        now,
-      );
+      if (migratedFromDemo) {
+        // A database previously used for demo must never carry demo accounts, grants or sessions into live mode.
+        db.prepare('DELETE FROM sessions').run();
+        db.prepare('DELETE FROM user_permissions').run();
+        db.prepare('DELETE FROM users').run();
+      }
+      const existing = db
+        .prepare('SELECT id, username, password_hash, display_name, role, enabled FROM users WHERE username = ?')
+        .get(config.adminUser) as StoredUserRow | undefined;
+      if (!existing) {
+        db.prepare(
+          `INSERT INTO users(username, password_hash, display_name, role, created_at, updated_at, enabled)
+           VALUES(?, ?, ?, ?, ?, ?, 1)`,
+        ).run(config.adminUser, hashPassword(bootstrapPassword), '路由器管理员', 'admin' satisfies Role, now, now);
+        return;
+      }
+      const passwordChanged = !verifyPassword(bootstrapPassword, existing.password_hash);
+      if (passwordChanged) {
+        db.prepare(
+          `UPDATE users SET password_hash = ?, display_name = ?, role = 'admin', enabled = 1, updated_at = ? WHERE id = ?`,
+        ).run(hashPassword(bootstrapPassword), '路由器管理员', now, existing.id);
+        revokeUserSessions(db, existing.id);
+      } else if (existing.role !== 'admin' || existing.enabled !== 1) {
+        db.prepare(`UPDATE users SET role = 'admin', enabled = 1, updated_at = ? WHERE id = ?`).run(now, existing.id);
+        revokeUserSessions(db, existing.id);
+      }
+      // Admin permissions are implicit; any stored grants on the bootstrap account are irrelevant.
+      db.prepare('DELETE FROM user_permissions WHERE user_id = ?').run(existing.id);
     });
     return;
   }
-  for (const account of config.demoAccounts) {
-    upsert.run(account.username, hashPassword(account.password), account.displayName, account.role, now);
-  }
+  withTransaction(db, () => {
+    for (const account of config.demoAccounts) {
+      const existing = db.prepare('SELECT id, role FROM users WHERE username = ?').get(account.username) as
+        | { id: number; role: Role }
+        | undefined;
+      if (!existing) {
+        const result = db
+          .prepare(
+            `INSERT INTO users(username, password_hash, display_name, role, created_at, enabled)
+             VALUES(?, ?, ?, ?, ?, 1)`,
+          )
+          .run(account.username, hashPassword(account.password), account.displayName, account.role, now);
+        const userId = Number(result.lastInsertRowid);
+        if (account.role !== 'admin') {
+          for (const permission of defaultPermissionsForRole(account.role)) insertPermission.run(userId, permission, now);
+        }
+        continue;
+      }
+      db.prepare(
+        `UPDATE users SET password_hash = ?, display_name = ?, role = ?, enabled = 1 WHERE id = ?`,
+      ).run(hashPassword(account.password), account.displayName, account.role, existing.id);
+      if (existing.role !== account.role) {
+        db.prepare('DELETE FROM user_permissions WHERE user_id = ?').run(existing.id);
+        if (account.role !== 'admin') {
+          for (const permission of defaultPermissionsForRole(account.role)) insertPermission.run(existing.id, permission, now);
+        }
+      } else if (account.role === 'admin') {
+        db.prepare('DELETE FROM user_permissions WHERE user_id = ?').run(existing.id);
+      }
+    }
+  });
 }
 
 export function hashToken(token: string): string {
@@ -80,16 +148,22 @@ export class AuthService {
 
   verifyCredentials(username: string, password: string): SessionUser | null {
     const row = this.db
-      .prepare('SELECT id, username, password_hash, display_name, role FROM users WHERE username = ?')
-      .get(username) as
-      | { id: number; username: string; password_hash: string; display_name: string; role: Role }
-      | undefined;
+      .prepare('SELECT id, username, password_hash, display_name, role, enabled FROM users WHERE username = ?')
+      .get(username) as StoredUserRow | undefined;
     if (!row) {
       verifyPassword(password, DUMMY_HASH);
       return null;
     }
     if (!verifyPassword(password, row.password_hash)) return null;
-    return { id: row.id, username: row.username, displayName: row.display_name, role: row.role };
+    if (row.enabled !== 1) return null;
+    return {
+      id: row.id,
+      username: row.username,
+      displayName: row.display_name,
+      role: row.role,
+      enabled: true,
+      permissions: loadUserPermissions(this.db, row.id, row.role),
+    };
   }
 
   createSession(user: SessionUser, req: Request, res: Response): void {
@@ -100,11 +174,12 @@ export class AuthService {
     this.db
       .prepare('INSERT INTO sessions(token_hash, user_id, created_at, expires_at, ip, user_agent) VALUES(?, ?, ?, ?, ?, ?)')
       .run(hashToken(token), user.id, now, now + ttlMs, req.ip ?? null, String(req.get('user-agent') ?? '').slice(0, 200));
+    // Scoped to /api so the session token is never sent to container web UIs on other ports of this host.
     res.cookie(SESSION_COOKIE, token, {
       httpOnly: true,
       sameSite: 'strict',
       secure: this.config.cookieSecure,
-      path: '/',
+      path: '/api',
       maxAge: ttlMs,
     });
   }
@@ -112,20 +187,29 @@ export class AuthService {
   resolveSession(req: Request): SessionUser | null {
     const token = req.cookies?.[SESSION_COOKIE];
     if (typeof token !== 'string' || token.length < 20) return null;
+    const tokenHash = hashToken(token);
     const row = this.db
       .prepare(
-        `SELECT u.id, u.username, u.display_name, u.role, s.expires_at
+        `SELECT u.id, u.username, u.display_name, u.role, u.enabled, s.expires_at
          FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?`,
       )
-      .get(hashToken(token)) as
-      | { id: number; username: string; display_name: string; role: Role; expires_at: number }
+      .get(tokenHash) as
+      | { id: number; username: string; display_name: string; role: Role; enabled: number; expires_at: number }
       | undefined;
     if (!row) return null;
-    if (row.expires_at < Date.now()) {
-      this.db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashToken(token));
+    if (row.expires_at < Date.now() || row.enabled !== 1) {
+      this.db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
       return null;
     }
-    return { id: row.id, username: row.username, displayName: row.display_name, role: row.role };
+    // Grants are reloaded on every request so permission changes take effect immediately.
+    return {
+      id: row.id,
+      username: row.username,
+      displayName: row.display_name,
+      role: row.role,
+      enabled: true,
+      permissions: loadUserPermissions(this.db, row.id, row.role),
+    };
   }
 
   destroySession(req: Request, res: Response): void {
@@ -133,7 +217,12 @@ export class AuthService {
     if (typeof token === 'string') {
       this.db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashToken(token));
     }
-    res.clearCookie(SESSION_COOKIE, { httpOnly: true, sameSite: 'strict', secure: this.config.cookieSecure, path: '/' });
+    res.clearCookie(SESSION_COOKIE, {
+      httpOnly: true,
+      sameSite: 'strict',
+      secure: this.config.cookieSecure,
+      path: '/api',
+    });
   }
 }
 
@@ -152,6 +241,25 @@ export function requireRole(...roles: Role[]) {
       return;
     }
     if (!roles.includes(req.user.role)) {
+      next(new AppError(403, 'FORBIDDEN', '当前账号没有执行此操作的权限。'));
+      return;
+    }
+    next();
+  };
+}
+
+export function requestHasPermission(req: Request, permission: Permission): boolean {
+  return hasPermission(req.user, permission);
+}
+
+/** Allows the request when the user holds at least one of the listed permissions; admins always pass. */
+export function requirePermission(...permissions: Permission[]) {
+  return (req: Request, _res: Response, next: NextFunction): void => {
+    if (!req.user) {
+      next(new AppError(401, 'UNAUTHENTICATED', '请先登录控制台。'));
+      return;
+    }
+    if (!permissions.some((permission) => hasPermission(req.user, permission))) {
       next(new AppError(403, 'FORBIDDEN', '当前账号没有执行此操作的权限。'));
       return;
     }

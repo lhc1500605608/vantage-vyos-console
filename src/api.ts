@@ -16,17 +16,23 @@ interface RequestOptions {
   method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
   body?: unknown;
   signal?: AbortSignal;
+  headers?: Record<string, string>;
 }
 
 export async function api<T>(path: string, options: RequestOptions = {}): Promise<T> {
   const method = options.method ?? 'GET';
   const headers: Record<string, string> = { Accept: 'application/json' };
+  for (const [name, value] of Object.entries(options.headers ?? {})) {
+    if (name.toLowerCase() !== 'x-vantage-client') headers[name] = value;
+  }
+  headers['X-Vantage-Client'] = 'web';
+  const hasHeader = (target: string) => Object.keys(headers).some((name) => name.toLowerCase() === target);
   let body: string | undefined;
   if (options.body !== undefined) {
-    headers['Content-Type'] = 'application/json';
+    if (!hasHeader('content-type')) headers['Content-Type'] = 'application/json';
     body = JSON.stringify(options.body);
   } else if (method !== 'GET') {
-    headers['Content-Type'] = 'application/json';
+    if (!hasHeader('content-type')) headers['Content-Type'] = 'application/json';
     body = '{}';
   }
   let response: Response;
@@ -64,7 +70,7 @@ export function buildQuery(params: Record<string, string | number | boolean | nu
 }
 
 export async function downloadFromApi(path: string): Promise<{ count: number; truncated: boolean }> {
-  const response = await fetch(`/api${path}`, { credentials: 'same-origin', headers: { Accept: 'text/csv, application/json' } });
+  const response = await fetch(`/api${path}`, { credentials: 'same-origin', headers: { Accept: 'text/csv, application/json', 'X-Vantage-Client': 'web' } });
   if (!response.ok) {
     const payload = await response.json().catch(() => null);
     throw new ApiRequestError(response.status, payload?.error?.code ?? 'DOWNLOAD_FAILED', payload?.error?.message ?? '导出失败。');

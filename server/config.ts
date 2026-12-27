@@ -15,13 +15,21 @@ export interface AppConfig {
   dbPath: string;
   cookieSecure: boolean;
   trustProxy: boolean;
+  /** Require the `X-Vantage-Client: web` header on browser-initiated unsafe API requests. */
+  csrfRequireHeader: boolean;
   sessionTtlHours: number;
   confirmSeconds: number;
+  /** Optional 32-byte hex/base64 key (or strong passphrase) for encrypting Compose YAML at rest. */
+  vantageDataKey: string | null;
   demoAccounts: DemoAccount[];
   simulate: boolean;
   seedFlows: boolean;
   adminUser: string;
   adminPassword: string | null;
+  ingestMaxRecordsPerSecond: number;
+  exportRateLimitPerMinute: number;
+  auditRetentionDays: number;
+  auditMaxRows: number;
   vyos: {
     apiUrl: string | null;
     apiKey: string | null;
@@ -45,7 +53,69 @@ export interface AppConfig {
     timeoutMs: number;
     /** Directory containing declarative *.vapp.json manifests. */
     pluginDir: string;
+    /** Optional public hostname/IPv4 of this console used when building links to container web UIs. */
+    publicHost: string | null;
+    /** Default host IPv4 address for newly published container ports; never all interfaces unless explicitly configured. */
+    defaultBindIp: string;
   };
+}
+
+const PLACEHOLDER_SECRETS = new Set([
+  'generate-a-long-random-token',
+  'replace-with-a-long-random-api-key',
+  'use-a-long-random-password-here',
+]);
+
+function looksLikePlaceholderSecret(value: string): boolean {
+  const normalized = value.trim().toLowerCase();
+  if (PLACEHOLDER_SECRETS.has(normalized)) return true;
+  if (normalized.startsWith('replace-with-') || normalized.startsWith('generate-a-long-') || normalized.startsWith('use-a-long-')) return true;
+  if (normalized === 'changeme' || normalized.startsWith('change-me') || normalized.startsWith('change-this-')) return true;
+  if (/^<[^<>]+>$/.test(normalized)) return true;
+  return /^(?:your|my)[-_].*[-_](?:here|password|passwd|secret|token|api[-_]?key)$/.test(normalized);
+}
+
+function rejectPlaceholderSecret(envName: string, value: string | null | undefined): void {
+  if (value && looksLikePlaceholderSecret(value)) {
+    throw new Error(`${envName} 仍是公开的示例占位值，请替换为高强度随机密钥后再启动。`);
+  }
+}
+
+function clampInt(value: string | undefined, fallback: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, int(value, fallback)));
+}
+
+function parsePublicHost(raw: string | undefined): string | null {
+  if (raw === undefined || raw === '') return null;
+  if (raw.length > 253 || raw !== raw.trim() || /[\s\x00-\x1f\x7f]/.test(raw)) {
+    throw new Error('CONTAINER_PUBLIC_HOST 必须是纯主机名或 IPv4 地址，不能包含协议、路径、端口、空白或控制字符。');
+  }
+  if (raw !== raw.toLowerCase()) throw new Error('CONTAINER_PUBLIC_HOST 必须使用小写主机名或 IPv4 地址。');
+  if (raw.includes('://') || raw.includes('/') || raw.includes(':')) {
+    throw new Error('CONTAINER_PUBLIC_HOST 不能包含协议、路径或端口，请只填写主机名或 IPv4 地址。');
+  }
+  if (isIP(raw) === 4) return raw;
+  if (/^[0-9.]+$/.test(raw)) throw new Error('CONTAINER_PUBLIC_HOST 不是有效的 IPv4 地址。');
+  if (!/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?))*$/.test(raw)) {
+    throw new Error('CONTAINER_PUBLIC_HOST 不是有效的 DNS 主机名。');
+  }
+  return raw;
+}
+
+function parseDefaultBindIp(raw: string | undefined): string {
+  const value = (raw ?? '').trim() || '127.0.0.1';
+  if (isIP(value) !== 4) throw new Error('CONTAINER_DEFAULT_BIND_IP 必须是有效的 IPv4 地址（推荐 127.0.0.1）。');
+  // Match AppCenterService bind validation: 0.0.0.0 is the explicit all-interfaces opt-in, but
+  // multicast (224/4), reserved/broadcast (240/4) and other 0/8 addresses are never valid binds.
+  const octets = value.split('.').map(Number);
+  const first = octets[0]!;
+  if (first === 0 && !octets.every((octet) => octet === 0)) {
+    throw new Error('CONTAINER_DEFAULT_BIND_IP 不能使用 0.0.0.0/8 中的非全零地址；请使用 127.0.0.1、指定内网 IPv4 或显式 0.0.0.0。');
+  }
+  if (first >= 224) {
+    throw new Error('CONTAINER_DEFAULT_BIND_IP 不能是组播、广播或保留段地址；请使用 127.0.0.1、指定内网 IPv4 或显式 0.0.0.0。');
+  }
+  return value;
 }
 
 function bool(value: string | undefined, fallback = false): boolean {
@@ -105,6 +175,13 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   }
 
   const adminPassword = env.DASHBOARD_ADMIN_PASSWORD || null;
+  rejectPlaceholderSecret('DASHBOARD_ADMIN_PASSWORD', adminPassword);
+  rejectPlaceholderSecret('VYOS_API_KEY', env.VYOS_API_KEY);
+  const ingestToken = env.INGEST_TOKEN || null;
+  if (ingestToken !== null) {
+    rejectPlaceholderSecret('INGEST_TOKEN', ingestToken);
+    if (ingestToken.length < 24) throw new Error('INGEST_TOKEN 至少需要 24 个字符的高强度随机令牌。');
+  }
   if (mode === 'live') {
     if (!env.VYOS_API_URL || !env.VYOS_API_KEY) {
       throw new Error('实时模式需要设置 VYOS_API_URL 与 VYOS_API_KEY。');
@@ -168,6 +245,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     }
   }
   const pluginDir = path.resolve(env.PLUGIN_DIR || path.join(process.cwd(), 'plugins'));
+  const publicHost = parsePublicHost(env.CONTAINER_PUBLIC_HOST);
+  const defaultBindIp = parseDefaultBindIp(env.CONTAINER_DEFAULT_BIND_IP);
 
   return {
     mode,
@@ -180,13 +259,19 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     dbPath,
     cookieSecure: bool(env.COOKIE_SECURE),
     trustProxy: bool(env.TRUST_PROXY),
+    csrfRequireHeader: bool(env.CSRF_REQUIRE_HEADER, true),
     sessionTtlHours: Math.max(1, int(env.SESSION_TTL_HOURS, 12)),
     confirmSeconds,
+    vantageDataKey: (env.VANTAGE_DATA_KEY ?? '').trim() || null,
     demoAccounts,
     simulate: bool(env.DEMO_SIMULATION, true),
     seedFlows: bool(env.DEMO_SEED_FLOWS, true),
     adminUser: env.DASHBOARD_ADMIN_USER || 'admin',
     adminPassword,
+    ingestMaxRecordsPerSecond: clampInt(env.INGEST_MAX_RECORDS_PER_SECOND, 2000, 1, 1_000_000),
+    exportRateLimitPerMinute: clampInt(env.EXPORT_RATE_LIMIT_PER_MINUTE, 5, 1, 1000),
+    auditRetentionDays: clampInt(env.AUDIT_RETENTION_DAYS, 180, 1, 3650),
+    auditMaxRows: clampInt(env.AUDIT_MAX_ROWS, 200_000, 1, 10_000_000),
     vyos: {
       apiUrl: env.VYOS_API_URL || null,
       apiKey: env.VYOS_API_KEY || null,
@@ -201,7 +286,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       port: netflowPortRaw,
       allowedSources,
     },
-    ingestToken: env.INGEST_TOKEN || null,
+    ingestToken,
     tailscale: {
       bin: (env.TAILSCALE_BIN || 'tailscale').trim(),
       timeoutMs: Math.min(30_000, Math.max(1000, int(env.TAILSCALE_TIMEOUT_MS, 6000))),
@@ -211,6 +296,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       allowInsecureTcp: containerAllowInsecure,
       timeoutMs: Math.min(600_000, Math.max(1000, int(env.CONTAINER_ENGINE_TIMEOUT_MS ?? env.DOCKER_TIMEOUT_MS, 30_000))),
       pluginDir,
+      publicHost,
+      defaultBindIp,
     },
   };
 }

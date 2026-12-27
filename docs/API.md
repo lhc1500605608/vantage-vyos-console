@@ -9,13 +9,14 @@ Vantage 的 Web 界面本身完全通过本机同源的 `/api` REST 接口工作
 普通 API 不使用前端 token，而是使用登录后服务端签发的 `HttpOnly` Cookie：
 
 1. `POST /api/auth/login`，JSON 为 `{"username":"admin","password":"admin"}`（demo）。
-2. 成功返回 `200` 及 `Set-Cookie: vantage_session=…; HttpOnly; SameSite=Strict; Path=/`。
+2. 成功返回 `200` 及 `Set-Cookie: vantage_session=…; HttpOnly; SameSite=Strict; Path=/api`（HTTPS 时加 `Secure`，不设 Domain）。Cookie 只随 `/api/*` 请求发送，不会发往同主机的容器应用根页面。
 3. 后续请求在 `Cookie` 头携带该会话。浏览器自动携带；脚本需保存 Cookie。
 4. `POST /api/auth/logout` 立即在服务端撤销当前会话。
 
 错误统一为 `{"error":{"code":"…","message":"…","details":…}}`。常见状态：`400 VALIDATION_ERROR`、`401 UNAUTHENTICATED / INVALID_CREDENTIALS`、`403 FORBIDDEN / CSRF_FAILED`、`409` 状态或并发冲突、`413 PAYLOAD_TOO_LARGE`、`415 UNSUPPORTED_MEDIA_TYPE`、`429 LOGIN_THROTTLED / LOGIN_RATE_LIMITED`。
 
-所有 `/api` 响应带 `Cache-Control: no-store`。写操作必须使用 `Content-Type: application/json`（可带 `charset=utf-8`）；带 `Origin` 时必须与当前服务同源。非浏览器客户端可以不带 `Origin`，浏览器跨站请求会被 `SameSite=Strict`、同源检查和 JSON 预检共同阻止。
+所有 `/api` 响应带 `Cache-Control: no-store`。写操作必须使用 `Content-Type: application/json`（可带 `charset=utf-8`）；带 `Origin` 时必须与当前服务同源。**所有非机器 Bearer 写请求（POST/PUT/DELETE，包括不带 Origin 的脚本）默认必须附加 `X-Vantage-Client: web`**，否则 `403 CSRF_FAILED`；仅显式 `CSRF_REQUIRE_HEADER=false` 可恢复旧 Origin-only 模式。`POST /api/ingest/flows` 在 CSRF 中间件之前以 Bearer 独立鉴权，不需要该头。
+登录后非管理员权限以 `SessionUser.permissions` 返回并每请求从数据库重新加载。`admin` 隐式全部；默认 `operator` 仅 `containers.managed.operate`；`viewer` 默认无附加权限。权限 ID：`containers.managed.operate`、`containers.unmanaged.read`、`containers.unmanaged.logs`、`containers.unmanaged.operate`、`containers.unmanaged.admin`、`compose.yaml.read`、`compose.deploy`、`changes.apply`。角色仍是登录/基础路由边界，不能被权限绕过。
 
 ### PowerShell 会话示例
 
@@ -23,7 +24,9 @@ Vantage 的 Web 界面本身完全通过本机同源的 `/api` REST 接口工作
 $base = 'http://127.0.0.1:8787'
 $session = New-Object Microsoft.PowerShell.Commands.WebRequestSession
 $credential = @{ username = 'admin'; password = 'admin' } | ConvertTo-Json
-$login = Invoke-RestMethod -Uri "$base/api/auth/login" -Method Post -ContentType 'application/json' -Body $credential -WebSession $session
+$headers = @{ 'X-Vantage-Client' = 'web' }
+$login = Invoke-RestMethod -Uri "$base/api/auth/login" -Method Post -ContentType 'application/json' -Headers $headers -Body $credential -WebSession $session
+# 后续所有写请求也传入 -Headers $headers；GET 不需要该头。
 $overview = Invoke-RestMethod -Uri "$base/api/overview?range=24h" -WebSession $session
 $overview.router.hostname
 ```
@@ -33,7 +36,7 @@ $overview.router.hostname
 ```js
 await fetch('/api/auth/login', {
   method: 'POST',
-  headers: { 'Content-Type': 'application/json' },
+  headers: { 'Content-Type': 'application/json', 'X-Vantage-Client': 'web' },
   credentials: 'same-origin',
   body: JSON.stringify({ username: 'admin', password: 'admin' }),
 });
@@ -82,8 +85,8 @@ const state = await (await fetch('/api/changes', { credentials: 'same-origin' })
 | 方法与路径 | 权限 | 说明 |
 | --- | --- | --- |
 | `POST /api/changes` | admin / operator | 请求体 `{"type":"…","payload":{…}}`，返回 `201 {change}`（`staged`）及 `diff` |
-| `POST /api/changes/:id/apply` | admin | 应用指定暂存变更，返回 `pending_confirm` 与 `confirmDeadline` |
-| `POST /api/changes/:id/confirm` | admin | 在截止前确认；实时模式停止计时并保存启动配置，返回 `{change,warnings}` |
+| `POST /api/changes/:id/apply` | admin 或 `changes.apply` | 应用指定暂存变更，返回 `pending_confirm` 与 `confirmDeadline` |
+| `POST /api/changes/:id/confirm` | admin 或 `changes.apply` | 在截止前确认；实时模式停止计时并保存启动配置，返回 `{change,warnings}` |
 | `POST /api/changes/:id/discard` | admin；operator 仅限自己暂存 | 丢弃尚未应用的变更 |
 
 动作类型（具体字段由服务端 Zod 严格校验，界面会给出预览）：
@@ -188,19 +191,19 @@ Invoke-RestMethod -Uri "$base/api/changes/$($staged.change.id)/confirm" -Method 
 
 | 方法与路径 | 权限 | 说明 |
 | --- | --- | --- |
-| `GET /api/containers` | 已登录 | `DockerData`：`engine`、`containers`、`images`、`networks`、`volumes`。live 引擎不可用返回 `engine.available:false,error` 与空列表，不伪造数据 |
-| `GET /api/containers/:id/logs?tail=200` | admin / operator | 最近 1–500 行标准输出/错误；纯文本、去 ANSI、限制单行长度；`truncated` 表示是否裁切；live 解析 Docker/Podman 多路复用流 |
-| `POST /api/containers/:id/start` / `stop` / `restart` | admin / operator | 即时容器生命周期操作（非 VyOS 配置），写 `container.*` 审计 |
-| `DELETE /api/containers/:id` | admin | Body 可选 `{"removeVolumes":true}`；对 Vantage 托管应用会显式清理其命名卷（引擎 `v=1` 只处理匿名卷） |
-| `DELETE /api/images/:id` | admin | 仅允许删除未使用镜像；使用中返回 `409 DOCKER_IMAGE_IN_USE` |
-| `POST /api/images/prune` | admin | 清理悬空未使用镜像，返回 `{removed,reclaimedBytes}` |
+| `GET /api/containers` | 已登录（视图受限） | `DockerData`。管理员原样；非管理员仅返回托管容器（带 `vantage.managed=true` 或 `vantage.compose=true`），除非另有 `containers.unmanaged.read`。非管理员命令行凭据脱敏、卷 mountpoint 与 engine endpoint 隐藏。live 引擎不可用返回 `engine.available:false,error` 与空列表，不伪造数据 |
+| `GET /api/containers/:id/logs?tail=200` | admin；托管需 `containers.managed.operate`，非托管需 `containers.unmanaged.logs` | 最近 1–500 行标准输出/错误；纯文本、去 ANSI、限制单行长度；`truncated` 是否裁切；越权 403 并审计 |
+| `POST /api/containers/:id/start` / `stop` / `restart` | admin；托管需 `containers.managed.operate`，非托管需 `containers.unmanaged.operate` | 即时生命周期操作（非 VyOS 配置），写 `container.*` 审计；非管理员返回视图脱敏 |
+| `DELETE /api/containers/:id` | admin；或 `containers.unmanaged.admin` 仅删除非托管 | Body 可选 `{"removeVolumes":true}`；运行中容器先停止再删；托管应用命名卷由 Vantage 显式清理 |
+| `DELETE /api/images/:id` | admin 或 `containers.unmanaged.admin` | 仅允许删除未使用镜像；使用中返回 `409 DOCKER_IMAGE_IN_USE` |
+| `POST /api/images/prune` | admin 或 `containers.unmanaged.admin` | 清理悬空未使用镜像，返回 `{removed,reclaimedBytes}` |
 | `POST /api/images/pull` | admin | Body `{reference:"redis:7-alpine"}`，返回 202 `ImagePullJob`；相同引用正在拉取时复用任务；不接收 registry 凭据 |
 | `GET /api/images/pulls` | admin / operator | 最近最多 50 个内存拉取任务 `{jobs:ImagePullJob[]}` |
 | `GET /api/images/pulls/:id` | admin / operator | 轮询任务：`status:queued|pulling|done|error`、`progress:{status,current,total,percent}`、`error,imageId,sizeBytes,simulated`；不存在 404 |
-| `POST /api/networks` | admin | Body `{name,subnet?,gateway?,internal?}`；子网须对齐 IPv4 CIDR `/8–/30`，网关须在子网内 |
-| `DELETE /api/networks/:id` | admin | 内置或仍有容器连接的网络拒绝删除 |
-| `POST /api/volumes` | admin | `{name}`，名称符合引擎命名规则；重复 409 |
-| `DELETE /api/volumes/:name` | admin | 使用中的卷拒绝删除；数据丢失不可恢复 |
+| `POST /api/networks` | admin 或 `containers.unmanaged.admin` | Body `{name,subnet?,gateway?,internal?}`；子网须对齐 IPv4 CIDR `/8–/30`，网关须在子网内 |
+| `DELETE /api/networks/:id` | admin 或 `containers.unmanaged.admin` | 内置或仍有容器连接的网络拒绝删除 |
+| `POST /api/volumes` | admin 或 `containers.unmanaged.admin` | `{name}`，名称符合引擎命名规则；重复 409；非管理员响应隐藏 mountpoint |
+| `DELETE /api/volumes/:name` | admin 或 `containers.unmanaged.admin` | 使用中的卷拒绝删除；数据丢失不可恢复 |
 
 `DockerEngineInfo.engine` 为 `podman | docker | simulated | unknown`；`simulated:true` 时 CPU/内存/日志均为合成数据并在 UI 标注。live 的列表 CPU/内存为 `null`（未采集，不伪造），`start/stop/restart` 后 inspect 可见真实 `startedAt/restartCount`。
 
@@ -212,10 +215,10 @@ Invoke-RestMethod -Uri "$base/api/changes/$($staged.change.id)/confirm" -Method 
 
 | 方法与路径 | 权限 | 说明 |
 | --- | --- | --- |
-| `GET /api/apps` | 已登录 | `AppCenterData`：`mode,engine,catalog,installed,pluginErrors`；模板新增 `imagePresent,imageSizeBytes` 表示准确 tag 是否已在本地；已安装应用新增 `health`；不暴露任何密码设置值 |
+| `GET /api/apps` | 已登录 | `AppCenterData`：`mode,engine,catalog,installed,pluginErrors,publicHost,defaultBindIp`；模板 `imagePresent/imageSizeBytes`；`publicHost` 是独立访问主机名，`defaultBindIp` 默认 `127.0.0.1`；非管理员 engine.endpoint 清空；不暴露密码设置值 |
 | `POST /api/apps/reload` | admin | 重新扫描模板目录，返回 `{loaded,errors}`，写审计 |
-| `POST /api/apps/install` | admin | Body `{templateId,instanceName,settings?:Record<string,string>,ports?:Record<string,number>}`；安装并启动，返回 `InstalledApp` |
-| `POST /api/apps/:id/start` / `stop` / `restart` | admin / operator | `:id` 是实例标识 `instanceName`，写应用操作审计 |
+| `POST /api/apps/install` | admin | Body `{templateId,instanceName,settings?:Record<string,string>,ports?:Record<string,number>,bindIp?:string}`；`bindIp` 为合法 IPv4，默认配置 `127.0.0.1`，显式 `0.0.0.0` 会暴露全部网口；所有端口使用该绑定地址。安装并启动，返回 `InstalledApp` |
+| `POST /api/apps/:id/start` / `stop` / `restart` | admin 或 `containers.managed.operate`（operator 默认，可显式授予 viewer） | `:id` 是实例标识 `instanceName`，写应用操作审计 |
 | `POST /api/apps/:id/uninstall` | admin | `{removeVolumes?:boolean}`，默认保留命名卷；`true` 时删除该实例专属命名卷，返回 `{ok,removed,volumesRemoved}` |
 
 安装校验：`instanceName` 小写字母开头、字母数字短横线、2–24 字符、不能以 `-` 结尾且唯一；未知模板 404 `APP_TEMPLATE_NOT_FOUND`；重复实例 409 `APP_INSTANCE_EXISTS`；主机端口 `tcp|udp` 与其他容器（包括停止容器保留的映射）冲突 409 `APP_PORT_CONFLICT`；未声明 env/port、必填缺失、select/number/boolean 非法 400。容器名 `vantage-<instanceName>`，网络默认 `vantage-apps`，命名卷 `vantage-<instanceName>-<volumeName>`，重启策略 `unless-stopped`。环境变量 `password` 类型仅传给引擎创建容器，值在 API/数据库/diff/审计中只显示掩码 `••••••••`；demo 模拟引擎不把 env 写入 SQLite。live 拉取公开镜像不附带 registry 凭据。
@@ -244,22 +247,27 @@ Invoke-RestMethod -Uri "$base/api/changes/$($staged.change.id)/confirm" -Method 
 
 | 方法与路径 | 权限 | 说明 |
 | --- | --- | --- |
-| `GET /api/stacks` | admin / operator | `ComposeStackData {mode,engine,stacks}`；定义含环境变量，只读访客 403 |
-| `GET /api/stacks/examples` | admin / operator | 3 个可直接加载的安全示例：n8n+PostgreSQL、Redis Stack、Uptime Kuma |
-| `POST /api/stacks/validate` | admin / operator | `{name,composeYaml}` → HTTP200 `ComposeValidationResult`，语法/安全错误为 `valid:false,error`，不创建资源 |
-| `POST /api/stacks` | admin | `{name,description?,composeYaml}`；预检→创建网络/命名卷→按依赖拓扑启动；成功 201；失败回滚本次资源并保留 failed 定义 |
-| `POST /api/stacks/:name/start` / `stop` / `restart` | admin / operator | 按依赖顺序启动/重启，停止用逆序；返回派生 `ComposeStack` |
-| `POST /api/stacks/:name/redeploy` | admin | `{composeYaml,description?}`；先校验，再重建该栈容器并保留命名卷/网络，失败记录 lastError |
-| `POST /api/stacks/:name/down` | admin | `{removeVolumes?:boolean}`；移除容器、栈网络与定义；默认保留命名卷，true 时显式删除 |
+| `GET /api/stacks` | admin；或 `containers.managed.operate` / `compose.yaml.read` | `ComposeStackData {mode,engine,stacks}`。原始 `composeYaml` 仅 admin 或 `compose.yaml.read`；其余授权用户得到 `composeYaml:null` 且 engine.endpoint 清空。默认 operator 无 YAML 读取权 |
+| `GET /api/stacks/examples` | admin 或 `containers.managed.operate` | 3 个安全示例：n8n+PostgreSQL、Redis Stack、Uptime Kuma；端口均 `127.0.0.1`，Redis 示例带 `REDIS_ARGS --requirepass` 占位 |
+| `POST /api/stacks/validate` | admin 或 `containers.managed.operate` | `{name,composeYaml}` → HTTP200 `ComposeValidationResult`，结构校验；不创建资源 |
+| `POST /api/stacks` | admin 或 `compose.deploy` | `{name,description?,composeYaml}`；未修改示例占位密码 `400 VALIDATION_ERROR`；预检→创建网络/命名卷→按依赖拓扑启动；成功 201；失败回滚本次资源并保留 failed 定义；并发同名严格一个成功其余409 |
+| `POST /api/stacks/:name/start` / `stop` / `restart` | admin 或 `containers.managed.operate` | 按依赖顺序启动/重启，停止用逆序；返回脱敏后的派生 `ComposeStack` |
+| `POST /api/stacks/:name/redeploy` | admin 或 `compose.deploy` | `{composeYaml,description?}`；先校验（含占位密码），再重建该栈容器并保留命名卷/网络，失败记录 lastError；与其它写操作互斥 |
+| `POST /api/stacks/:name/down` | admin 或 `compose.deploy` | `{removeVolumes?:boolean}`；先停止再删除运行容器，移除栈网络与定义；默认保留命名卷，true 时显式删除 |
 
-`ComposeStack.status`：`running`（全部运行且无 unhealthy）、`degraded`（部分运行/运行但 unhealthy）、`stopped`（全部停止/退出）、`failed`（缺失/部署失败）、`unknown`。`services[]` 含 name/containerName/containerId/state/health/statusText/image/ports/dependsOn/cpuPercent/memoryBytes。资源命名固定为 `vantage-stack-<stack>-<network|volume|service>` 并带 `vantage.stack`/`vantage.service` 标签；栈容器不混入商店的已安装应用计数。错误码：`STACK_NOT_FOUND(404)`、`STACK_EXISTS/STACK_CONFLICT/STACK_PORT_CONFLICT/STACK_RESOURCE_CONFLICT/STACK_SERVICE_MISSING(409)`、`COMPOSE_INVALID(400)`、`STACK_DEPLOY_FAILED(502)`、`CONTAINER_ENGINE_UNAVAILABLE(503)`。Compose env 可能含密码，明文存于 Vantage SQLite，仅 admin/operator 可读取，审计不记录 env。
+`ComposeStack.status`：`running`（全部运行且无 unhealthy）、`degraded`（部分运行/运行但 unhealthy）、`stopped`（全部停止/退出）、`failed`（缺失/部署失败）、`unknown`。`services[]` 含 name/containerName/containerId/state/health/statusText/image/ports/dependsOn/cpuPercent/memoryBytes。资源命名固定为 `vantage-stack-<stack>-<network|volume|service>` 并带 `vantage.stack`/`vantage.service` 标签；栈容器不混入商店的已安装应用计数。错误码：`STACK_NOT_FOUND(404)`、`STACK_EXISTS/STACK_CONFLICT/STACK_PORT_CONFLICT/STACK_RESOURCE_CONFLICT/STACK_SERVICE_MISSING(409)`、`COMPOSE_INVALID(400)`、`STACK_DEPLOY_FAILED(502)`、`CONTAINER_ENGINE_UNAVAILABLE(503)`。Compose env 可能含密码，定义仅向管理员或显式 `compose.yaml.read` 用户返回；配置 `VANTAGE_DATA_KEY` 后落盘为 AES-256-GCM `enc:v1:...`，未配置则明文兼容；审计不记录 env。隐式 Compose 端口默认绑定 `127.0.0.1`，显式 `0.0.0.0` 返回 warnings；未改示例占位密码拒绝部署/重部署。并发 deploy/redeploy/lifecycle/down 服务级互斥。
 
 ## 5. 管理员专属接口
 
 | 方法与路径 | 权限 | 说明 |
 | --- | --- | --- |
-| `GET /api/admin/audit?page=1&pageSize=30` | admin | 追加式操作审计；`pageSize` 上限 100；包含登录、变更、导出、配置读取、越权/CSRF/限流拒绝等；不记录密码或会话令牌 |
+| `GET /api/admin/users` | admin | `{users:ManagedUser[]}`；字段 `id,username,displayName,role,enabled,permissions,createdAt,updatedAt,sessionCount`；绝不含密码哈希 |
+| `POST /api/admin/users` | admin | `{username,displayName?,password,role,permissions?}`；用户名3–32、密码≥12，返回201 ManagedUser；审计 `user.created` |
+| `PUT /api/admin/users/:id/permissions` | admin | `{permissions:Permission[],role?:Role}`；仅接受角色可授予项并保留角色默认；授权立即生效，改角色撤销会话；不能降权最后一个启用管理员/自身；审计 `user.permissions.updated`/`user.role.updated` |
+| `POST /api/admin/users/:id/reset-password` | admin | `{password}`≥12；更新 scrypt 哈希并撤销该用户全部会话；不记录密码；审计 `user.password.reset` |
+| `PUT /api/admin/users/:id/status` | admin | `{enabled:boolean}`；停用撤销会话且禁止登录；不能停用自身/最后一个启用管理员；审计 `user.enabled/disabled` |
+| `GET /api/admin/audit?page=1&pageSize=30` | admin | 追加式操作审计；`pageSize` 上限 100；包含登录、变更、导出、配置读取、用户/授权变更、越权/CSRF/限流拒绝等；不记录密码、哈希、会话令牌或 Compose env；默认保留180天/最多200000行 |
 | `GET /api/config/running` | admin | 返回 `{"text":"…"}` 脱敏只读配置快照；每次读取写入审计 |
 | `POST /api/security/events/:id/resolve` | admin / operator | `{"resolved":boolean}`；仅 demo 事件可处置，实时模式无合成事件 |
 
-`operator` 与 `viewer` 调用管理员接口一律返回 `403 FORBIDDEN` 并计入安全审计。演示审计与变更历史只存在于 demo 数据库；demo→live 切换会清除合成数据，live 数据库拒绝原地启动 demo。
+`operator` 与 `viewer` 调用管理员用户接口一律返回 `403 FORBIDDEN` 并计入安全审计。live 模式正常重启保留 UI 创建的用户与会话；仅 demo→live 迁移清除旧演示账号/数据，live 数据库拒绝原地启动 demo。`GET /api/tailscale` 对非管理员将 `account` 与节点 `currentAddress` 置 null。机器 HTTP 遥测每令牌/来源配额默认2000行/秒，失败认证有界审计；导出每账号每分钟默认5次。

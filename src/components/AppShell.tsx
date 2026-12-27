@@ -27,6 +27,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sun,
+  UserCog,
   Users,
   X,
   type LucideIcon,
@@ -45,6 +46,7 @@ interface NavItem {
   label: string;
   icon: LucideIcon;
   end?: boolean;
+  adminOnly?: boolean;
 }
 
 interface NavGroup {
@@ -92,11 +94,12 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       { to: '/diagnostics', label: '网络诊断', icon: Activity },
       { to: '/system', label: '系统与变更', icon: Settings2 },
+      { to: '/admin/users', label: '用户与权限', icon: UserCog, adminOnly: true },
     ],
   },
 ];
 
-const SEARCH_PAGES: { path: string; title: string; group: string; icon: LucideIcon; keywords: string }[] = [
+const SEARCH_PAGES: { path: string; title: string; group: string; icon: LucideIcon; keywords: string; adminOnly?: boolean }[] = [
   { path: '/', title: '网络概览', group: '工作台', icon: LayoutDashboard, keywords: 'dashboard overview 首页 总览 流量 状态' },
   { path: '/interfaces', title: '接口管理', group: '网络', icon: Cable, keywords: 'interface eth0 wan lan 网卡 接口' },
   { path: '/routing', title: '路由管理', group: '网络', icon: Route, keywords: 'route static 静态路由 下一跳 网关' },
@@ -112,6 +115,7 @@ const SEARCH_PAGES: { path: string; title: string; group: string; icon: LucideIc
   { path: '/vpn', title: '远程接入', group: '安全', icon: Globe2, keywords: 'vpn wireguard wg tailscale peer 对等端 密钥 握手 远程接入 tailnet 节点' },
   { path: '/diagnostics', title: '网络诊断', group: '系统', icon: Activity, keywords: 'diagnostics ping traceroute tracert dns nslookup tcp port 排障 丢包 延迟 解析 端口探测 wol wake-on-lan 网络唤醒' },
   { path: '/system', title: '系统与变更', group: '系统', icon: Settings2, keywords: 'system settings config change history 系统 配置 审计日志 变更' },
+  { path: '/admin/users', title: '用户与权限', group: '系统', icon: UserCog, keywords: 'user users permission permissions role account admin operator viewer 用户 用户管理 权限 授权 账号 角色 管理员 操作员 访客 rbac access', adminOnly: true },
 ];
 
 function BrandMark() {
@@ -176,26 +180,30 @@ function Sidebar({
       </div>
 
       <nav className="sidebar-nav">
-        {NAV_GROUPS.map((group) => (
-          <div className="nav-group" key={group.label}>
-            <div className="nav-label">{group.label}</div>
-            {group.items.map((item) => {
-              const Icon = item.icon;
-              return (
-                <NavLink
-                  key={item.to}
-                  to={item.to}
-                  end={item.end}
-                  onClick={onClose}
-                  className={({ isActive }) => cx('nav-link', isActive && 'is-active')}
-                >
-                  <Icon size={17} strokeWidth={1.9} className="nav-icon" />
-                  <span>{item.label}</span>
-                </NavLink>
-              );
-            })}
-          </div>
-        ))}
+        {NAV_GROUPS.map((group) => {
+          const visibleItems = group.items.filter((item) => !item.adminOnly || user?.role === 'admin');
+          if (visibleItems.length === 0) return null;
+          return (
+            <div className="nav-group" key={group.label}>
+              <div className="nav-label">{group.label}</div>
+              {visibleItems.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <NavLink
+                    key={item.to}
+                    to={item.to}
+                    end={item.end}
+                    onClick={onClose}
+                    className={({ isActive }) => cx('nav-link', isActive && 'is-active')}
+                  >
+                    <Icon size={17} strokeWidth={1.9} className="nav-icon" />
+                    <span>{item.label}</span>
+                  </NavLink>
+                );
+              })}
+            </div>
+          );
+        })}
       </nav>
 
       <div className="sidebar-spacer" />
@@ -367,6 +375,7 @@ function Topbar({
 }
 
 function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const { user } = useAuth();
   const navigate = useNavigate();
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<SearchResults | null>(null);
@@ -431,10 +440,15 @@ function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void 
   );
 
   const term = query.trim().toLowerCase();
+  const canSeeAdminPages = user?.role === 'admin';
+  const allowedPages = useMemo(
+    () => SEARCH_PAGES.filter((page) => !page.adminOnly || canSeeAdminPages),
+    [canSeeAdminPages],
+  );
   const pages = useMemo(() => {
-    if (!term) return SEARCH_PAGES;
-    return SEARCH_PAGES.filter((page) => `${page.title} ${page.group} ${page.keywords}`.toLowerCase().includes(term));
-  }, [term]);
+    if (!term) return allowedPages;
+    return allowedPages.filter((page) => `${page.title} ${page.group} ${page.keywords}`.toLowerCase().includes(term));
+  }, [term, allowedPages]);
 
   const dynamicCount = results ? results.clients.length + results.rules.length + results.routes.length + results.flows.length : 0;
 
@@ -465,7 +479,7 @@ function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void 
             <div className="palette-section">
               <div className="palette-section-title">快速跳转</div>
               <div className="palette-grid">
-                {SEARCH_PAGES.map((page) => {
+                {pages.map((page) => {
                   const Icon = page.icon;
                   return (
                     <button key={page.path} type="button" className="palette-page" onClick={() => go(page.path)}>

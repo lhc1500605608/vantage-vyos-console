@@ -5,9 +5,20 @@ import cookieParser from 'cookie-parser';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { BUILTIN_DEMO_PASSWORDS, type AppConfig } from './config';
-import { closeDatabase, openDatabase, prepareDatabaseMode, type Db } from './db';
+import { closeDatabase, openDatabase, prepareDatabaseMode, secureDatabaseFiles, type Db } from './db';
 import { AppError, errorMessage } from './errors';
-import { AuthService, LoginRateGate, LoginThrottle, requireAuth, requireRole, seedUsers } from './auth';
+import { AuthService, LoginRateGate, LoginThrottle, requireAuth, requirePermission, requireRole, seedUsers } from './auth';
+import { UserService } from './users';
+import {
+  canUseContainer,
+  containerForUser,
+  dockerDataForUser,
+  findContainer,
+  sanitizeStackDataForUser,
+  sanitizeStackForUser,
+  tailscaleForUser,
+} from './access';
+import { sortPermissions } from '../shared/permissions';
 import { AuditService, type FlowQuery } from './audit/service';
 import { AuditTrail } from './audit/trail';
 import { parseIngestBody } from './audit/ingest';
@@ -28,7 +39,7 @@ import { VyosRouterService } from './routers/live';
 import type { RouterService } from './routers/types';
 import { RouterApiError, VyosClient } from './vyos/client';
 import { generateLiveFlow, generateSeedFlows } from './demo/flows';
-import type { AuthInfo, DiagnosticResult, FlowRange, Meta, OperatingMode, SessionUser } from '../shared/types';
+import type { AuthInfo, DiagnosticResult, FlowRange, Meta, OperatingMode, Role, SessionUser, Permission } from '../shared/types';
 
 export interface Application {
   app: express.Express;
@@ -86,27 +97,77 @@ function bearerMatches(header: string | undefined, token: string): boolean {
   return timingSafeEqual(supplied, expected);
 }
 
+/** Rate-limit key from the TCP peer address only; X-Forwarded-For is never trusted for throttling. */
+function clientIp(req: Request): string {
+  let raw = req.socket?.remoteAddress ?? '';
+  if (raw.startsWith('::ffff:')) raw = raw.slice(7);
+  const zone = raw.indexOf('%');
+  if (zone >= 0) raw = raw.slice(0, zone);
+  if (raw === '::1') return '127.0.0.1';
+  return raw || 'unknown';
+}
+
+function userIdParam(value: unknown): number {
+  const raw = paramString(value);
+  if (!/^[1-9]\d{0,15}$/.test(raw)) throw new AppError(404, 'USER_NOT_FOUND', '用户不存在。');
+  const id = Number(raw);
+  if (!Number.isSafeInteger(id)) throw new AppError(404, 'USER_NOT_FOUND', '用户不存在。');
+  return id;
+}
+
+function permissionAuditDetail(role: Role, permissions: readonly Permission[]): string {
+  if (role === 'admin') return '管理员隐式拥有全部权限';
+  return permissions.length > 0 ? sortPermissions(permissions).join(', ') : '无附加权限';
+}
+
+function samePermissionSet(left: readonly Permission[], right: readonly Permission[]): boolean {
+  const a = sortPermissions(left);
+  const b = sortPermissions(right);
+  return a.length === b.length && a.every((value, index) => value === b[index]);
+}
+
+/**
+ * Bounds the security audit trail by retention and total row count. Only audit_log is pruned;
+ * flow telemetry, change history and simulated router state are never touched here.
+ */
+export function pruneAuditLog(db: Db, options: { retentionDays: number; maxRows: number }): number {
+  const cutoff = Date.now() - options.retentionDays * 86_400_000;
+  let removed = Number(db.prepare('DELETE FROM audit_log WHERE ts < ?').run(cutoff).changes);
+  const total = Number((db.prepare('SELECT COUNT(*) AS n FROM audit_log').get() as { n: number }).n);
+  if (total > options.maxRows) {
+    const result = db
+      .prepare('DELETE FROM audit_log WHERE id NOT IN (SELECT id FROM audit_log ORDER BY ts DESC, id DESC LIMIT ?)')
+      .run(options.maxRows);
+    removed += Number(result.changes);
+  }
+  return removed;
+}
+
 export async function createApplication(config: AppConfig): Promise<Application> {
   const db = openDatabase(config);
-  if (prepareDatabaseMode(db, config.mode)) {
+  const migratedFromDemo = prepareDatabaseMode(db, config.mode);
+  if (migratedFromDemo) {
     process.stderr.write('[vantage] 检测到数据库从演示模式切换为实时模式：已清除合成流量、演示审计与变更历史。\n');
   }
-  seedUsers(db, config);
+  seedUsers(db, config, migratedFromDemo);
+  secureDatabaseFiles(config.dbPath);
   const auth = new AuthService(db, config);
+  const users = new UserService(db);
   const sourceAccountThrottle = new LoginThrottle(5);
   const ipFailureThrottle = new LoginThrottle(20);
   const accountThrottle = new LoginThrottle(20);
   const loginGate = new LoginRateGate(30);
   // Caps security-event log amplification: at most five denied/throttled audit entries per source per minute.
   const securityLogGate = new LoginRateGate(5, 60_000, 5000);
+  type SecurityAuditAction = 'auth.login.throttled' | 'authz.denied' | 'csrf.rejected' | 'ingest.auth.failure' | 'flows.export.throttled';
   const logSecurityEvent = (
     req: Request,
-    action: 'auth.login.throttled' | 'authz.denied' | 'csrf.rejected',
+    action: SecurityAuditAction,
     target: string,
     detail: string,
   ): void => {
     try {
-      securityLogGate.consume(req.ip ?? 'unknown');
+      securityLogGate.consume(clientIp(req));
     } catch {
       return;
     }
@@ -141,6 +202,15 @@ export async function createApplication(config: AppConfig): Promise<Application>
   const tailscale = new TailscaleService({ mode: config.mode, ...config.tailscale });
   const wolGate = new LoginRateGate(10, 60_000, 5000, 'WOL_RATE_LIMITED', '唤醒请求过于频繁，请稍后重试。');
   const diagnosticGate = new LoginRateGate(20, 60_000, 5000, 'DIAGNOSTIC_RATE_LIMITED', '诊断请求过于频繁，请稍后重试。');
+  const exportGate = new LoginRateGate(
+    config.exportRateLimitPerMinute,
+    60_000,
+    5000,
+    'EXPORT_RATE_LIMITED',
+    '导出请求过于频繁，请稍后重试。',
+  );
+  let ingestWindowStart = 0;
+  let ingestWindowCount = 0;
   const containerBackend: DockerBackend = config.mode === 'demo'
     ? new DemoDockerBackend(db)
     : new LiveDockerBackend({ host: config.containers.host!, timeoutMs: config.containers.timeoutMs, resolveHealth: true });
@@ -149,6 +219,7 @@ export async function createApplication(config: AppConfig): Promise<Application>
   const stacks = new StacksService(containerBackend, db, config);
   await changes.initialize();
   audit.cleanup();
+  pruneAuditLog(db, { retentionDays: config.auditRetentionDays, maxRows: config.auditMaxRows });
 
   if (config.mode === 'demo' && config.seedFlows) {
     const recent = Number((db.prepare('SELECT COUNT(*) AS n FROM flows WHERE ts >= ?').get(Date.now() - 3_600_000) as { n: number }).n);
@@ -192,6 +263,8 @@ export async function createApplication(config: AppConfig): Promise<Application>
   const cleanupTimer = setInterval(() => {
     try {
       audit.cleanup();
+      pruneAuditLog(db, { retentionDays: config.auditRetentionDays, maxRows: config.auditMaxRows });
+      secureDatabaseFiles(config.dbPath);
     } catch {
       // Retention cleanup will retry at the next interval.
     }
@@ -226,14 +299,26 @@ export async function createApplication(config: AppConfig): Promise<Application>
     next();
   });
 
-  // Machine-to-machine telemetry ingestion authenticates with a bearer token, not a browser cookie.
+  // Machine-to-machine telemetry ingestion authenticates with a bearer token, not a browser cookie,
+  // and is mounted before the browser CSRF middleware so it is exempt from the custom client header.
   app.post('/api/ingest/flows', (req, res) => {
     if (!config.ingestToken) throw new AppError(404, 'NOT_FOUND', '流记录接入未启用。');
     if (!bearerMatches(req.get('authorization'), config.ingestToken)) {
+      logSecurityEvent(req, 'ingest.auth.failure', 'ingest:flows', '接入令牌无效。');
       throw new AppError(401, 'UNAUTHENTICATED', '接入令牌无效。');
     }
     const flows = parseIngestBody(req.body);
+    const now = Date.now();
+    if (now - ingestWindowStart >= 1000) {
+      ingestWindowStart = now;
+      ingestWindowCount = 0;
+    }
+    if (ingestWindowCount + flows.length > config.ingestMaxRecordsPerSecond) {
+      const retryAfter = Math.max(1, Math.ceil((ingestWindowStart + 1000 - now) / 1000));
+      throw new AppError(429, 'INGEST_RATE_LIMITED', '遥测接入速率超过每秒入库配额，请稍后重试。', { retryAfter });
+    }
     const accepted = audit.insertFlows(flows);
+    ingestWindowCount += accepted;
     res.status(202).json({ accepted });
   });
 
@@ -249,6 +334,12 @@ export async function createApplication(config: AppConfig): Promise<Application>
         next(new AppError(403, 'CSRF_FAILED', '跨站请求已被拒绝。'));
         return;
       }
+    }
+    // A custom header cannot be attached by cross-site HTML forms, and unlike Origin/Referer it is
+    // also required for DELETE and for requests that omit Origin entirely.
+    if (config.csrfRequireHeader && req.get('x-vantage-client') !== 'web') {
+      next(new AppError(403, 'CSRF_FAILED', '缺少浏览器客户端校验请求头，写请求已被拒绝。'));
+      return;
     }
     const mediaType = (req.get('content-type') ?? '').split(';', 1)[0].trim().toLowerCase();
     if (req.method !== 'DELETE' && mediaType !== 'application/json') {
@@ -290,7 +381,7 @@ export async function createApplication(config: AppConfig): Promise<Application>
   app.post('/api/auth/login', (req, res) => {
     const parsed = loginSchema.safeParse(req.body);
     if (!parsed.success) throw new AppError(400, 'VALIDATION_ERROR', '请输入用户名和密码。');
-    const ipKey = req.ip ?? 'unknown';
+    const ipKey = clientIp(req);
     const username = parsed.data.username;
     const accountKey = username.toLowerCase();
     const sourceAccountKey = `${ipKey}|${accountKey}`;
@@ -398,6 +489,79 @@ export async function createApplication(config: AppConfig): Promise<Application>
     res.json(trail.list(page, pageSize));
   });
 
+  // ── Multi-user administration (admin only; every mutation is audited without credentials) ──
+  app.get('/api/admin/users', requireRole('admin'), (_req, res) => {
+    res.json({ users: users.list() });
+  });
+  app.post('/api/admin/users', requireRole('admin'), (req, res) => {
+    const created = users.create(req.body, req.user!);
+    trail.log({
+      actorId: req.user!.id,
+      actorName: req.user!.displayName,
+      action: 'user.created',
+      target: created.username,
+      detail: `角色 ${created.role} · 权限 ${permissionAuditDetail(created.role, created.permissions)}`.slice(0, 300),
+      ip: ipOf(req),
+    });
+    res.status(201).json(created);
+  });
+  app.put('/api/admin/users/:id/permissions', requireRole('admin'), (req, res) => {
+    const id = userIdParam(req.params.id);
+    const before = users.get(id);
+    const updated = users.update(id, req.body, req.user!);
+    if (before.role !== updated.role) {
+      trail.log({
+        actorId: req.user!.id,
+        actorName: req.user!.displayName,
+        action: 'user.role.updated',
+        target: updated.username,
+        detail: `角色 ${before.role} → ${updated.role}`,
+        ip: ipOf(req),
+      });
+    }
+    if (before.role !== updated.role || !samePermissionSet(before.permissions, updated.permissions)) {
+      trail.log({
+        actorId: req.user!.id,
+        actorName: req.user!.displayName,
+        action: 'user.permissions.updated',
+        target: updated.username,
+        detail: `权限 ${permissionAuditDetail(updated.role, updated.permissions)}`.slice(0, 300),
+        ip: ipOf(req),
+      });
+    }
+    res.json(updated);
+  });
+  app.post('/api/admin/users/:id/reset-password', requireRole('admin'), (req, res) => {
+    const id = userIdParam(req.params.id);
+    const target = users.get(id);
+    users.resetPassword(id, req.body);
+    trail.log({
+      actorId: req.user!.id,
+      actorName: req.user!.displayName,
+      action: 'user.password.reset',
+      target: target.username,
+      detail: '管理员重置密码，并撤销该账号的全部会话',
+      ip: ipOf(req),
+    });
+    res.json({ ok: true });
+  });
+  app.put('/api/admin/users/:id/status', requireRole('admin'), (req, res) => {
+    const id = userIdParam(req.params.id);
+    const before = users.get(id);
+    const updated = users.setStatus(id, req.body, req.user!);
+    if (before.enabled !== updated.enabled) {
+      trail.log({
+        actorId: req.user!.id,
+        actorName: req.user!.displayName,
+        action: updated.enabled ? 'user.enabled' : 'user.disabled',
+        target: updated.username,
+        detail: updated.enabled ? '账号已启用' : '账号已停用，并撤销该账号的全部会话',
+        ip: ipOf(req),
+      });
+    }
+    res.json(updated);
+  });
+
   // ── Network diagnostics (admin / operator; live probes run from the console host) ─────────
   const runDiagnostic = async (
     req: Request,
@@ -405,7 +569,7 @@ export async function createApplication(config: AppConfig): Promise<Application>
     kind: 'ping' | 'traceroute' | 'dns' | 'tcp',
     probe: (body: unknown) => Promise<DiagnosticResult>,
   ): Promise<void> => {
-    diagnosticGate.consume(req.ip ?? 'unknown');
+    diagnosticGate.consume(clientIp(req));
     const result = await probe(req.body);
     trail.log({
       actorId: req.user!.id,
@@ -423,7 +587,7 @@ export async function createApplication(config: AppConfig): Promise<Application>
   app.post('/api/diagnostics/dns', requireRole('admin', 'operator'), (req, res) => runDiagnostic(req, res, 'dns', (body) => diagnostics.dns(body)));
   app.post('/api/diagnostics/tcp', requireRole('admin', 'operator'), (req, res) => runDiagnostic(req, res, 'tcp', (body) => diagnostics.tcp(body)));
   app.post('/api/tools/wol', requireRole('admin', 'operator'), async (req, res) => {
-    wolGate.consume(req.ip ?? 'unknown');
+    wolGate.consume(clientIp(req));
     const result = await wol.wake(req.body);
     trail.log({
       actorId: req.user!.id, actorName: req.user!.displayName, action: 'tools.wol', target: `${result.mac} @ ${result.broadcast}:9`,
@@ -432,8 +596,8 @@ export async function createApplication(config: AppConfig): Promise<Application>
     res.json(result);
   });
 
-  app.get('/api/tailscale', async (_req, res) => {
-    res.json(await tailscale.status());
+  app.get('/api/tailscale', async (req, res) => {
+    res.json(tailscaleForUser(await tailscale.status(), req.user!));
   });
   app.get('/api/vpn/wireguard', async (_req, res) => {
     res.json(await router.getWireGuard());
@@ -443,33 +607,52 @@ export async function createApplication(config: AppConfig): Promise<Application>
   const auditContainer = (req: Request, action: string, target: string, detail?: string): void => {
     trail.log({ actorId: req.user!.id, actorName: req.user!.displayName, action, target, detail: detail?.slice(0, 300) ?? null, ip: ipOf(req) });
   };
-  app.get('/api/containers', async (_req, res) => {
-    res.json(await appCenter.getContainers());
+  app.get('/api/containers', async (req, res) => {
+    const data = await appCenter.getContainers();
+    res.json(dockerDataForUser(data, req.user!));
   });
-  app.get('/api/containers/:id/logs', requireRole('admin', 'operator'), async (req, res) => {
+  app.get('/api/containers/:id/logs', async (req, res) => {
     const rawTail = queryString(req.query.tail);
     if (rawTail !== undefined && (!/^\d+$/.test(rawTail) || Number(rawTail) < 1 || Number(rawTail) > 500)) throw new AppError(400, 'VALIDATION_ERROR', '日志行数 tail 必须在 1–500 之间。');
-    res.json(await appCenter.logs(paramString(req.params.id), rawTail ? Number(rawTail) : 200));
+    const reference = paramString(req.params.id);
+    const raw = await appCenter.getContainers();
+    const target = findContainer(raw.containers, reference);
+    if (!canUseContainer(req.user!, target, 'logs')) {
+      throw new AppError(403, 'FORBIDDEN', '当前账号没有查看该容器日志的权限。');
+    }
+    res.json(await appCenter.logs(target?.id ?? reference, rawTail ? Number(rawTail) : 200));
   });
   for (const action of ['start', 'stop', 'restart'] as const) {
-    app.post(`/api/containers/:id/${action}`, requireRole('admin', 'operator'), async (req, res) => {
-      const container = await appCenter.containerAction(paramString(req.params.id), action);
+    app.post(`/api/containers/:id/${action}`, async (req, res) => {
+      const reference = paramString(req.params.id);
+      const raw = await appCenter.getContainers();
+      const target = findContainer(raw.containers, reference);
+      if (!canUseContainer(req.user!, target, 'operate')) {
+        throw new AppError(403, 'FORBIDDEN', '当前账号没有执行此容器操作的权限。');
+      }
+      const container = await appCenter.containerAction(target?.id ?? reference, action);
       auditContainer(req, `container.${action}`, container.name, `${container.image} · ${container.statusText}`);
-      res.json(container);
+      res.json(containerForUser(container, req.user!));
     });
   }
-  app.delete('/api/containers/:id', requireRole('admin'), async (req, res) => {
+  app.delete('/api/containers/:id', async (req, res) => {
+    const reference = paramString(req.params.id);
+    const raw = await appCenter.getContainers();
+    const target = findContainer(raw.containers, reference);
+    if (!canUseContainer(req.user!, target, 'delete')) {
+      throw new AppError(403, 'FORBIDDEN', '当前账号没有删除该容器的权限。');
+    }
     const removeVolumes = req.body?.removeVolumes === true;
-    const removed = await appCenter.removeContainer(paramString(req.params.id), removeVolumes);
+    const removed = await appCenter.removeContainer(target?.id ?? reference, removeVolumes);
     auditContainer(req, 'container.removed', removed.name, removeVolumes ? '同时删除匿名/命名卷（由引擎决定）' : '保留存储卷');
     res.json({ ok: true, ...removed });
   });
-  app.delete('/api/images/:id', requireRole('admin'), async (req, res) => {
+  app.delete('/api/images/:id', requirePermission('containers.unmanaged.admin'), async (req, res) => {
     const removed = await appCenter.removeImage(paramString(req.params.id));
     auditContainer(req, 'image.removed', removed.tags[0] ?? removed.id.replace(/^sha256:/, '').slice(0, 12), '删除未使用镜像');
     res.json({ ok: true, ...removed });
   });
-  app.post('/api/images/prune', requireRole('admin'), async (req, res) => {
+  app.post('/api/images/prune', requirePermission('containers.unmanaged.admin'), async (req, res) => {
     const result = await appCenter.pruneImages();
     auditContainer(req, 'image.pruned', '悬空镜像清理', `移除 ${result.removed} 个，回收 ${result.reclaimedBytes} 字节`);
     res.json(result);
@@ -487,59 +670,67 @@ export async function createApplication(config: AppConfig): Promise<Application>
   });
 
   // ── Native Compose stacks (restricted declarative subset over the same container backend) ─────────
-  app.get('/api/stacks', requireRole('admin', 'operator'), async (_req, res) => {
-    res.json(await stacks.list());
+  // Viewing stack summaries follows the managed-container permission; raw YAML still requires
+  // compose.yaml.read (or admin) and is stripped by sanitizeStackDataForUser otherwise.
+  app.get('/api/stacks', requirePermission('containers.managed.operate', 'compose.yaml.read'), async (req, res) => {
+    res.json(sanitizeStackDataForUser(await stacks.list(), req.user!));
   });
-  app.get('/api/stacks/examples', requireRole('admin', 'operator'), (_req, res) => {
+  app.get('/api/stacks/examples', requirePermission('containers.managed.operate'), (_req, res) => {
     res.json({ examples: COMPOSE_EXAMPLES });
   });
-  app.post('/api/stacks/validate', requireRole('admin', 'operator'), (req, res) => {
+  app.post('/api/stacks/validate', requirePermission('containers.managed.operate'), (req, res) => {
     res.json(stacks.validate(req.body));
   });
-  app.post('/api/stacks', requireRole('admin'), async (req, res) => {
+  app.post('/api/stacks', requirePermission('compose.deploy'), async (req, res) => {
     const stack = await stacks.deploy(req.body);
     auditContainer(req, 'stack.deployed', stack.name, `${stack.totalCount} 个服务 · 网络 ${stack.networks.length} · 命名卷 ${stack.volumes.length}`);
-    res.status(201).json(stack);
+    res.status(201).json(sanitizeStackForUser(stack, req.user!));
   });
   for (const action of ['start', 'stop', 'restart'] as const) {
-    app.post(`/api/stacks/:name/${action}`, requireRole('admin', 'operator'), async (req, res) => {
+    app.post(`/api/stacks/:name/${action}`, requirePermission('containers.managed.operate'), async (req, res) => {
       const stack = await stacks.lifecycle(paramString(req.params.name), action);
       auditContainer(req, `stack.${action}`, stack.name, `${stack.runningCount}/${stack.totalCount} 个服务运行中`);
-      res.json(stack);
+      res.json(sanitizeStackForUser(stack, req.user!));
     });
   }
-  app.post('/api/stacks/:name/redeploy', requireRole('admin'), async (req, res) => {
+  app.post('/api/stacks/:name/redeploy', requirePermission('compose.deploy'), async (req, res) => {
     const stack = await stacks.redeploy(paramString(req.params.name), req.body);
     auditContainer(req, 'stack.redeployed', stack.name, `${stack.totalCount} 个服务 · 保留命名数据卷`);
-    res.json(stack);
+    res.json(sanitizeStackForUser(stack, req.user!));
   });
-  app.post('/api/stacks/:name/down', requireRole('admin'), async (req, res) => {
+  app.post('/api/stacks/:name/down', requirePermission('compose.deploy'), async (req, res) => {
     const result = await stacks.down(paramString(req.params.name), req.body);
     auditContainer(req, 'stack.down', result.name, result.volumesRemoved.length > 0 ? `已删除命名卷：${result.volumesRemoved.join(', ')}` : '已移除容器与网络，保留命名卷');
     res.json(result);
   });
-  app.post('/api/networks', requireRole('admin'), async (req, res) => {
+  app.post('/api/networks', requirePermission('containers.unmanaged.admin'), async (req, res) => {
     const network = await appCenter.createNetwork(req.body);
     auditContainer(req, 'network.created', network.name, `${network.driver} · ${network.subnet ?? '自动子网'}`);
     res.json(network);
   });
-  app.delete('/api/networks/:id', requireRole('admin'), async (req, res) => {
+  app.delete('/api/networks/:id', requirePermission('containers.unmanaged.admin'), async (req, res) => {
     const removed = await appCenter.removeNetwork(paramString(req.params.id));
     auditContainer(req, 'network.removed', removed.name);
     res.json({ ok: true, ...removed });
   });
-  app.post('/api/volumes', requireRole('admin'), async (req, res) => {
+  app.post('/api/volumes', requirePermission('containers.unmanaged.admin'), async (req, res) => {
     const volume = await appCenter.createVolume(req.body);
     auditContainer(req, 'volume.created', volume.name);
-    res.json(volume);
+    res.json(req.user!.role === 'admin' ? volume : { ...volume, mountpoint: null });
   });
-  app.delete('/api/volumes/:name', requireRole('admin'), async (req, res) => {
+  app.delete('/api/volumes/:name', requirePermission('containers.unmanaged.admin'), async (req, res) => {
     const removed = await appCenter.removeVolume(paramString(req.params.name));
     auditContainer(req, 'volume.removed', removed.name);
     res.json({ ok: true, ...removed });
   });
-  app.get('/api/apps', async (_req, res) => {
-    res.json(await appCenter.getCenter());
+  app.get('/api/apps', async (req, res) => {
+    const center = await appCenter.getCenter();
+    res.json({
+      ...center,
+      engine: req.user!.role === 'admin' ? center.engine : { ...center.engine, endpoint: '' },
+      publicHost: config.containers.publicHost,
+      defaultBindIp: config.containers.defaultBindIp,
+    });
   });
   app.post('/api/apps/reload', requireRole('admin'), (req, res) => {
     const result = appCenter.reloadCatalog();
@@ -552,7 +743,7 @@ export async function createApplication(config: AppConfig): Promise<Application>
     res.json(installed);
   });
   for (const action of ['start', 'stop', 'restart'] as const) {
-    app.post(`/api/apps/:id/${action}`, requireRole('admin', 'operator'), async (req, res) => {
+    app.post(`/api/apps/:id/${action}`, requirePermission('containers.managed.operate'), async (req, res) => {
       const appItem = await appCenter.appAction(paramString(req.params.id), action);
       auditContainer(req, `app.${action}`, `${appItem.name}@${appItem.id}`, appItem.statusText);
       res.json(appItem);
@@ -587,6 +778,12 @@ export async function createApplication(config: AppConfig): Promise<Application>
     res.json(audit.queryFlows(flowQueryFrom(req)));
   });
   app.get('/api/audit/flows/export', (req, res) => {
+    try {
+      exportGate.consume(`user:${req.user!.id}`);
+    } catch (error) {
+      logSecurityEvent(req, 'flows.export.throttled', '流量审计导出', errorMessage(error));
+      throw error;
+    }
     const { csv, count, truncated } = audit.exportCsv(flowQueryFrom(req));
     trail.log({
       actorId: req.user!.id,
@@ -621,11 +818,11 @@ export async function createApplication(config: AppConfig): Promise<Application>
     const change = await changes.stage(req.body, req.user!, ipOf(req));
     res.status(201).json({ change });
   });
-  app.post('/api/changes/:id/apply', requireRole('admin'), async (req, res) => {
+  app.post('/api/changes/:id/apply', requirePermission('changes.apply'), async (req, res) => {
     const change = await changes.apply(paramString(req.params.id), req.user!, ipOf(req));
     res.json({ change });
   });
-  app.post('/api/changes/:id/confirm', requireRole('admin'), async (req, res) => {
+  app.post('/api/changes/:id/confirm', requirePermission('changes.apply'), async (req, res) => {
     const result = await changes.confirm(paramString(req.params.id), req.user!, ipOf(req));
     res.json(result);
   });
@@ -727,8 +924,10 @@ export async function createApplication(config: AppConfig): Promise<Application>
       if (closed) return;
       closed = true;
       for (const timer of intervals) clearInterval(timer);
+      await changes.whenIdle();
       changes.dispose();
       if (collector) await collector.close();
+      secureDatabaseFiles(config.dbPath);
       closeDatabase(db);
     },
   };

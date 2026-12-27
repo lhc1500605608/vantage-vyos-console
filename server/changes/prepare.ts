@@ -58,13 +58,16 @@ export interface PrepareContext {
 const chainSchema = z.enum(['forward', 'input', 'output']);
 const noControl = /^[^\u0000-\u001f\u007f]+$/;
 const noControlAllowEmpty = /^[^\u0000-\u001f\u007f]*$/;
+// Rule descriptions are round-tripped through VyOS and parsed back as console-managed rule tags.
+const reservedDescriptionPrefix = /^\[VP:(?:sec|client):/i;
 
 const descriptionSchema = z
   .string()
   .trim()
   .min(1, '请输入规则名称')
   .max(60, '名称不能超过 60 个字符')
-  .regex(noControl, '名称不能包含控制字符');
+  .regex(noControl, '名称不能包含控制字符')
+  .refine((value) => !reservedDescriptionPrefix.test(value.trim()), '名称不能以 [VP:sec: 或 [VP:client: 开头（该前缀保留给系统托管规则）');
 
 const portInput = z
   .union([z.string(), z.number()])
@@ -391,6 +394,12 @@ function findRule(ctx: PrepareContext, chain: FirewallChain, id: number): Firewa
   return rule;
 }
 
+function assertNotManaged(rule: FirewallRule, action: string): void {
+  if (rule.managedBy) {
+    throw new AppError(409, 'MANAGED_RULE', `该规则由终端隔离或安全封禁托管，请先在对应页面解除后再${action}。`);
+  }
+}
+
 function makeRule(
   now: number,
   id: number,
@@ -473,9 +482,7 @@ export function prepareChange(input: unknown, ctx: PrepareContext, now = Date.no
     case 'firewall.rule.edit': {
       const draft = parse(firewallDraftSchema.extend({ id: z.number().int().positive().max(999_999) }), body);
       const existing = findRule(ctx, draft.chain, draft.id);
-      if (existing.managedBy) {
-        throw new AppError(409, 'MANAGED_RULE', '该规则由终端隔离或安全封禁托管，请先在对应页面解除后再编辑。');
-      }
+      assertNotManaged(existing, '编辑');
       const rule = ruleFromDraft(ctx, draft, now, draft.id, existing.enabled);
       rule.createdAt = existing.createdAt ?? now;
       rule.hits = existing.hits;
@@ -561,6 +568,7 @@ export function prepareChange(input: unknown, ctx: PrepareContext, now = Date.no
         body,
       );
       const rule = findRule(ctx, draft.chain, draft.id);
+      assertNotManaged(rule, '启用或禁用');
       if (rule.enabled === draft.enabled) {
         throw new AppError(409, 'NO_CHANGE', `规则 #${draft.id} 已处于${draft.enabled ? '启用' : '禁用'}状态。`);
       }
@@ -575,6 +583,7 @@ export function prepareChange(input: unknown, ctx: PrepareContext, now = Date.no
     case 'firewall.rule.delete': {
       const draft = parse(z.object({ chain: chainSchema, id: z.number().int().positive().max(999_999) }).strict(), body);
       const rule = findRule(ctx, draft.chain, draft.id);
+      assertNotManaged(rule, '删除');
       const action: ChangeAction = { type: 'firewall.rule.delete', payload: draft };
       return finish(action, {
         title: `删除防火墙规则 #${draft.id}`,

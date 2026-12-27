@@ -95,6 +95,12 @@ const step = async (name, fn) => {
     await page.waitForSelector('.stat-card');
     assert.match(await page.locator('.page-title').innerText(), /陈默/);
     assert.match(await page.title(), /概览/);
+    const sessionCookies = await context.cookies(`${base}/api`);
+    const sessionCookie = sessionCookies.find((cookie) => cookie.name === 'vantage_session');
+    assert.ok(sessionCookie, 'authenticated session cookie is stored for /api');
+    assert.equal(sessionCookie.path, '/api', 'cookie Path is narrowed so other same-host container ports never receive it');
+    assert.equal(sessionCookie.httpOnly, true);
+    assert.equal(sessionCookie.sameSite, 'Strict');
   });
 
   await step('theme switch and overview render correctly', async () => {
@@ -405,8 +411,8 @@ const step = async (name, fn) => {
     assert.ok(objectChange, 'object creation should enter the staged change queue');
     assert.match(objectChange.diff, /\+ set firewall group port-group E2E_PORT_OBJECT port '8443-8450'/);
     const objectApply = await page.evaluate(async (id) => {
-      const first = await fetch(`/api/changes/${id}/apply`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-      const second = await fetch(`/api/changes/${id}/confirm`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      const first = await fetch(`/api/changes/${id}/apply`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Vantage-Client': 'web' }, body: '{}' });
+      const second = await fetch(`/api/changes/${id}/confirm`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Vantage-Client': 'web' }, body: '{}' });
       return { apply: first.status, confirm: second.status };
     }, objectChange.id);
     assert.deepEqual(objectApply, { apply: 200, confirm: 200 });
@@ -436,8 +442,8 @@ const step = async (name, fn) => {
     assert.match(ruleChange.diff, /source group network-group 'OFFICE_NETS'/);
     assert.match(ruleChange.diff, /destination group port-group 'E2E_PORT_OBJECT'/);
     const ruleApply = await page.evaluate(async (id) => {
-      const first = await fetch(`/api/changes/${id}/apply`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-      const second = await fetch(`/api/changes/${id}/confirm`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      const first = await fetch(`/api/changes/${id}/apply`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Vantage-Client': 'web' }, body: '{}' });
+      const second = await fetch(`/api/changes/${id}/confirm`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Vantage-Client': 'web' }, body: '{}' });
       return { apply: first.status, confirm: second.status };
     }, ruleChange.id);
     assert.deepEqual(ruleApply, { apply: 200, confirm: 200 });
@@ -499,6 +505,13 @@ const step = async (name, fn) => {
     assert.match(await page.locator('.apps-page').innerText(), /兼容模拟引擎/);
     await fileTemplate.getByRole('button', { name: /安装|再装一个/ }).click();
     await page.locator('#app-install-form').waitFor();
+    assert.equal(await page.locator('#app-bind-ip-preset').inputValue(), '127.0.0.1', 'new installs default to loopback-only publishing');
+    await page.locator('#app-bind-ip-preset').selectOption('0.0.0.0');
+    await page.locator('.apps-bind-warning').waitFor();
+    assert.match(await page.locator('.apps-bind-warning').innerText(), /PREROUTING DNAT/);
+    assert.match(await page.locator('.apps-bind-warning').innerText(), /VyOS INPUT 防火墙/);
+    await page.locator('#app-bind-ip-preset').selectOption('127.0.0.1');
+    await page.waitForFunction(() => !document.querySelector('.apps-bind-warning'));
     await page.getByPlaceholder('例如 adguard-2').fill('files-e2e');
     await page.locator('.modal').getByRole('button', { name: '安装并启动' }).click();
     await page.locator('#app-install-form').waitFor({ state: 'detached' });
@@ -506,6 +519,7 @@ const step = async (name, fn) => {
     await filesCard.waitFor();
     assert.match(await filesCard.innerText(), /File Browser/);
     assert.match(await filesCard.innerText(), /8082/);
+    assert.match(await filesCard.innerText(), /127\.0\.0\.1:8082/, 'published port reports loopback binding');
     await filesCard.getByRole('button', { name: /停止/ }).click();
     await page.waitForFunction(() => /已停止/.test(document.querySelector('[data-app="files-e2e"] .apps-installed-status')?.textContent ?? ''));
     await filesCard.locator('.apps-control-start').click();
@@ -698,8 +712,8 @@ const step = async (name, fn) => {
     assert.match(peerChange.diff, /persistent-keepalive '25'/);
     assert.equal(await page.locator('.vpn-page').innerText().then((text) => text.includes('@e2e-phone')), false, 'staging must not expose the peer as applied');
     const peerApply = await page.evaluate(async (id) => {
-      const first = await fetch(`/api/changes/${id}/apply`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-      const second = await fetch(`/api/changes/${id}/confirm`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      const first = await fetch(`/api/changes/${id}/apply`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Vantage-Client': 'web' }, body: '{}' });
+      const second = await fetch(`/api/changes/${id}/confirm`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Vantage-Client': 'web' }, body: '{}' });
       return { apply: first.status, confirm: second.status };
     }, peerChange.id);
     assert.deepEqual(peerApply, { apply: 200, confirm: 200 });
@@ -718,6 +732,58 @@ const step = async (name, fn) => {
     assert.match(await page.locator('.vpn-page').innerText(), /演示模式/);
     assert.equal(await page.locator('.vpn-page').getByRole('button', { name: /退出|断开|登录 Tailscale/ }).count(), 0, 'Tailscale integration is intentionally read-only');
     await shot('smoke-vpn-tailscale.png');
+  });
+
+  await step('user administration: admin creates a least-privilege viewer, grant takes effect immediately, non-admin is denied the admin page', async () => {
+    await clearToasts();
+    await page.goto(`${base}/admin/users`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('.user-card');
+    assert.equal(await page.locator('.user-card').count(), 3);
+    assert.match(await page.locator('.users-page').innerText(), /用户与权限/);
+    await page.getByRole('button', { name: /新建用户/ }).first().click();
+    await page.locator('#user-create-form').waitFor();
+    await page.locator('#user-create-username').fill('audit-viewer');
+    await page.locator('#user-create-display-name').fill('审计临时访客');
+    await page.locator('#user-create-password').fill('AuditViewer-Test-2026!');
+    await page.locator('#user-create-role').selectOption('viewer');
+    const managedPerm = page.locator('#user-create-perm-containers-managed-operate');
+    assert.equal(await managedPerm.isChecked(), false, 'viewer defaults to no permissions');
+    await managedPerm.check();
+    assert.equal(await page.locator('#user-create-perm-containers-unmanaged-admin').isDisabled(), true, 'viewer cannot be granted unmanaged admin');
+    await page.locator('.modal').getByRole('button', { name: '创建用户', exact: true }).click();
+    await page.locator('#user-create-form').waitFor({ state: 'detached', timeout: 10000 });
+    const createdCard = page.locator('.user-card[data-user="audit-viewer"]');
+    await createdCard.waitFor();
+    assert.match(await createdCard.innerText(), /只读访客/);
+    assert.match(await createdCard.innerText(), /容器操作|托管容器/);
+    await shot('smoke-users-rbac.png');
+    await clearToasts();
+
+    await page.locator('.profile-logout').click();
+    await page.waitForURL((url) => url.pathname === '/login');
+    await page.locator('.login-form input[name="username"]').fill('audit-viewer');
+    await page.locator('.login-form input[name="password"]').fill('AuditViewer-Test-2026!');
+    await page.getByRole('button', { name: '安全登录', exact: true }).click();
+    await page.waitForURL((url) => url.pathname !== '/login');
+    await page.locator('.users-denied').waitFor();
+    assert.match(await page.locator('.users-denied').innerText(), /403/);
+    await page.goto(`${base}/containers`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('.ctr-item');
+    const adguardRow = page.locator('.ctr-item[data-container="vantage-adguard"]');
+    const logAdguard = page.getByRole('button', { name: '查看容器 vantage-adguard 的日志' });
+    assert.equal(await logAdguard.isEnabled(), true, 'explicitly granted viewer can read managed logs');
+    const stopAdguard = page.getByRole('button', { name: '停止容器 vantage-adguard' });
+    assert.equal(await stopAdguard.isEnabled(), true, 'explicitly granted viewer can operate managed containers');
+    const deleteAdguard = page.getByRole('button', { name: '删除容器 vantage-adguard' });
+    assert.ok((await deleteAdguard.count()) === 0 || await deleteAdguard.isDisabled(), 'managed deletion remains admin-only');
+    await stopAdguard.click();
+    await page.waitForFunction(() => /已停止/.test(document.querySelector('.ctr-item[data-container="vantage-adguard"]')?.textContent ?? ''));
+    const startAdguard = page.getByRole('button', { name: '启动容器 vantage-adguard' });
+    assert.equal(await startAdguard.isEnabled(), true);
+    await startAdguard.click();
+    await page.waitForFunction(() => !/已停止/.test(document.querySelector('.ctr-item[data-container="vantage-adguard"]')?.textContent ?? ''));
+    await shot('smoke-granted-viewer-containers.png');
+    await clearToasts();
   });
 
   await step('viewer role is read-only in the UI', async () => {

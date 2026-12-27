@@ -43,12 +43,14 @@ import {
   Switch,
 } from '../components/ui';
 import { api, errorMessage } from '../api';
-import { canWrite, isAdmin as isAdminRole, useAuth } from '../context/AuthContext';
+import { isAdmin as isAdminRole, useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { useDocumentTitle } from '../components/AppShell';
 import { ContainerPullDialog } from '../components/ContainerPullDialog';
 import { useApi } from '../hooks/useApi';
 import { cx, formatBytes, formatCount } from '../lib/format';
+import { isLoopbackHost, toBrowserUrl } from '../lib/containerUrls';
+import { hasPermission } from '../../shared/permissions';
 import type {
   AppCategory,
   AppCenterData,
@@ -168,20 +170,31 @@ function formatMemoryMb(mb: number): string {
 }
 
 function displayEndpoint(endpoint: string | null | undefined): string {
-  if (!endpoint) return '未配置';
+  if (!endpoint) return '已脱敏或未提供';
   return endpoint.replace(/^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/@]*@)/, '$1').replace(/[?#].*$/, '');
 }
 
-function toBrowserUrl(rawUrl: string | null): string | null {
-  if (!rawUrl) return null;
-  try {
-    const parsed = new URL(rawUrl);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
-    if (parsed.hostname === '127.0.0.1' && window.location.hostname) parsed.hostname = window.location.hostname;
-    return parsed.toString();
-  } catch {
-    return null;
-  }
+type BindIpPreset = '127.0.0.1' | '0.0.0.0' | 'custom';
+
+const LOOPBACK_BIND = '127.0.0.1';
+const ALL_INTERFACES_BIND = '0.0.0.0';
+
+function bindPresetFor(address: string): BindIpPreset {
+  const trimmed = address.trim();
+  if (trimmed === LOOPBACK_BIND) return LOOPBACK_BIND;
+  if (trimmed === ALL_INTERFACES_BIND) return ALL_INTERFACES_BIND;
+  return 'custom';
+}
+
+/** Basic dotted-quad IPv4 validation mirroring the server-side bindIp check. */
+function isValidIPv4(value: string): boolean {
+  const parts = value.split('.');
+  if (parts.length !== 4) return false;
+  return parts.every((part) => {
+    if (!/^(?:0|[1-9]\d{0,2})$/.test(part)) return false;
+    const octet = Number(part);
+    return octet >= 0 && octet <= 255;
+  });
 }
 
 function defaultInstanceName(templateId: string): string {
@@ -224,7 +237,7 @@ export function AppCenterPage() {
   const { user } = useAuth();
   const toast = useToast();
   const admin = isAdminRole(user?.role);
-  const operator = canWrite(user?.role);
+  const canOperate = hasPermission(user, 'containers.managed.operate');
   const { data, error, loading, refreshing, refetch } = useApi<AppCenterData>('/apps', { refreshMs: 15000 });
   const catalogRef = useRef<HTMLElement>(null);
 
@@ -247,11 +260,17 @@ export function AppCenterPage() {
   const [instanceName, setInstanceName] = useState('');
   const [portValues, setPortValues] = useState<Record<string, string>>({});
   const [envValues, setEnvValues] = useState<Record<string, string>>({});
+  const [bindPreset, setBindPreset] = useState<BindIpPreset>(LOOPBACK_BIND);
+  const [bindCustom, setBindCustom] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [installing, setInstalling] = useState(false);
   const installingRef = useRef(false);
 
   const engine = data?.engine;
+  const publicHost = data?.publicHost ?? null;
+  const consoleHostname = typeof window === 'undefined' ? null : window.location.hostname;
+  const loopbackFallback = isLoopbackHost(consoleHostname);
+  const bindIp = bindPreset === 'custom' ? bindCustom.trim() : bindPreset;
   const simulated = Boolean(data && (data.mode === 'demo' || engine?.simulated || engine?.engine === 'simulated'));
   const engineReady = Boolean(engine?.available);
   const engineName = engine?.engine === 'docker' ? 'Docker' : 'Podman';
@@ -304,7 +323,7 @@ export function AppCenterPage() {
   };
 
   const runAction = async (app: InstalledApp, action: AppAction) => {
-    if (!operator || !engineReady || actionBusyRef.current.has(app.id)) return;
+    if (!canOperate || !engineReady || actionBusyRef.current.has(app.id)) return;
     actionBusyRef.current.add(app.id);
     setActionBusy((prev) => ({ ...prev, [app.id]: action }));
     try {
@@ -361,6 +380,10 @@ export function AppCenterPage() {
     setInstanceName(uniqueInstanceName(defaultInstanceName(template.id), taken));
     setPortValues(Object.fromEntries(template.ports.map((port) => [port.name, String(port.hostPort)])));
     setEnvValues(initialEnvValues(template));
+    const defaultBind = data?.defaultBindIp?.trim() || LOOPBACK_BIND;
+    const preset = bindPresetFor(defaultBind);
+    setBindPreset(preset);
+    setBindCustom(preset === 'custom' ? defaultBind : '');
     setFormError(null);
   };
 
@@ -405,6 +428,19 @@ export function AppCenterPage() {
     }
     if (installed.some((app) => app.id === name)) {
       setFormError(`实例标识“${name}”已被使用，请换一个名称（例如 ${name}-2）。`);
+      return;
+    }
+    if (bindPreset === 'custom') {
+      if (!bindCustom.trim()) {
+        setFormError('请填写自定义监听 IPv4 地址，或选择 127.0.0.1 / 0.0.0.0 预设。');
+        return;
+      }
+      if (!isValidIPv4(bindCustom.trim())) {
+        setFormError('监听地址必须是合法 IPv4 地址（例如 192.168.1.10），不会自动回退到其他地址。');
+        return;
+      }
+    } else if (!isValidIPv4(bindIp)) {
+      setFormError('监听地址预设无效，请重新选择。');
       return;
     }
 
@@ -460,13 +496,15 @@ export function AppCenterPage() {
     try {
       const created = await api<InstalledApp>('/apps/install', {
         method: 'POST',
-        body: { templateId: template.id, instanceName: name, settings, ports: portBody },
+        body: { templateId: template.id, instanceName: name, settings, ports: portBody, bindIp },
       });
       toast.success(`“${created.name}”已安装${created.status === 'running' ? '并启动' : ''}，实例 @${created.id}。`, '安装成功');
       setInstallTemplate(null);
       setInstanceName('');
       setPortValues({});
       setEnvValues({});
+      setBindPreset(LOOPBACK_BIND);
+      setBindCustom('');
     } catch (err) {
       const message = errorMessage(err);
       setFormError(message);
@@ -571,11 +609,26 @@ export function AppCenterPage() {
             </Notice>
           )}
 
+          {!publicHost && (
+            <Notice
+              tone={loopbackFallback ? 'info' : 'warning'}
+              compact
+              title={loopbackFallback ? '容器访问地址与 Cookie 隔离建议' : '尚未配置容器访问主机名'}
+            >
+              <div>
+                {loopbackFallback
+                  ? '尚未设置 CONTAINER_PUBLIC_HOST：当前通过本机回环地址访问控制台，“打开界面”会回退使用当前回环主机名，仅适合单机调试。'
+                  : '尚未设置 CONTAINER_PUBLIC_HOST，且当前并非通过本机回环地址访问控制台：为避免生成错误或不可达的链接，“打开界面”已停用。请在服务端设置 CONTAINER_PUBLIC_HOST 后刷新。'}
+              </div>
+              <div>建议为控制台配置独立域名与 HTTPS，或设置 CONTAINER_PUBLIC_HOST，避免在同主机多端口间共享 Cookie 作用域。</div>
+            </Notice>
+          )}
+
           {!admin && (
             <Notice tone="info" compact>
-              {operator
-                ? '当前账号为操作员：可以启动、停止和重启已安装应用；安装、拉取镜像、卸载与重新扫描插件仅限管理员。'
-                : '当前账号为只读访客：Docker 商店全部只读，可浏览模板与实例，但不能拉取镜像、安装、卸载或变更应用状态。'}
+              {canOperate
+                ? '当前账号已获“托管容器操作与日志”权限：可以启动、停止和重启已安装应用；安装、拉取镜像、卸载与重新扫描插件仍仅限管理员。'
+                : '当前账号未获“托管容器操作与日志”权限：Docker 商店为只读视图，可浏览模板与实例，但不能变更应用状态；安装、拉取镜像、卸载与重新扫描插件仅限管理员。'}
             </Notice>
           )}
 
@@ -645,9 +698,9 @@ export function AppCenterPage() {
                     ? '容器引擎当前不可用，恢复引擎连接并刷新后，即可从模板商店安装应用。'
                     : admin
                       ? '从下方模板商店选择常用路由服务，一键部署为声明式 Podman 容器。也可以先重新扫描插件，加载本机模板。'
-                      : operator
-                        ? '当前还没有已安装实例。安装应用需要管理员账号；操作员可对已安装应用执行启动、停止与重启。'
-                        : '当前还没有已安装实例。请管理员从模板商店选择常用路由服务并一键部署。'
+                      : canOperate
+                        ? '当前还没有已安装实例。安装应用需要管理员账号；已获“托管容器操作与日志”权限的账号可对已安装应用执行启动、停止与重启。'
+                        : '当前还没有已安装实例。请管理员从模板商店选择常用路由服务并一键部署；启停应用需要“托管容器操作与日志”权限。'
                 }
                 action={admin && engineReady ? (
                   <button type="button" className="btn btn-primary" onClick={() => catalogRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>
@@ -662,8 +715,13 @@ export function AppCenterPage() {
                     const meta = statusMeta(app.status);
                     const health = appHealthInfo(app.status, app.health);
                     const busy = actionBusy[app.id];
-                    const openUrl = toBrowserUrl(app.webUrl);
-                    const disabledReason = !engineReady ? '容器引擎不可用，暂时无法操作应用' : !operator ? '只读访客不可启停应用' : null;
+                    const openUrl = toBrowserUrl(app.webUrl, publicHost);
+                    const hasWebUi = Boolean(app.webUrl);
+                    const disabledReason = !engineReady
+                      ? '容器引擎不可用，暂时无法操作应用'
+                      : !canOperate
+                        ? '当前账号未获“托管容器操作与日志”权限，无法启停应用'
+                        : null;
                     const canStart = app.status === 'exited' || app.status === 'stopped' || app.status === 'created';
                     const canStop = app.status === 'running' || app.status === 'restarting';
                     const canRestart = app.status !== 'removing';
@@ -744,6 +802,17 @@ export function AppCenterPage() {
                             >
                               <ExternalLink size={14} /> 打开界面
                             </a>
+                          ) : hasWebUi ? (
+                            <span
+                              className="apps-muted-note apps-host-unconfigured"
+                              title={
+                                publicHost
+                                  ? `服务端配置的容器访问主机名（CONTAINER_PUBLIC_HOST）无效：${publicHost}`
+                                  : '请设置 CONTAINER_PUBLIC_HOST，或通过本机回环地址访问控制台进行单机调试'
+                              }
+                            >
+                              <Globe size={12} aria-hidden="true" /> 待配置访问主机（CONTAINER_PUBLIC_HOST）
+                            </span>
                           ) : (
                             <span className="apps-muted-note">未提供 Web 界面</span>
                           )}
@@ -1050,6 +1119,71 @@ export function AppCenterPage() {
                     小写字母开头，仅含小写字母、数字和短横线，最长 24 个字符且不能以短横线结尾。容器名将为 <code className="mono">vantage-{instanceName.trim() || '…'}</code>；同名实例不可重复。
                   </span>
                 </label>
+
+                {installTemplate.ports.length > 0 && (
+                  <div className="apps-form-block apps-bind-block">
+                    <div className="form-section-label"><Network size={14} /> 监听地址 <span>所有映射端口统一绑定此地址，默认仅本机</span></div>
+                    <div className="apps-bind-grid">
+                      <label className="field">
+                        <span className="field-label"><span>监听地址预设 <em>*</em></span><code className="apps-env-key">bindIp</code></span>
+                        <select
+                          id="app-bind-ip-preset"
+                          className="select"
+                          value={bindPreset}
+                          onChange={(event) => {
+                            const next = event.target.value as BindIpPreset;
+                            setBindPreset(next);
+                            if (next !== 'custom') setBindCustom('');
+                            if (formError) setFormError(null);
+                          }}
+                          disabled={installing}
+                          aria-describedby="apps-bind-hint"
+                        >
+                          <option value="127.0.0.1">127.0.0.1（仅本机/反向代理，推荐）</option>
+                          <option value="0.0.0.0">0.0.0.0（全部网口，注意软路由防火墙）</option>
+                          <option value="custom">自定义 IPv4 地址…</option>
+                        </select>
+                        <span className="field-hint" id="apps-bind-hint">默认监听 127.0.0.1；如需局域网或公网访问，请显式选择并确认防火墙策略。</span>
+                      </label>
+                      {bindPreset === 'custom' && (
+                        <label className="field">
+                          <span className="field-label"><span>自定义 IPv4 地址 <em>*</em></span><code className="apps-env-key">IPv4</code></span>
+                          <input
+                            id="app-bind-ip-custom"
+                            className="input mono"
+                            value={bindCustom}
+                            onChange={(event) => { setBindCustom(event.target.value); if (formError) setFormError(null); }}
+                            placeholder="例如 192.168.1.10"
+                            maxLength={15}
+                            inputMode="decimal"
+                            autoComplete="off"
+                            autoCapitalize="none"
+                            spellCheck={false}
+                            disabled={installing}
+                            aria-invalid={bindCustom.trim() !== '' && !isValidIPv4(bindCustom.trim())}
+                            aria-label="自定义监听 IPv4 地址"
+                          />
+                          <span className="field-hint">仅接受合法 IPv4 点分十进制地址（例如 192.168.1.10）；不会自动回退到其他地址。</span>
+                        </label>
+                      )}
+                    </div>
+                    {bindIp === ALL_INTERFACES_BIND ? (
+                      <div className="apps-bind-warning" role="alert">
+                        <Notice tone="warning" compact title="高风险：0.0.0.0 会将应用端口暴露到全部网口">
+                          在软路由/多网卡宿主机上可能通过 <code>PREROUTING</code> DNAT 绕过 VyOS <code>INPUT</code> 防火墙。请确认宿主防火墙与转发策略，或改用 <code>127.0.0.1</code> 并配置反向代理。
+                        </Notice>
+                      </div>
+                    ) : bindIp === LOOPBACK_BIND ? (
+                      <p className="apps-bind-note">
+                        <ShieldCheck size={13} aria-hidden="true" /> 推荐：仅监听本机回环地址 <code className="mono">127.0.0.1</code>，外部访问请通过反向代理；当前安装后将绑定 <code className="mono">127.0.0.1</code>。
+                      </p>
+                    ) : (
+                      <p className="apps-bind-note">
+                        <Info size={13} aria-hidden="true" /> 当前安装后所有映射端口将绑定到 <code className="mono">{bindCustom.trim() || '（待填写）'}</code>。
+                      </p>
+                    )}
+                  </div>
+                )}
 
                 {installTemplate.ports.length > 0 && (
                   <div className="apps-form-block">

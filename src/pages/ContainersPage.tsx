@@ -36,11 +36,12 @@ import {
 import { ComposePanel } from '../components/ComposePanel';
 import { ContainerPullDialog } from '../components/ContainerPullDialog';
 import { api, errorMessage } from '../api';
-import { canWrite, isAdmin as isAdminRole, useAuth } from '../context/AuthContext';
+import { isAdmin as isAdminRole, useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { useDocumentTitle } from '../components/AppShell';
 import { useApi } from '../hooks/useApi';
-import { cx, formatBytes, formatCount, formatDateTime } from '../lib/format';
+import { cx, formatBytes, formatCount, formatDateTime, roleLabel } from '../lib/format';
+import { hasPermission } from '../../shared/permissions';
 import type {
   ContainerHealth,
   ContainerLogs,
@@ -145,8 +146,12 @@ function isoTime(ts: number | null | undefined): string | undefined {
 }
 
 function displayEndpoint(endpoint: string | null | undefined): string {
-  if (!endpoint) return '未配置';
+  if (!endpoint) return '未配置或已脱敏';
   return endpoint.replace(/^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/@]*@)/, '$1').replace(/[?#].*$/, '');
+}
+
+function isManagedContainer(container: DockerContainer): boolean {
+  return container.labels?.['vantage.managed'] === 'true' || container.labels?.['vantage.compose'] === 'true';
 }
 
 function confirmCopy(target: ConfirmTarget): ConfirmCopy {
@@ -215,7 +220,15 @@ export function ContainersPage() {
   const { user } = useAuth();
   const toast = useToast();
   const admin = isAdminRole(user?.role);
-  const operator = canWrite(user?.role);
+  const canManagedOperate = hasPermission(user, 'containers.managed.operate');
+  const canUnmanagedRead = hasPermission(user, 'containers.unmanaged.read');
+  const canUnmanagedLogs = hasPermission(user, 'containers.unmanaged.logs');
+  const canUnmanagedOperate = hasPermission(user, 'containers.unmanaged.operate');
+  const canUnmanagedAdmin = hasPermission(user, 'containers.unmanaged.admin');
+  const canReadComposeYaml = hasPermission(user, 'compose.yaml.read');
+  const canDeployCompose = hasPermission(user, 'compose.deploy');
+  const manageEngine = admin || canUnmanagedAdmin;
+  const canViewCompose = admin || canManagedOperate || canReadComposeYaml || canDeployCompose;
   const { data, error, loading, refreshing, refetch } = useApi<DockerData>('/containers', { refreshMs: 12000 });
   const [tab, setTab] = useState<TabKey>('containers');
   const [stackCount, setStackCount] = useState<number | null>(null);
@@ -276,8 +289,37 @@ export function ContainersPage() {
   const usagePartial = Boolean(usage && (!usage.volumesSizeKnown || !usage.containersWritableKnown));
   const reclaimableTotal = usage ? usage.reclaimableImagesBytes + usage.reclaimableVolumesBytes : 0;
 
+  const containerCapabilities = (container: DockerContainer) => {
+    const managed = isManagedContainer(container);
+    return {
+      managed,
+      operate: managed ? canManagedOperate : canUnmanagedOperate,
+      logs: managed ? canManagedOperate : canUnmanagedLogs,
+      remove: managed ? admin : canUnmanagedAdmin,
+    };
+  };
+
+  const canConfirmTarget = (target: ConfirmTarget): boolean => {
+    if (target.kind === 'container') return containerCapabilities(target.container).remove;
+    return manageEngine;
+  };
+
+  const grantedCapabilities: string[] = [];
+  if (canManagedOperate) grantedCapabilities.push('启停/重启托管容器与 Compose 栈并查看其日志');
+  if (canUnmanagedRead) grantedCapabilities.push('查看非托管容器');
+  if (canUnmanagedLogs) grantedCapabilities.push('查看非托管容器日志');
+  if (canUnmanagedOperate) grantedCapabilities.push('启停/重启非托管容器');
+  if (canUnmanagedAdmin) grantedCapabilities.push('删除非托管容器并管理镜像、网络与存储卷');
+  if (canReadComposeYaml) grantedCapabilities.push('查看 Compose 原始 YAML');
+  if (canDeployCompose) grantedCapabilities.push('部署、重部署与下线 Compose 栈');
+  const accessSummary = admin
+    ? null
+    : grantedCapabilities.length > 0
+      ? `当前账号为${user ? roleLabel(user.role) : '访客'}，已获授权：${grantedCapabilities.join('；')}。未列出的操作不可用。`
+      : '当前账号未获容器操作授权：仅可浏览只读状态，敏感字段由服务端脱敏；启停、日志、删除与 Compose 操作均需管理员在“用户与权限”中单独授权。';
+
   const runContainerAction = async (container: DockerContainer, action: ContainerAction) => {
-    if (!operator || !engineReady || actionBusyRef.current.has(container.id)) return;
+    if (!containerCapabilities(container).operate || !engineReady || actionBusyRef.current.has(container.id)) return;
     actionBusyRef.current.add(container.id);
     setActionBusy((prev) => ({ ...prev, [container.id]: action }));
     try {
@@ -297,14 +339,14 @@ export function ContainersPage() {
   };
 
   const openConfirm = (target: ConfirmTarget) => {
-    if (!admin || !engineReady) return;
+    if (!canConfirmTarget(target) || !engineReady) return;
     if (target.kind === 'container') setRemoveVolumes(false);
     setConfirmTarget(target);
   };
 
   const handleConfirm = async () => {
     const target = confirmTarget;
-    if (!target || !admin || !engineReady || confirmBusyRef.current) return;
+    if (!target || !canConfirmTarget(target) || !engineReady || confirmBusyRef.current) return;
     confirmBusyRef.current = true;
     setConfirmBusy(true);
     let failureTitle = '操作失败';
@@ -357,7 +399,7 @@ export function ContainersPage() {
   };
 
   const openNetworkModal = () => {
-    if (!admin || !engineReady) return;
+    if (!manageEngine || !engineReady) return;
     setNetName('');
     setNetSubnet('');
     setNetGateway('');
@@ -368,7 +410,7 @@ export function ContainersPage() {
 
   const handleCreateNetwork = async (event: FormEvent) => {
     event.preventDefault();
-    if (!admin || netSavingRef.current) return;
+    if (!manageEngine || netSavingRef.current) return;
     const name = netName.trim();
     const subnet = netSubnet.trim();
     const gateway = netGateway.trim();
@@ -414,7 +456,7 @@ export function ContainersPage() {
   };
 
   const openVolumeModal = () => {
-    if (!admin || !engineReady) return;
+    if (!manageEngine || !engineReady) return;
     setVolumeName('');
     setVolumeError(null);
     setVolumeOpen(true);
@@ -422,7 +464,7 @@ export function ContainersPage() {
 
   const handleCreateVolume = async (event: FormEvent) => {
     event.preventDefault();
-    if (!admin || volumeSavingRef.current) return;
+    if (!manageEngine || volumeSavingRef.current) return;
     const name = volumeName.trim();
     if (!name) {
       setVolumeError('请填写存储卷名称。');
@@ -452,7 +494,7 @@ export function ContainersPage() {
   };
 
   const fetchLogs = async (container: DockerContainer, reset: boolean) => {
-    if (!operator) return;
+    if (!containerCapabilities(container).logs) return;
     const seq = logsSeq.current + 1;
     logsSeq.current = seq;
     setLogsLoading(true);
@@ -471,7 +513,7 @@ export function ContainersPage() {
   };
 
   const openLogs = (container: DockerContainer) => {
-    if (!operator || !engineReady) return;
+    if (!containerCapabilities(container).logs || !engineReady) return;
     setLogsTarget(container);
     void fetchLogs(container, true);
   };
@@ -540,11 +582,9 @@ export function ContainersPage() {
             </Notice>
           )}
 
-          {!admin && (
-            <Notice tone="info" compact>
-              {operator
-                ? '当前账号为操作员：可查看日志、启停或重启容器，并管理 Compose 栈的启停与重启；删除、拉取镜像、镜像清理、网络与存储卷写操作及 Compose 部署/下线仅限管理员。'
-                : '当前账号为只读访客：可以浏览容器、镜像、网络、存储卷与占用信息；Compose 栈、日志查看与所有变更操作均不可用。'}
+          {accessSummary && (
+            <Notice tone="info" compact title="基于权限的访问范围">
+              {accessSummary}
             </Notice>
           )}
 
@@ -752,22 +792,26 @@ export function ContainersPage() {
                 { value: 'images', label: '镜像', count: images.length },
                 { value: 'networks', label: '网络', count: networks.length },
                 { value: 'volumes', label: '存储卷', count: volumes.length },
-                { value: 'compose', label: 'Compose 栈', count: operator && stackCount !== null ? stackCount : undefined },
+                ...(canViewCompose
+                  ? [{ value: 'compose' as const, label: 'Compose 栈', count: stackCount !== null ? stackCount : undefined }]
+                  : []),
               ]}
             />
-            {admin && (
+            {manageEngine && (
               <div className="ctr-tabs-actions">
                 {tab === 'images' && (
                   <>
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-sm"
-                      onClick={() => openPull('')}
-                      disabled={!engineReady}
-                      title={!engineReady ? '容器引擎不可用，暂时无法拉取镜像' : '从镜像仓库拉取公开镜像到本机引擎'}
-                    >
-                      <Download size={15} /> 拉取镜像
-                    </button>
+                    {admin && (
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={() => openPull('')}
+                        disabled={!engineReady}
+                        title={!engineReady ? '容器引擎不可用，暂时无法拉取镜像' : '从镜像仓库拉取公开镜像到本机引擎'}
+                      >
+                        <Download size={15} /> 拉取镜像
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="btn btn-secondary btn-sm"
@@ -828,7 +872,9 @@ export function ContainersPage() {
                     const meta = statusMeta(container.state);
                     const health = containerHealthInfo(container.state, container.health);
                     const busy = actionBusy[container.id];
-                    const disabledReason = !engineReady ? '容器引擎不可用，暂时无法操作' : !operator ? '只读访客不可执行容器操作' : null;
+                    const caps = containerCapabilities(container);
+                    const disabledReason = !engineReady ? '容器引擎不可用，暂时无法操作' : null;
+                    const hasAnyControl = caps.logs || caps.operate || caps.remove;
                     const canStart = container.state === 'exited' || container.state === 'stopped' || container.state === 'created';
                     const canStop = container.state === 'running' || container.state === 'restarting';
                     const canRestart = container.state !== 'removing';
@@ -860,62 +906,68 @@ export function ContainersPage() {
                               </div>
                             </div>
                           </div>
-                          <div className="ctr-item-actions">
-                            {operator && (
-                              <button
-                                type="button"
-                                className="icon-btn"
-                                aria-label={`查看容器 ${container.name} 的日志`}
-                                title={!engineReady ? '容器引擎不可用，暂时无法读取日志' : '查看最近 200 行日志（标准输出 / 标准错误）'}
-                                disabled={!engineReady}
-                                onClick={() => openLogs(container)}
-                              >
-                                <FileText size={15} />
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              className="icon-btn"
-                              aria-label={`启动容器 ${container.name}`}
-                              title={actionTitle(canStart, container.state === 'paused' ? '容器已暂停，请使用重启恢复' : container.state === 'removing' ? '容器正在移除，无法启动' : '当前状态无需启动，可尝试重启', '启动容器')}
-                              disabled={actionDisabled(canStart)}
-                              onClick={() => void runContainerAction(container, 'start')}
-                            >
-                              {busy === 'start' ? <Spinner size={14} /> : <Play size={15} />}
-                            </button>
-                            <button
-                              type="button"
-                              className="icon-btn"
-                              aria-label={`停止容器 ${container.name}`}
-                              title={actionTitle(canStop, '容器未在运行，无需停止', '停止容器')}
-                              disabled={actionDisabled(canStop)}
-                              onClick={() => void runContainerAction(container, 'stop')}
-                            >
-                              {busy === 'stop' ? <Spinner size={14} /> : <Square size={14} />}
-                            </button>
-                            <button
-                              type="button"
-                              className="icon-btn"
-                              aria-label={`重启容器 ${container.name}`}
-                              title={actionTitle(canRestart, '容器正在移除，无法重启', '重启容器')}
-                              disabled={actionDisabled(canRestart)}
-                              onClick={() => void runContainerAction(container, 'restart')}
-                            >
-                              {busy === 'restart' ? <Spinner size={14} /> : <RotateCw size={15} />}
-                            </button>
-                            {admin && (
-                              <button
-                                type="button"
-                                className="icon-btn danger-hover"
-                                aria-label={`删除容器 ${container.name}`}
-                                title={!engineReady ? '容器引擎不可用，暂时无法删除' : busy ? '正在执行容器操作，请稍候…' : '删除容器'}
-                                disabled={!engineReady || Boolean(busy)}
-                                onClick={() => openConfirm({ kind: 'container', container })}
-                              >
-                                <Trash2 size={15} />
-                              </button>
-                            )}
-                          </div>
+                          {hasAnyControl && (
+                            <div className="ctr-item-actions">
+                              {caps.logs && (
+                                <button
+                                  type="button"
+                                  className="icon-btn"
+                                  aria-label={`查看容器 ${container.name} 的日志`}
+                                  title={!engineReady ? '容器引擎不可用，暂时无法读取日志' : '查看最近 200 行日志（标准输出 / 标准错误）'}
+                                  disabled={!engineReady}
+                                  onClick={() => openLogs(container)}
+                                >
+                                  <FileText size={15} />
+                                </button>
+                              )}
+                              {caps.operate && (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="icon-btn"
+                                    aria-label={`启动容器 ${container.name}`}
+                                    title={actionTitle(canStart, container.state === 'paused' ? '容器已暂停，请使用重启恢复' : container.state === 'removing' ? '容器正在移除，无法启动' : '当前状态无需启动，可尝试重启', '启动容器')}
+                                    disabled={actionDisabled(canStart)}
+                                    onClick={() => void runContainerAction(container, 'start')}
+                                  >
+                                    {busy === 'start' ? <Spinner size={14} /> : <Play size={15} />}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="icon-btn"
+                                    aria-label={`停止容器 ${container.name}`}
+                                    title={actionTitle(canStop, '容器未在运行，无需停止', '停止容器')}
+                                    disabled={actionDisabled(canStop)}
+                                    onClick={() => void runContainerAction(container, 'stop')}
+                                  >
+                                    {busy === 'stop' ? <Spinner size={14} /> : <Square size={14} />}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="icon-btn"
+                                    aria-label={`重启容器 ${container.name}`}
+                                    title={actionTitle(canRestart, '容器正在移除，无法重启', '重启容器')}
+                                    disabled={actionDisabled(canRestart)}
+                                    onClick={() => void runContainerAction(container, 'restart')}
+                                  >
+                                    {busy === 'restart' ? <Spinner size={14} /> : <RotateCw size={15} />}
+                                  </button>
+                                </>
+                              )}
+                              {caps.remove && (
+                                <button
+                                  type="button"
+                                  className="icon-btn danger-hover"
+                                  aria-label={`删除容器 ${container.name}`}
+                                  title={!engineReady ? '容器引擎不可用，暂时无法删除' : busy ? '正在执行容器操作，请稍候…' : '删除容器'}
+                                  disabled={!engineReady || Boolean(busy)}
+                                  onClick={() => openConfirm({ kind: 'container', container })}
+                                >
+                                  <Trash2 size={15} />
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </div>
                         <dl className="ctr-item-facts">
                           <div className="ctr-fact">
@@ -993,7 +1045,7 @@ export function ContainersPage() {
                           <th>大小</th>
                           <th>创建时间</th>
                           <th>使用情况</th>
-                          {admin && <th className="ctr-col-actions">操作</th>}
+                          {manageEngine && <th className="ctr-col-actions">操作</th>}
                         </tr>
                       </thead>
                       <tbody>
@@ -1031,7 +1083,7 @@ export function ContainersPage() {
                               <td>
                                 <Badge tone={inUse ? 'info' : 'neutral'} dot>{inUse ? `使用中 · ${formatCount(image.containers)}` : '未使用'}</Badge>
                               </td>
-                              {admin && (
+                              {manageEngine && (
                                 <td className="ctr-col-actions">
                                   <button
                                     type="button"
@@ -1066,7 +1118,7 @@ export function ContainersPage() {
                     icon={Network}
                     title="暂无网络"
                     description={engineReady ? '当前引擎没有返回任何网络。创建自定义网络后会显示在这里。' : '容器引擎当前不可用，暂时无法读取网络列表。'}
-                    action={admin && engineReady ? <button type="button" className="btn btn-primary btn-sm" onClick={openNetworkModal}><Plus size={15} /> 新建网络</button> : undefined}
+                    action={manageEngine && engineReady ? <button type="button" className="btn btn-primary btn-sm" onClick={openNetworkModal}><Plus size={15} /> 新建网络</button> : undefined}
                   />
                 </div>
               ) : (
@@ -1107,7 +1159,7 @@ export function ContainersPage() {
                             <>创建于 <time dateTime={isoTime(network.createdAt)} title={formatDateTime(network.createdAt, true)}>{formatDateTime(network.createdAt)}</time></>
                           ) : '创建时间未知'}
                         </span>
-                        {admin && !network.builtin && (
+                        {manageEngine && !network.builtin && (
                           <button
                             type="button"
                             className="btn btn-ghost btn-xs ctr-danger-text"
@@ -1132,7 +1184,7 @@ export function ContainersPage() {
                     icon={HardDrive}
                     title="还没有存储卷"
                     description={engineReady ? '当前引擎中没有任何存储卷。创建命名卷后可在容器或应用模板中使用。' : '容器引擎当前不可用，暂时无法读取存储卷列表。'}
-                    action={admin && engineReady ? <button type="button" className="btn btn-primary btn-sm" onClick={openVolumeModal}><Plus size={15} /> 新建卷</button> : undefined}
+                    action={manageEngine && engineReady ? <button type="button" className="btn btn-primary btn-sm" onClick={openVolumeModal}><Plus size={15} /> 新建卷</button> : undefined}
                   />
                 </div>
               ) : (
@@ -1146,7 +1198,7 @@ export function ContainersPage() {
                           <th>大小</th>
                           <th>使用状态</th>
                           <th>创建时间</th>
-                          {admin && <th className="ctr-col-actions">操作</th>}
+                          {manageEngine && <th className="ctr-col-actions">操作</th>}
                         </tr>
                       </thead>
                       <tbody>
@@ -1164,7 +1216,14 @@ export function ContainersPage() {
                                   <span className="ctr-vol-driver">驱动 {volume.driver}</span>
                                 </div>
                               </td>
-                              <td><code className="ctr-mountpoint mono" title={volume.mountpoint ?? '引擎未提供挂载点'}>{volume.mountpoint ?? '—'}</code></td>
+                              <td>
+                                <code
+                                  className="ctr-mountpoint mono"
+                                  title={volume.mountpoint ?? '引擎未提供挂载点，或当前账号无权查看（服务端已脱敏）'}
+                                >
+                                  {volume.mountpoint ?? '未提供或已脱敏'}
+                                </code>
+                              </td>
                               <td><span className="ctr-nowrap" title={volume.sizeBytes === null ? '引擎未提供卷大小' : undefined}>{formatBytes(volume.sizeBytes)}</span></td>
                               <td><Badge tone={volume.inUse ? 'info' : 'neutral'} dot>{volume.inUse ? '使用中' : '未使用'}</Badge></td>
                               <td>
@@ -1172,7 +1231,7 @@ export function ContainersPage() {
                                   {formatDateTime(volume.createdAt)}
                                 </time>
                               </td>
-                              {admin && (
+                              {manageEngine && (
                                 <td className="ctr-col-actions">
                                   <button
                                     type="button"
@@ -1199,16 +1258,16 @@ export function ContainersPage() {
               )
             )}
 
-            {operator && (
+            {canViewCompose && (
               <div className="compose-host" hidden={tab !== 'compose'}>
-                <ComposePanel canAdmin={admin} onCountChange={setStackCount} />
+                <ComposePanel onCountChange={setStackCount} />
               </div>
             )}
 
-            {tab === 'compose' && !operator && (
+            {tab === 'compose' && !canViewCompose && (
               <div className="card compose-denied">
-                <Notice tone="info" title="Compose 栈需要操作员或管理员权限">
-                  当前账号为只读访客，无法查看或操作 Compose 栈。你仍可浏览容器、镜像、网络与存储卷。
+                <Notice tone="info" title="当前账号没有 Compose 栈访问权限">
+                  查看 Compose 栈需要“托管容器操作与日志”“读取 Compose 原始 YAML”或“部署 Compose 栈”权限之一；请联系管理员在“用户与权限”中授权。你仍可浏览有权限查看的容器、镜像、网络与存储卷。
                 </Notice>
               </div>
             )}

@@ -1,6 +1,8 @@
 import { execFile } from 'node:child_process';
 import { Resolver } from 'node:dns/promises';
+import { existsSync } from 'node:fs';
 import { isIP, createConnection } from 'node:net';
+import { posix, win32 } from 'node:path';
 import { z } from 'zod';
 import type { DiagnosticKind, DiagnosticResult, DnsRecordType, OperatingMode } from '../shared/types';
 import { AppError } from './errors';
@@ -10,6 +12,49 @@ const pingSchema = z.object({ host: targetInput, count: z.number().int().min(1).
 const traceSchema = z.object({ host: targetInput, maxHops: z.number().int().min(1).max(16).optional() }).strict();
 const dnsSchema = z.object({ hostname: targetInput, type: z.enum(['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'NS']) }).strict();
 const tcpSchema = z.object({ host: targetInput, port: z.number().int().min(1).max(65535) }).strict();
+
+export type SystemExecutable = 'ping' | 'traceroute';
+
+export interface ExecutableResolveOptions {
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+  fileExists?: (candidate: string) => boolean;
+}
+
+const UNIX_PING_CANDIDATES = ['/usr/bin/ping', '/bin/ping', '/usr/sbin/ping', '/sbin/ping'];
+const DARWIN_PING_CANDIDATES = ['/sbin/ping', '/usr/sbin/ping', '/usr/bin/ping', '/bin/ping'];
+const UNIX_TRACEROUTE_CANDIDATES = ['/usr/bin/traceroute', '/usr/sbin/traceroute', '/bin/traceroute', '/sbin/traceroute'];
+const DARWIN_TRACEROUTE_CANDIDATES = ['/usr/sbin/traceroute', '/sbin/traceroute', '/usr/bin/traceroute', '/bin/traceroute'];
+
+function windowsSystemRoot(value: string | undefined, fallback: string): string {
+  const root = value?.trim() ?? '';
+  if (!root || root.length > 260 || /[\0\r\n]/.test(root) || !win32.isAbsolute(root)) return fallback;
+  return root;
+}
+
+/** Fixed absolute locations for system diagnostic binaries; never derived from request input or PATH. */
+export function systemExecutableCandidates(
+  name: SystemExecutable,
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  if (platform === 'win32') {
+    const root = windowsSystemRoot(env.SystemRoot || env.windir, 'C:\\Windows');
+    return [win32.join(root, 'System32', name === 'ping' ? 'ping.exe' : 'tracert.exe')];
+  }
+  const darwin = platform === 'darwin';
+  if (name === 'ping') return [...(darwin ? DARWIN_PING_CANDIDATES : UNIX_PING_CANDIDATES)];
+  return [...(darwin ? DARWIN_TRACEROUTE_CANDIDATES : UNIX_TRACEROUTE_CANDIDATES)];
+}
+
+/** Resolve a system diagnostic binary to an existing absolute path, or null when none of the fixed locations exist. */
+export function resolveSystemExecutable(name: SystemExecutable, options: ExecutableResolveOptions = {}): string | null {
+  const platform = options.platform ?? process.platform;
+  const env = options.env ?? process.env;
+  const fileExists = options.fileExists ?? existsSync;
+  const isAbsolute = platform === 'win32' ? win32.isAbsolute : posix.isAbsolute;
+  return systemExecutableCandidates(name, platform, env).find((candidate) => isAbsolute(candidate) && fileExists(candidate)) ?? null;
+}
 
 function parseInput<T>(schema: z.ZodType<T>, input: unknown): T {
   const result = schema.safeParse(input);
@@ -197,7 +242,8 @@ function decodeNativeOutput(value: string | Buffer | undefined | null): string {
   }
 }
 
-function runProbe(file: string, args: string[], timeoutMs: number): Promise<ExecOutcome> {
+function runProbe(file: string | null, args: string[], timeoutMs: number): Promise<ExecOutcome> {
+  if (!file) return Promise.resolve({ stdout: '', stderr: '', exitCode: null, missing: true, timedOut: false });
   return new Promise((resolve) => {
     execFile(file, args, { timeout: timeoutMs, windowsHide: true, maxBuffer: 1024 * 1024, encoding: 'buffer' }, (error, stdout, stderr) => {
       const failure = error as (NodeJS.ErrnoException & { killed?: boolean; signal?: string | null }) | null;
@@ -242,7 +288,7 @@ const RTT_FALLBACK = /[=<]\s*(\d+(?:\.\d+)?)\s*ms\b/i;
 async function livePing(host: string, count: number, startedAt: number): Promise<DiagnosticResult> {
   const result = baseResult('live', 'ping', host, startedAt);
   const args = process.platform === 'win32' ? ['-n', String(count), '-w', '2000', host] : process.platform === 'darwin' ? ['-n', '-c', String(count), '-W', '2000', host] : ['-n', '-c', String(count), '-W', '2', host];
-  const run = await runProbe('ping', args, 12_000);
+  const run = await runProbe(resolveSystemExecutable('ping'), args, 12_000);
   result.durationMs = Date.now() - startedAt;
   result.lines = run.stdout.split(/\r?\n/).map((line) => line.trimEnd()).filter(Boolean).slice(0, 20);
   if (run.missing) {
@@ -274,9 +320,8 @@ async function livePing(host: string, count: number, startedAt: number): Promise
 async function liveTraceroute(host: string, maxHops: number, startedAt: number): Promise<DiagnosticResult> {
   const result = baseResult('live', 'traceroute', host, startedAt);
   const win = process.platform === 'win32';
-  const file = win ? 'tracert' : 'traceroute';
   const args = win ? ['-d', '-h', String(maxHops), '-w', '1000', host] : ['-n', '-m', String(maxHops), '-w', '1', '-q', '1', host];
-  const run = await runProbe(file, args, 18_000);
+  const run = await runProbe(resolveSystemExecutable('traceroute'), args, 18_000);
   result.durationMs = Date.now() - startedAt;
   result.lines = run.stdout.split(/\r?\n/).map((line) => line.trimEnd()).filter(Boolean).slice(0, 32);
   if (run.missing) {

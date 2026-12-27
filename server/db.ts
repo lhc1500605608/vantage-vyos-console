@@ -1,6 +1,9 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { defaultPermissionsForRole } from '../shared/permissions';
+import type { Role } from '../shared/types';
 import type { AppConfig } from './config';
 
 export type Db = DatabaseSync;
@@ -12,7 +15,9 @@ CREATE TABLE IF NOT EXISTS users (
   password_hash TEXT NOT NULL,
   display_name TEXT NOT NULL,
   role TEXT NOT NULL CHECK (role IN ('admin', 'operator', 'viewer')),
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  updated_at INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
@@ -24,6 +29,14 @@ CREATE TABLE IF NOT EXISTS sessions (
   user_agent TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
+
+CREATE TABLE IF NOT EXISTS user_permissions (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  permission TEXT NOT NULL,
+  granted_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  granted_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, permission)
+);
 
 CREATE TABLE IF NOT EXISTS kv (
   key TEXT PRIMARY KEY,
@@ -101,16 +114,97 @@ CREATE INDEX IF NOT EXISTS idx_flows_category ON flows(category, ts DESC);
 CREATE INDEX IF NOT EXISTS idx_flows_action ON flows(action, ts DESC);
 `;
 
+/**
+ * Tightens the directory holding the SQLite database to 0700 on POSIX. Shared system directories are
+ * never changed when DB_PATH points directly into them (for example /tmp/vantage.sqlite).
+ */
+function tightenDatabaseDirectory(dbPath: string): void {
+  const dir = path.dirname(path.resolve(dbPath));
+  let existingMode: number | null = null;
+  try {
+    const stat = fs.statSync(dir);
+    if (stat.isDirectory()) existingMode = stat.mode & 0o777;
+  } catch {
+    existingMode = null;
+  }
+  if (existingMode === null) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const protectedDirs = new Set([path.parse(dir).root, os.tmpdir(), os.homedir(), process.cwd()].map((entry) => path.resolve(entry)));
+  if (protectedDirs.has(dir)) return;
+  if (existingMode === null) {
+    fs.chmodSync(dir, 0o700);
+    return;
+  }
+  if (existingMode === 0o700) return;
+  fs.chmodSync(dir, 0o700);
+  if ((existingMode & 0o077) !== 0) {
+    process.stderr.write(`[vantage] 数据目录权限过宽（${existingMode.toString(8)}），已收紧为 0700: ${dir}\n`);
+  }
+}
+
+/**
+ * Enforces owner-only permissions on the SQLite database, WAL and SHM files. Safe to call repeatedly,
+ * including after WAL/SHM files appear following writes. No-op on Windows and for in-memory databases.
+ */
+export function secureDatabaseFiles(dbPath: string): void {
+  if (dbPath === ':memory:' || process.platform === 'win32') return;
+  for (const file of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
+    let mode: number;
+    try {
+      const stat = fs.statSync(file);
+      if (!stat.isFile()) continue;
+      mode = stat.mode & 0o777;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      process.stderr.write(`[vantage] 无法检查数据库文件权限 ${file}: ${(error as Error).message}\n`);
+      continue;
+    }
+    if (mode === 0o600) continue;
+    try {
+      fs.chmodSync(file, 0o600);
+      if ((mode & 0o077) !== 0) {
+        process.stderr.write(`[vantage] 检测到数据库文件权限过宽（${mode.toString(8)}），已收紧为 0600: ${file}\n`);
+      }
+    } catch (error) {
+      process.stderr.write(`[vantage] 无法收紧数据库文件权限 ${file}: ${(error as Error).message}\n`);
+    }
+  }
+}
+
+function migrateUserSchema(db: Db): void {
+  const columns = new Set((db.prepare('PRAGMA table_info(users)').all() as { name: string }[]).map((column) => column.name));
+  if (!columns.has('enabled')) db.exec('ALTER TABLE users ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1');
+  if (!columns.has('updated_at')) db.exec('ALTER TABLE users ADD COLUMN updated_at INTEGER');
+}
+
+/** First run of the fine-grained permission schema: materialize role defaults for pre-existing non-admin users. */
+function backfillDefaultPermissions(db: Db): void {
+  const users = db.prepare("SELECT id, role FROM users WHERE role <> 'admin'").all() as { id: number; role: Role }[];
+  if (users.length === 0) return;
+  const insert = db.prepare('INSERT OR IGNORE INTO user_permissions(user_id, permission, granted_by, granted_at) VALUES(?, ?, NULL, ?)');
+  const now = Date.now();
+  withTransaction(db, () => {
+    for (const user of users) {
+      for (const permission of defaultPermissionsForRole(user.role)) insert.run(user.id, permission, now);
+    }
+  });
+}
+
 export function openDatabase(config: Pick<AppConfig, 'dbPath'>): Db {
-  if (config.dbPath !== ':memory:') {
-    fs.mkdirSync(path.dirname(config.dbPath), { recursive: true });
+  const inMemory = config.dbPath === ':memory:';
+  if (!inMemory) {
+    if (process.platform === 'win32') fs.mkdirSync(path.dirname(path.resolve(config.dbPath)), { recursive: true });
+    else tightenDatabaseDirectory(config.dbPath);
   }
   const db = new DatabaseSync(config.dbPath);
   db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
-  if (config.dbPath !== ':memory:') {
+  if (!inMemory) {
     db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;');
   }
+  const hadPermissionsTable = Boolean(db.prepare("SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = 'user_permissions'").get());
   db.exec(SCHEMA);
+  migrateUserSchema(db);
+  if (!hadPermissionsTable) backfillDefaultPermissions(db);
+  if (!inMemory) secureDatabaseFiles(config.dbPath);
   return db;
 }
 

@@ -45,7 +45,8 @@ test('config snapshot redaction hides credentials while preserving ordinary conf
   assert.ok(redacted.includes("set service openvpn server vtun0 tls-crypt-key '<redacted>'"));
   assert.ok(redacted.includes('set <redacted-unparseable>'), 'malformed set lines fail closed');
   assert.ok(redacted.includes('set service ssh'), 'valueless presence nodes are preserved');
-  assert.ok(redacted.includes("set service https api keys id app public-keys ops key 'AAAAC3NzaPublicSecondKey'"), 'public API keys stay visible');
+  assert.equal(redacted.includes('AAAAC3NzaPublicSecondKey'), false, 'non-SSH public-keys key values are conservatively redacted');
+  assert.ok(redacted.includes("set service https api keys id app public-keys ops key '<redacted>'"));
   assert.ok(redacted.includes("set service https api keys id vyos-client key '<redacted>'"));
   assert.ok(redacted.includes("set container name vyos-client environment VYOS_API_KEY value '<redacted>'"));
   assert.ok(redacted.includes("set system login user vyos authentication encrypted-password '<redacted>'"));

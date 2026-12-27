@@ -13,6 +13,7 @@ import type {
 } from '../../shared/types';
 import type { AppConfig } from '../config';
 import { AppError } from '../errors';
+import { AsyncMutex } from '../mutex';
 import { toDockerData, type ContainerSpec, type DockerBackend } from '../docker/backend';
 import { loadAppCatalog, type LoadedManifest } from './catalog';
 
@@ -25,6 +26,7 @@ const installSchema = z.object({
   instanceName: z.string().regex(SLUG, '实例标识须为小写字母开头，仅含小写字母、数字、短横线，长度 2–24。').refine((value) => !value.endsWith('-'), '实例标识不能以短横线结尾。'),
   settings: z.record(z.string(), z.string().max(512)).optional(),
   ports: z.record(z.string(), z.number().int().min(1).max(65535)).optional(),
+  bindIp: z.string().trim().max(15, '监听地址 bindIp 必须是有效的单播 IPv4 地址。').optional(),
 }).strict();
 
 const networkSchema = z.object({ name: z.string().regex(NETWORK_NAME, '网络名称格式无效。'), subnet: z.string().max(40).optional(), gateway: z.string().max(40).optional(), internal: z.boolean().optional() }).strict();
@@ -70,10 +72,25 @@ function normalizeGateway(raw: string, subnet: string): string {
   return raw;
 }
 
+function validateBindIp(raw: string): string {
+  const value = raw.trim();
+  const invalid = (): AppError => new AppError(400, 'VALIDATION_ERROR', '监听地址 bindIp 必须是有效的单播 IPv4 地址，例如 127.0.0.1、10.0.0.10 或 0.0.0.0（全部网口）；不支持组播、保留段、广播及 IPv6 地址。');
+  if (isIP(value) !== 4) throw invalid();
+  const octets = value.split('.').map(Number);
+  const first = octets[0]!;
+  if (first === 0) {
+    if (octets.every((octet) => octet === 0)) return value;
+    throw invalid();
+  }
+  if (first >= 224) throw invalid();
+  return value;
+}
+
 /** Coordinates declarative app manifests with a container backend (Podman-first in live mode, simulator in demo). */
 export class AppCenterService {
   private manifests: LoadedManifest[] = [];
   private pluginErrors: { file: string; message: string }[] = [];
+  private readonly mutex = new AsyncMutex();
 
   constructor(private readonly backend: DockerBackend, private readonly config: AppConfig) {
     this.reloadCatalog();
@@ -155,18 +172,22 @@ export class AppCenterService {
       const image = snapshot.images.find((item) => item.repoTags.includes(manifest.image));
       return { ...manifest, source, installedCount: matches.length, installedIds: matches.map((app) => app.id), imagePresent: Boolean(image), imageSizeBytes: image?.sizeBytes ?? null };
     });
-    return { mode: this.config.mode, engine: snapshot.engine, catalog, installed, pluginErrors: this.pluginErrors };
+    return {
+      mode: this.config.mode, engine: snapshot.engine, catalog, installed, pluginErrors: this.pluginErrors,
+      publicHost: this.config.containers.publicHost, defaultBindIp: this.config.containers.defaultBindIp,
+    };
   }
 
   async getContainers(): Promise<DockerData> {
     return toDockerData(this.config.mode, await this.backend.snapshot());
   }
 
-  private validateInstall(input: unknown): { manifest: AppManifest; instanceName: string; env: Record<string, string>; ports: { name: string; label: string; containerPort: number; protocol: 'tcp' | 'udp'; hostPort: number }[] } {
+  private validateInstall(input: unknown): { manifest: AppManifest; instanceName: string; env: Record<string, string>; ports: { name: string; label: string; containerPort: number; protocol: 'tcp' | 'udp'; hostPort: number }[]; bindIp: string } {
     const body = parseInput(installSchema, input);
     const loaded = this.template(body.templateId);
     if (!loaded) throw new AppError(404, 'APP_TEMPLATE_NOT_FOUND', '应用模板不存在或未加载。');
     const manifest = loaded.manifest;
+    const bindIp = validateBindIp(body.bindIp ?? this.config.containers.defaultBindIp);
     const supplied = body.settings ?? {};
     for (const key of Object.keys(supplied)) {
       if (!manifest.env.some((field) => field.key === key)) throw new AppError(400, 'VALIDATION_ERROR', `模板未声明环境变量 ${key}。`);
@@ -195,11 +216,15 @@ export class AppCenterService {
       if (bindings.has(binding)) throw new AppError(400, 'APP_PORT_CONFLICT', `同一应用的多个端口不能同时绑定主机 ${port.hostPort}/${port.protocol}。`);
       bindings.add(binding);
     }
-    return { manifest, instanceName: body.instanceName, env, ports };
+    return { manifest, instanceName: body.instanceName, env, ports, bindIp };
   }
 
   async install(input: unknown): Promise<InstalledApp> {
-    const { manifest, instanceName, env, ports } = this.validateInstall(input);
+    return this.mutex.exclusive(() => this.installUnlocked(input));
+  }
+
+  private async installUnlocked(input: unknown): Promise<InstalledApp> {
+    const { manifest, instanceName, env, ports, bindIp } = this.validateInstall(input);
     const snapshot = await this.backend.snapshot();
     if (!snapshot.engine.available) throw new AppError(503, 'CONTAINER_ENGINE_UNAVAILABLE', '容器引擎当前不可用，无法安装应用。');
     const containerName = `vantage-${instanceName}`;
@@ -236,7 +261,7 @@ export class AppCenterService {
     for (const port of ports) labels[`vantage.port.${port.name}`] = String(port.hostPort);
     const spec: ContainerSpec = {
       name: containerName, image: manifest.image, env, labels, command: manifest.command,
-      ports: ports.map((port) => ({ name: port.name, hostPort: port.hostPort, containerPort: port.containerPort, protocol: port.protocol, hostIp: '0.0.0.0' })),
+      ports: ports.map((port) => ({ name: port.name, hostPort: port.hostPort, containerPort: port.containerPort, protocol: port.protocol, hostIp: bindIp })),
       volumes: volumeBindings,
     };
     const created = await this.backend.createAndStart(spec);
@@ -255,6 +280,10 @@ export class AppCenterService {
   }
 
   async appAction(id: string, action: 'start' | 'stop' | 'restart'): Promise<InstalledApp> {
+    return this.mutex.exclusive(() => this.appActionUnlocked(id, action));
+  }
+
+  private async appActionUnlocked(id: string, action: 'start' | 'stop' | 'restart'): Promise<InstalledApp> {
     const app = await this.requireInstalled(id);
     await this.backend[action](app.containerId);
     return this.requireInstalled(id);
@@ -277,6 +306,10 @@ export class AppCenterService {
   }
 
   async uninstall(id: string, removeVolumes: boolean): Promise<{ removed: InstalledApp; volumesRemoved: boolean }> {
+    return this.mutex.exclusive(() => this.uninstallUnlocked(id, removeVolumes));
+  }
+
+  private async uninstallUnlocked(id: string, removeVolumes: boolean): Promise<{ removed: InstalledApp; volumesRemoved: boolean }> {
     const app = await this.requireInstalled(id);
     await this.removeBackendContainer(app.containerId, removeVolumes);
     if (removeVolumes) await this.removeNamedVolumes(app.volumes.map((volume) => volume.name));
@@ -294,6 +327,10 @@ export class AppCenterService {
   }
 
   async removeContainer(reference: string, removeVolumes: boolean): Promise<{ id: string; name: string }> {
+    return this.mutex.exclusive(() => this.removeContainerUnlocked(reference, removeVolumes));
+  }
+
+  private async removeContainerUnlocked(reference: string, removeVolumes: boolean): Promise<{ id: string; name: string }> {
     if (!/^[A-Za-z0-9_.-]{1,128}$/.test(reference)) throw new AppError(400, 'VALIDATION_ERROR', '容器引用格式无效。');
     const snapshot = await this.backend.snapshot();
     const container = snapshot.containers.find((item) => item.id === reference || item.name === reference);
