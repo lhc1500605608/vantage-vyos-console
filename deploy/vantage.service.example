@@ -1,0 +1,68 @@
+# Example hardened systemd unit template for a dedicated Linux service account.
+# Adapt paths, Node path and Podman mode. It is not installed automatically by Vantage.
+# Put secrets in /etc/vantage/vantage.env owned by root:vantage mode 0640 (or 0600 readable
+# directly by the service user); never in the repository or world-readable files.
+#
+# Rootful Podman alternative: use a dedicated group-authorized Unix socket path and grant only
+# that socket. Prefer rootless Podman (see docs/ROOTLESS-PODMAN.md). Do not expose tcp:// sockets.
+
+[Unit]
+Description=Vantage VyOS Network Console
+Documentation=file:///opt/vantage/docs/LIVE-DEPLOYMENT.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=vantage
+Group=vantage
+WorkingDirectory=/opt/vantage
+EnvironmentFile=/etc/vantage/vantage.env
+ExecStart=/usr/bin/node /opt/vantage/dist-server/index.cjs
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=135s
+UMask=0077
+
+# Data directory must be writable only by this service account.
+StateDirectory=vantage
+StateDirectoryMode=0700
+Environment=DATA_DIR=/var/lib/vantage
+# Rootless Podman: replace 1000 with the dedicated account's real UID, enable lingering for
+# that account and enable its podman.socket (see docs/ROOTLESS-PODMAN.md). The directory is
+# owned by the user manager, NOT by this unit; do not clear it on restart.
+# Environment=XDG_RUNTIME_DIR=/run/user/1000
+# Environment=PODMAN_HOST=unix:///run/user/1000/podman/podman.sock
+Environment=NODE_ENV=production
+Environment=HOST=127.0.0.1
+Environment=PORT=8787
+Environment=COOKIE_SECURE=true
+Environment=TRUST_PROXY=true
+Environment=CSRF_REQUIRE_HEADER=true
+Environment=CONTAINER_DEFAULT_BIND_IP=127.0.0.1
+
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+ReadWritePaths=/var/lib/vantage
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target
+
+# Notes:
+# - The rootless Podman socket normally lives in /run/user/<uid>/podman/podman.sock for the same
+#   account. Ensure the user manager and socket are active before Vantage and test `podman info`.
+# - If diagnostic Ping/Traceroute live execution is needed, grant only what those binaries require;
+#   otherwise expect honest unavailable results under CapabilityBoundingSet=.
+# - Enable HTTPS at a reverse proxy; never bind Vantage directly to a public interface over HTTP.

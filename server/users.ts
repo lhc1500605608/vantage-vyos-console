@@ -61,6 +61,7 @@ interface UserRow {
   created_at: number;
   updated_at: number | null;
   enabled: number;
+  totp_enabled: number;
 }
 
 function parseInput<T>(schema: z.ZodType<T>, input: unknown): T {
@@ -92,7 +93,7 @@ export class UserService {
 
   private requireRow(id: number): UserRow {
     const row = this.db
-      .prepare('SELECT id, username, password_hash, display_name, role, created_at, updated_at, enabled FROM users WHERE id = ?')
+      .prepare('SELECT id, username, password_hash, display_name, role, created_at, updated_at, enabled, totp_enabled FROM users WHERE id = ?')
       .get(id) as UserRow | undefined;
     if (!row) throw new AppError(404, 'USER_NOT_FOUND', '用户不存在。');
     return row;
@@ -130,13 +131,14 @@ export class UserService {
       createdAt: row.created_at,
       updatedAt: row.updated_at,
       sessionCount: this.sessionCount(row.id, now),
+      mfaEnabled: row.totp_enabled === 1,
     };
   }
 
   list(): ManagedUser[] {
     const now = Date.now();
     const rows = this.db
-      .prepare('SELECT id, username, password_hash, display_name, role, created_at, updated_at, enabled FROM users ORDER BY id')
+      .prepare('SELECT id, username, password_hash, display_name, role, created_at, updated_at, enabled, totp_enabled FROM users ORDER BY id')
       .all() as unknown as UserRow[];
     return rows.map((row) => this.toManagedUser(row, now));
   }

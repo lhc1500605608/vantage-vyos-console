@@ -31,6 +31,8 @@ import { TailscaleService } from './tailscale';
 import { DemoDockerBackend } from './docker/demo';
 import { LiveDockerBackend } from './docker/engine';
 import { ImagePullService } from './docker/pulls';
+import { MfaService } from './mfa';
+import { SecretVault } from './secret-vault';
 import { StacksService } from './stacks/service';
 import { COMPOSE_EXAMPLES } from './stacks/samples';
 import type { DockerBackend } from './docker/backend';
@@ -39,7 +41,7 @@ import { VyosRouterService } from './routers/live';
 import type { RouterService } from './routers/types';
 import { RouterApiError, VyosClient } from './vyos/client';
 import { generateLiveFlow, generateSeedFlows } from './demo/flows';
-import type { AuthInfo, DiagnosticResult, FlowRange, Meta, OperatingMode, Role, SessionUser, Permission } from '../shared/types';
+import type { AuthInfo, DiagnosticResult, FlowRange, LoginChallenge, Meta, OperatingMode, Role, SessionUser, Permission } from '../shared/types';
 
 export interface Application {
   app: express.Express;
@@ -48,6 +50,20 @@ export interface Application {
 }
 
 const loginSchema = z.object({ username: z.string().trim().min(1).max(64), password: z.string().min(1).max(256) }).strict();
+const loginTotpSchema = z
+  .object({ challengeToken: z.string().min(20).max(256), code: z.string().min(1).max(32) })
+  .strict();
+const mfaCodeSchema = z.object({ code: z.string().min(1).max(32) }).strict();
+const mfaDisableSchema = z.object({ password: z.string().min(1).max(256), code: z.string().min(1).max(32) }).strict();
+const mfaActionSchema = z.object({ totpCode: z.string() }).strict();
+const secretUpsertSchema = z
+  .object({
+    value: z
+      .string()
+      .min(1, '密钥值不能为空。')
+      .max(16_384, '密钥值不能超过 16384 个字符。'),
+  })
+  .strict();
 const resolveSchema = z.object({ resolved: z.boolean() }).strict();
 const settingsSchema = z
   .object({
@@ -153,13 +169,21 @@ export async function createApplication(config: AppConfig): Promise<Application>
   secureDatabaseFiles(config.dbPath);
   const auth = new AuthService(db, config);
   const users = new UserService(db);
+  const vault = new SecretVault(db, config);
+  const mfa = new MfaService(db, config);
   const sourceAccountThrottle = new LoginThrottle(5);
   const ipFailureThrottle = new LoginThrottle(20);
   const accountThrottle = new LoginThrottle(20);
   const loginGate = new LoginRateGate(30);
   // Caps security-event log amplification: at most five denied/throttled audit entries per source per minute.
   const securityLogGate = new LoginRateGate(5, 60_000, 5000);
-  type SecurityAuditAction = 'auth.login.throttled' | 'authz.denied' | 'csrf.rejected' | 'ingest.auth.failure' | 'flows.export.throttled';
+  type SecurityAuditAction =
+    | 'auth.login.throttled'
+    | 'auth.login.mfa.failure'
+    | 'authz.denied'
+    | 'csrf.rejected'
+    | 'ingest.auth.failure'
+    | 'flows.export.throttled';
   const logSecurityEvent = (
     req: Request,
     action: SecurityAuditAction,
@@ -216,7 +240,8 @@ export async function createApplication(config: AppConfig): Promise<Application>
     : new LiveDockerBackend({ host: config.containers.host!, timeoutMs: config.containers.timeoutMs, resolveHealth: true });
   const appCenter = new AppCenterService(containerBackend, config);
   const imagePulls = new ImagePullService(containerBackend);
-  const stacks = new StacksService(containerBackend, db, config);
+  const stacks = new StacksService(containerBackend, db, config, vault);
+  mfa.cleanupExpired();
   await changes.initialize();
   audit.cleanup();
   pruneAuditLog(db, { retentionDays: config.auditRetentionDays, maxRows: config.auditMaxRows });
@@ -263,6 +288,7 @@ export async function createApplication(config: AppConfig): Promise<Application>
   const cleanupTimer = setInterval(() => {
     try {
       audit.cleanup();
+      mfa.cleanupExpired();
       pruneAuditLog(db, { retentionDays: config.auditRetentionDays, maxRows: config.auditMaxRows });
       secureDatabaseFiles(config.dbPath);
     } catch {
@@ -412,6 +438,22 @@ export async function createApplication(config: AppConfig): Promise<Application>
     }
     sourceAccountThrottle.succeed(sourceAccountKey);
     accountThrottle.succeed(accountKey);
+    if (user.mfaEnabled) {
+      // Correct password alone never creates a session when MFA is enabled. Challenges are created
+      // even without a data key; verification fails closed with 503 MFA_UNAVAILABLE in that case.
+      const { token, expiresAt } = mfa.createChallenge(user.id, ipOf(req));
+      trail.log({
+        actorId: user.id,
+        actorName: user.displayName,
+        action: 'auth.login.mfa.challenge',
+        target: user.username,
+        detail: '密码校验通过，等待动态码验证',
+        ip: ipOf(req),
+      });
+      const challenge: LoginChallenge = { mfaRequired: true, challengeToken: token, expiresAt, mode: config.mode };
+      res.json(challenge);
+      return;
+    }
     auth.createSession(user, req, res);
     trail.log({
       actorId: user.id,
@@ -424,6 +466,42 @@ export async function createApplication(config: AppConfig): Promise<Application>
     res.json(info);
   });
 
+  app.post('/api/auth/login/totp', (req, res) => {
+    try {
+      loginGate.consume(clientIp(req));
+    } catch (error) {
+      logSecurityEvent(req, 'auth.login.throttled', 'login:mfa', errorMessage(error));
+      throw error;
+    }
+    const parsed = loginTotpSchema.safeParse(req.body);
+    if (!parsed.success) throw new AppError(400, 'VALIDATION_ERROR', '请提供有效的 MFA 挑战令牌与 6 位动态码。');
+    try {
+      const user = mfa.verifyChallenge(parsed.data.challengeToken, parsed.data.code);
+      auth.createSession(user, req, res);
+      trail.log({
+        actorId: user.id,
+        actorName: user.displayName,
+        action: 'auth.login.mfa.success',
+        target: user.username,
+        detail: '密码与动态码验证通过',
+        ip: ipOf(req),
+      });
+      const info: AuthInfo = { user, mode: config.mode };
+      res.json(info);
+    } catch (error) {
+      if (error instanceof AppError && ['MFA_INVALID_CODE', 'MFA_CHALLENGE_INVALID', 'MFA_UNAVAILABLE'].includes(error.code)) {
+        // Bounded per source by securityLogGate; never include the code, token or secret.
+        logSecurityEvent(
+          req,
+          'auth.login.mfa.failure',
+          'login:mfa',
+          error.code === 'MFA_INVALID_CODE' ? '动态码校验失败' : error.code === 'MFA_UNAVAILABLE' ? 'MFA 数据密钥不可用' : '验证请求无效或已过期',
+        );
+      }
+      throw error;
+    }
+  });
+
   app.post('/api/auth/logout', (req, res) => {
     if (req.user) {
       trail.log({ actorId: req.user.id, actorName: req.user.displayName, action: 'auth.logout', target: req.user.username, ip: ipOf(req) });
@@ -434,6 +512,43 @@ export async function createApplication(config: AppConfig): Promise<Application>
 
   // ── Read APIs ─────────────────────────────────────────────────────────────
   app.use('/api', requireAuth);
+
+  // ── TOTP MFA enrollment and self-service (authenticated; secrets/codes are never logged) ──
+  app.get('/api/auth/mfa', (req, res) => {
+    res.json(mfa.status(req.user!.id));
+  });
+  app.post('/api/auth/mfa/setup', (req, res) => {
+    // The raw secret and otpauth URI are returned only in this response and never persisted or audited.
+    res.json(mfa.setup(req.user!.id, req.user!.username));
+  });
+  app.post('/api/auth/mfa/enable', (req, res) => {
+    const parsed = mfaCodeSchema.safeParse(req.body);
+    if (!parsed.success) throw new AppError(400, 'VALIDATION_ERROR', '请输入身份验证器中的 6 位动态码。');
+    const result = mfa.enable(req.user!.id, parsed.data.code);
+    trail.log({
+      actorId: req.user!.id,
+      actorName: req.user!.displayName,
+      action: 'auth.mfa.enabled',
+      target: req.user!.username,
+      detail: '已启用 TOTP 多因素认证',
+      ip: ipOf(req),
+    });
+    res.json(result);
+  });
+  app.post('/api/auth/mfa/disable', (req, res) => {
+    const parsed = mfaDisableSchema.safeParse(req.body);
+    if (!parsed.success) throw new AppError(400, 'VALIDATION_ERROR', '请提供当前密码与动态验证码。');
+    const result = mfa.disable(req.user!.id, parsed.data.password, parsed.data.code);
+    trail.log({
+      actorId: req.user!.id,
+      actorName: req.user!.displayName,
+      action: 'auth.mfa.disabled',
+      target: req.user!.username,
+      detail: '已停用 TOTP 多因素认证；当前会话保留',
+      ip: ipOf(req),
+    });
+    res.json(result);
+  });
 
   app.get('/api/overview', async (req, res) => {
     const range = queryString(req.query.range) === '1h' ? '1h' : '24h';
@@ -560,6 +675,63 @@ export async function createApplication(config: AppConfig): Promise<Application>
       });
     }
     res.json(updated);
+  });
+  app.post('/api/admin/users/:id/reset-mfa', requireRole('admin'), (req, res) => {
+    const id = userIdParam(req.params.id);
+    const target = users.get(id);
+    mfa.reset(id);
+    trail.log({
+      actorId: req.user!.id,
+      actorName: req.user!.displayName,
+      action: 'user.mfa.reset',
+      target: target.username,
+      detail: `操作人 ${req.user!.displayName} (#${req.user!.id}) 重置多因素认证，清除 TOTP 配置并撤销该账号全部会话`,
+      ip: ipOf(req),
+    });
+    res.json({ ok: true, id });
+  });
+
+  // ── Independent encrypted Compose Secrets Vault (admin only; values are write-only) ─────────
+  app.get('/api/admin/secrets', requireRole('admin'), (_req, res) => {
+    res.json({ available: vault.available(), secrets: vault.list() });
+  });
+  app.put('/api/admin/secrets/:name', requireRole('admin'), (req, res) => {
+    const name = paramString(req.params.name);
+    vault.validateName(name);
+    const parsed = secretUpsertSchema.safeParse(req.body);
+    if (!parsed.success) throw new AppError(400, 'VALIDATION_ERROR', parsed.error.issues[0]?.message ?? '密钥值无效。');
+    const result = vault.upsert(name, parsed.data.value, req.user!.id);
+    trail.log({
+      actorId: req.user!.id,
+      actorName: req.user!.displayName,
+      action: result.created ? 'secret.created' : 'secret.updated',
+      target: name,
+      detail: result.created
+        ? `新建密钥（值已使用 VANTAGE_DATA_KEY 加密，createdBy=${result.secret.createdBy}）`
+        : `更新密钥密文（updatedBy=${result.secret.updatedBy}），旧值已被覆盖`,
+      ip: ipOf(req),
+    });
+    res.status(result.created ? 201 : 200).json(result);
+  });
+  app.delete('/api/admin/secrets/:name', requireRole('admin'), (req, res) => {
+    const name = paramString(req.params.name);
+    vault.validateName(name);
+    const stacksUsing = stacks.namesUsingSecret(name);
+    if (stacksUsing.length > 0) {
+      throw new AppError(409, 'SECRET_IN_USE', `无法删除密钥 ${name}：仍被 Compose 栈 ${stacksUsing.join('、')} 引用。`, {
+        stacks: stacksUsing,
+      });
+    }
+    vault.remove(name);
+    trail.log({
+      actorId: req.user!.id,
+      actorName: req.user!.displayName,
+      action: 'secret.deleted',
+      target: name,
+      detail: '删除密钥密文与元数据；仍引用该密钥的 Compose 栈数量：0',
+      ip: ipOf(req),
+    });
+    res.json({ ok: true, name });
   });
 
   // ── Network diagnostics (admin / operator; live probes run from the console host) ─────────
@@ -819,6 +991,21 @@ export async function createApplication(config: AppConfig): Promise<Application>
     res.status(201).json({ change });
   });
   app.post('/api/changes/:id/apply', requirePermission('changes.apply'), async (req, res) => {
+    if (req.user!.mfaEnabled === true) {
+      // High-risk apply is gated for MFA-enabled users. The TOTP time step is consumed before the
+      // change is attempted, so a failed apply still burns the code. Confirm is not re-gated.
+      const candidate = req.body !== null && typeof req.body === 'object' && !Array.isArray(req.body)
+        ? (req.body as Record<string, unknown>)
+        : {};
+      const supplied = candidate.totpCode;
+      const missing = supplied === undefined || supplied === null || (typeof supplied === 'string' && supplied.trim() === '');
+      if (missing) {
+        throw new AppError(403, 'MFA_REQUIRED', '此高风险操作需要身份验证器动态码。', { mfaRequired: true });
+      }
+      const parsed = mfaActionSchema.safeParse(req.body);
+      if (!parsed.success) throw new AppError(400, 'MFA_INVALID_CODE', '请输入身份验证器中的 6 位动态码。');
+      mfa.verifyForAction(req.user!.id, parsed.data.totpCode);
+    }
     const change = await changes.apply(paramString(req.params.id), req.user!, ipOf(req));
     res.json({ change });
   });

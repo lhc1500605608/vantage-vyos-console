@@ -7,7 +7,9 @@ import {
   FileCheck2,
   History,
   Layers,
+  LockKeyhole,
   ShieldAlert,
+  ShieldCheck,
   Timer,
   XCircle,
 } from 'lucide-react';
@@ -15,7 +17,7 @@ import { Drawer, Modal, Notice, Segmented, Spinner, EmptyState } from './ui';
 import { useAuth } from '../context/AuthContext';
 import { useChanges } from '../context/ChangesContext';
 import { useToast } from '../context/ToastContext';
-import { errorMessage } from '../api';
+import { ApiRequestError, errorMessage } from '../api';
 import { CHANGE_STATUS_META, RISK_META, cx, formatCountdown, formatDateTime, timeAgo } from '../lib/format';
 import type { ChangeRecord } from '../../shared/types';
 
@@ -116,16 +118,36 @@ export function ChangesConfirmBanner() {
 
 export function ChangesOverlay() {
   const { state, loading, busyId, drawerOpen, setDrawerOpen, applyTarget, requestApply, cancelApply, discard, apply, refresh } = useChanges();
-  const { user, mode } = useAuth();
+  const { user, mode, refreshUser } = useAuth();
   const toast = useToast();
   const [tab, setTab] = useState<'staged' | 'history'>('staged');
   const [submitting, setSubmitting] = useState(false);
   const [discardTarget, setDiscardTarget] = useState<ChangeRecord | null>(null);
+  const [mfaRequired, setMfaRequired] = useState(false);
+  const [mfaCode, setMfaCode] = useState('');
+  const [mfaError, setMfaError] = useState<string | null>(null);
+  const mfaInputRef = useRef<HTMLInputElement>(null);
+  const applyBusyRef = useRef(false);
   const role = user?.role;
   const isAdmin = role === 'admin';
   const pending = state?.pendingConfirm ?? null;
   const staged = state?.staged ?? [];
   const history = state?.history ?? [];
+  // MFA-enabled accounts must confirm high-risk apply with a fresh TOTP; the server stays authoritative.
+  const requiresMfa = Boolean(user?.mfaEnabled) || mfaRequired;
+  const applyTargetId = applyTarget?.id ?? null;
+
+  useEffect(() => {
+    setMfaRequired(false);
+    setMfaCode('');
+    setMfaError(null);
+  }, [applyTargetId]);
+
+  useEffect(() => {
+    if (!applyTarget || !requiresMfa) return;
+    const timer = window.setTimeout(() => mfaInputRef.current?.focus(), 90);
+    return () => window.clearTimeout(timer);
+  }, [applyTarget, requiresMfa]);
 
   const canDiscard = (change: ChangeRecord) => role === 'admin' || (role === 'operator' && change.actorId === user?.id);
 
@@ -144,18 +166,46 @@ export function ChangesOverlay() {
   };
 
   const handleApply = async () => {
-    if (!applyTarget) return;
+    if (!applyTarget || applyBusyRef.current) return;
+    const mfaStep = requiresMfa;
+    const code = mfaCode.trim();
+    if (mfaStep && !/^\d{6}$/.test(code)) {
+      setMfaError('请输入身份验证器中的 6 位数字动态码。');
+      mfaInputRef.current?.focus();
+      return;
+    }
+    applyBusyRef.current = true;
     setSubmitting(true);
+    setMfaError(null);
     try {
-      await apply(applyTarget.id);
+      await apply(applyTarget.id, mfaStep ? code : undefined);
+      setMfaCode('');
+      setMfaError(null);
+      setMfaRequired(false);
       toast.success(`“${applyTarget.title}”已生效，请在 ${state?.confirmSeconds ?? 90} 秒内确认保留。`, '更改已应用');
       cancelApply();
       setDrawerOpen(false);
       setTab('staged');
     } catch (error) {
+      // A submitted TOTP step is consumed even when the apply itself fails, so never reuse the code.
+      if (mfaStep) setMfaCode('');
+      if (error instanceof ApiRequestError && error.code === 'MFA_REQUIRED') {
+        setMfaRequired(true);
+        setMfaError('此高风险操作需要身份验证器动态码，请输入当前 6 位动态码后重试。');
+        void refreshUser().catch(() => undefined);
+        window.setTimeout(() => mfaInputRef.current?.focus(), 60);
+        return;
+      }
+      if (mfaStep && error instanceof ApiRequestError && ['MFA_INVALID_CODE', 'MFA_UNAVAILABLE', 'MFA_NOT_ENABLED'].includes(error.code)) {
+        if (error.code === 'MFA_NOT_ENABLED') void refreshUser().catch(() => undefined);
+        setMfaError(errorMessage(error));
+        window.setTimeout(() => mfaInputRef.current?.focus(), 60);
+        return;
+      }
       toast.error(errorMessage(error), '应用失败');
       void refresh();
     } finally {
+      applyBusyRef.current = false;
       setSubmitting(false);
     }
   };
@@ -185,6 +235,15 @@ export function ChangesOverlay() {
               />
             }
           >
+            {user?.mfaEnabled && (
+              <div className="change-mfa-indicator" role="note">
+                <ShieldCheck size={15} aria-hidden="true" />
+                <span>
+                  <strong>高风险操作保护已开启</strong>
+                  应用更改时需输入身份验证器动态码；确认保留无需重复验证。
+                </span>
+              </div>
+            )}
             {tab === 'staged' ? (
               <div className="change-list">
                 {pending && (
@@ -326,9 +385,9 @@ export function ChangesOverlay() {
       <Modal
         open={Boolean(applyTarget)}
         onClose={cancelApply}
-        title="应用此变更？"
-        subtitle="配置将在路由器上立即生效，请先确认差异内容"
-        icon={<AlertTriangle size={20} />}
+        title={requiresMfa ? '高风险操作 · 验证并应用' : '应用此变更？'}
+        subtitle={requiresMfa ? '应用配置更改受双因素认证保护，请输入身份验证器动态码' : '配置将在路由器上立即生效，请先确认差异内容'}
+        icon={requiresMfa ? <LockKeyhole size={20} /> : <AlertTriangle size={20} />}
         closeDisabled={submitting}
         size="md"
         footer={
@@ -336,10 +395,17 @@ export function ChangesOverlay() {
             <button type="button" className="btn btn-secondary" onClick={cancelApply} disabled={submitting}>
               取消
             </button>
-            <button type="button" className="btn btn-primary" onClick={handleApply} disabled={submitting}>
-              {submitting ? <Spinner size={15} /> : <ShieldAlert size={15} />}
-              {submitting ? '正在应用…' : '确认应用'}
-            </button>
+            {requiresMfa ? (
+              <button type="submit" form="changes-mfa-form" className="btn btn-primary" disabled={submitting}>
+                {submitting ? <Spinner size={15} /> : <ShieldCheck size={15} />}
+                {submitting ? '正在验证并应用…' : '验证并应用'}
+              </button>
+            ) : (
+              <button type="button" className="btn btn-primary" onClick={handleApply} disabled={submitting}>
+                {submitting ? <Spinner size={15} /> : <ShieldAlert size={15} />}
+                {submitting ? '正在应用…' : '确认应用'}
+              </button>
+            )}
           </>
         }
       >
@@ -363,6 +429,56 @@ export function ChangesOverlay() {
                 <Clock3 size={14} />
                 <span>该变更被标记为{RISK_META[applyTarget.risk].label}。如果涉及远程管理链路，请确保仍保有可恢复的控制通道。</span>
               </div>
+            )}
+            {requiresMfa && (
+              <form
+                id="changes-mfa-form"
+                className="changes-mfa"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void handleApply();
+                }}
+                noValidate
+              >
+                <div className="changes-mfa-head">
+                  <span className="changes-mfa-icon" aria-hidden="true"><LockKeyhole size={17} /></span>
+                  <div>
+                    <strong>高风险操作 · 双因素验证</strong>
+                    <p>当前账号已启用 MFA。应用此配置变更前，请输入身份验证器中显示的 6 位动态码；动态码一经提交即失效，不可重复使用。</p>
+                  </div>
+                </div>
+                <label className="field" htmlFor="changes-mfa-code">
+                  <span className="field-label">身份验证器动态码</span>
+                  <input
+                    ref={mfaInputRef}
+                    id="changes-mfa-code"
+                    data-autofocus={requiresMfa ? true : undefined}
+                    className="input mono changes-mfa-input"
+                    type="text"
+                    name="totpCode"
+                    value={mfaCode}
+                    onChange={(event) => {
+                      setMfaCode(event.target.value.replace(/\D/g, '').slice(0, 6));
+                      if (mfaError) setMfaError(null);
+                    }}
+                    placeholder="000000"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    maxLength={6}
+                    autoComplete="one-time-code"
+                    aria-label="变更确认动态码"
+                    aria-invalid={Boolean(mfaError)}
+                    spellCheck={false}
+                    autoCorrect="off"
+                    disabled={submitting}
+                  />
+                </label>
+                {mfaError && (
+                  <div className="changes-mfa-error" role="alert">
+                    {mfaError}
+                  </div>
+                )}
+              </form>
             )}
           </div>
         )}

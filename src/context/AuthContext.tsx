@@ -1,6 +1,10 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api, errorMessage } from '../api';
-import type { AuthInfo, Meta, SessionUser } from '../../shared/types';
+import type { AuthInfo, LoginChallenge, LoginResponse, Meta, SessionUser } from '../../shared/types';
+
+export type LoginResult =
+  | { status: 'authenticated'; user: SessionUser }
+  | { status: 'mfa_required'; challengeToken: string; expiresAt: number };
 
 interface AuthContextValue {
   user: SessionUser | null;
@@ -8,7 +12,9 @@ interface AuthContextValue {
   meta: Meta | null;
   loading: boolean;
   loadError: string | null;
-  login: (username: string, password: string) => Promise<SessionUser>;
+  login: (username: string, password: string) => Promise<LoginResult>;
+  completeMfaLogin: (challengeToken: string, code: string) => Promise<SessionUser>;
+  refreshUser: () => Promise<SessionUser | null>;
   logout: () => Promise<void>;
   reload: () => Promise<void>;
 }
@@ -58,7 +64,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       try {
         const info = await api<AuthInfo>('/auth/me');
         if (cancelled || userRef.current !== previous) return;
-        if (info.user?.id !== previous?.id || info.user?.role !== previous?.role || info.user?.enabled !== previous?.enabled) {
+        if (
+          info.user?.id !== previous?.id ||
+          info.user?.role !== previous?.role ||
+          info.user?.enabled !== previous?.enabled ||
+          Boolean(info.user?.mfaEnabled) !== Boolean(previous?.mfaEnabled)
+        ) {
           setUser(info.user);
           return;
         }
@@ -82,11 +93,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  const login = useCallback(async (username: string, password: string) => {
-    const info = await api<AuthInfo>('/auth/login', { method: 'POST', body: { username, password } });
+  const login = useCallback(async (username: string, password: string): Promise<LoginResult> => {
+    const info = await api<LoginResponse>('/auth/login', { method: 'POST', body: { username, password } });
+    if (info.mfaRequired) {
+      const challenge = info as LoginChallenge;
+      if (!challenge.challengeToken) throw new Error('双因素认证响应无效，请重试。');
+      // Password accepted, but no session exists until the TOTP step succeeds.
+      return { status: 'mfa_required', challengeToken: challenge.challengeToken, expiresAt: challenge.expiresAt };
+    }
+    const auth = info as AuthInfo;
+    if (!auth.user) throw new Error('登录响应无效。');
+    setUser(auth.user);
+    return { status: 'authenticated', user: auth.user };
+  }, []);
+
+  const completeMfaLogin = useCallback(async (challengeToken: string, code: string) => {
+    const info = await api<AuthInfo>('/auth/login/totp', { method: 'POST', body: { challengeToken, code } });
     if (!info.user) throw new Error('登录响应无效。');
     setUser(info.user);
     return info.user;
+  }, []);
+
+  const refreshUser = useCallback(async () => {
+    const info = await api<AuthInfo>('/auth/me');
+    setUser(info.user ?? null);
+    return info.user ?? null;
   }, []);
 
   const logout = useCallback(async () => {
@@ -99,8 +130,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const value = useMemo<AuthContextValue>(
-    () => ({ user, mode: meta?.mode ?? null, meta, loading, loadError, login, logout, reload }),
-    [user, meta, loading, loadError, login, logout, reload],
+    () => ({ user, mode: meta?.mode ?? null, meta, loading, loadError, login, completeMfaLogin, refreshUser, logout, reload }),
+    [user, meta, loading, loadError, login, completeMfaLogin, refreshUser, logout, reload],
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

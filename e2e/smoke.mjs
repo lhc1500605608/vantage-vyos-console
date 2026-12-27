@@ -1,5 +1,6 @@
 import { chromium } from 'playwright-core';
 import { spawn } from 'node:child_process';
+import { createHmac } from 'node:crypto';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -9,6 +10,22 @@ const artifacts = path.resolve('e2e/artifacts');
 fs.mkdirSync(artifacts, { recursive: true });
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const ingestToken = process.env.E2E_INGEST_TOKEN || 'e2e-ingest-token-0123456789';
+
+// Minimal RFC 6238 helper for browser acceptance of the real MFA flow. Test-only secrets stay in memory.
+function totpCode(base32Secret, atMs = Date.now()) {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  const normalized = base32Secret.toUpperCase().replace(/[\s=-]/g, '');
+  let buffer = 0; let bits = 0; const bytes = [];
+  for (const ch of normalized) {
+    buffer = (buffer << 5) | alphabet.indexOf(ch); bits += 5;
+    if (bits >= 8) { bits -= 8; bytes.push((buffer >>> bits) & 0xff); buffer &= (1 << bits) - 1; }
+  }
+  const counter = Buffer.alloc(8); counter.writeBigUInt64BE(BigInt(Math.floor(atMs / 1000 / 30)));
+  const digest = createHmac('sha1', Buffer.from(bytes)).update(counter).digest();
+  const offset = digest[digest.length - 1] & 0x0f;
+  const value = ((digest[offset] & 0x7f) << 24) | (digest[offset + 1] << 16) | (digest[offset + 2] << 8) | digest[offset + 3];
+  return String(value % 1_000_000).padStart(6, '0');
+}
 
 let base = process.env.BASE_URL || '';
 let ownedServer = null;
@@ -20,7 +37,7 @@ if (!base) {
   base = `http://127.0.0.1:${port}`;
   tempDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vantage-e2e-'));
   ownedServer = spawn(process.execPath, [entry], {
-    env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', DATA_DIR: tempDataDir, CONFIRM_SECONDS: '90', DEMO_SIMULATION: 'true', INGEST_TOKEN: ingestToken },
+    env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', DATA_DIR: tempDataDir, CONFIRM_SECONDS: '90', DEMO_SIMULATION: 'true', INGEST_TOKEN: ingestToken, VANTAGE_DATA_KEY: process.env.E2E_DATA_KEY || 'e2e-only-not-production-master-key-2026' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let serverLog = '';
@@ -734,11 +751,113 @@ const step = async (name, fn) => {
     await shot('smoke-vpn-tailscale.png');
   });
 
+  await step('Phase 2 security: encrypted write-only secrets vault, TOTP enrollment/login, MFA-protected VyOS apply and session-bound confirm', async () => {
+    await clearToasts();
+    const vaultValue = 'E2E-Only-Vault-Secret-2026!';
+    await page.goto(`${base}/admin/secrets`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('.secrets-page');
+    assert.equal(await page.locator('.secret-row').count(), 0);
+    await page.locator('#secret-name').fill('e2e_db_password');
+    await page.locator('#secret-value').fill(vaultValue);
+    await page.locator('#secret-form').getByRole('button', { name: '保存密钥', exact: true }).click();
+    const secretRow = page.locator('.secret-row[data-secret="e2e_db_password"]');
+    await secretRow.waitFor({ timeout: 10000 });
+    assert.equal((await page.locator('.secrets-page').innerText()).includes(vaultValue), false, 'write-only secret value is never rendered');
+    const vaultListText = await page.evaluate(async () => (await fetch('/api/admin/secrets', { credentials: 'same-origin' })).text());
+    assert.match(vaultListText, /e2e_db_password/);
+    assert.equal(vaultListText.includes(vaultValue), false, 'vault list API returns metadata only');
+    const validation = await page.evaluate(async () => {
+      const yaml = 'services:\n  redis:\n    image: redis:7-alpine\n    environment:\n      DB_PASSWORD: ${SECRET:e2e_db_password}\n';
+      const response = await fetch('/api/stacks/validate', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Vantage-Client': 'web' }, body: JSON.stringify({ name: 'e2e-secret-ref', composeYaml: yaml }) });
+      return response.json();
+    });
+    assert.equal(validation.valid, true, validation.error ?? '');
+    assert.deepEqual(validation.secretRefs, ['e2e_db_password']);
+    await shot('smoke-secrets-vault.png');
+    await clearToasts();
+
+    const mfaAdminPassword = 'MfaAdmin-Test-2026!';
+    const createMfaAdmin = await page.evaluate(async (password) => {
+      const response = await fetch('/api/admin/users', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Vantage-Client': 'web' }, body: JSON.stringify({ username: 'mfa-admin', displayName: 'MFA 管理员', password, role: 'admin' }) });
+      return { status: response.status, body: await response.json() };
+    }, mfaAdminPassword);
+    assert.equal(createMfaAdmin.status, 201);
+    assert.equal(createMfaAdmin.body.mfaEnabled, false);
+
+    await page.locator('.profile-logout').click();
+    await page.waitForURL((url) => url.pathname === '/login');
+    await page.locator('.login-form input[name="username"]').fill('mfa-admin');
+    await page.locator('.login-form input[name="password"]').fill(mfaAdminPassword);
+    await page.getByRole('button', { name: '安全登录', exact: true }).click();
+    await page.waitForURL((url) => url.pathname !== '/login');
+    await page.goto(`${base}/account/security`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('.account-security-page');
+    await page.locator('.account-security-page').getByRole('button', { name: '生成绑定密钥', exact: true }).click();
+    const secretNode = page.locator('.mfa-secret-value');
+    await secretNode.waitFor();
+    const totpSecret = (await secretNode.innerText()).replace(/\s+/g, '');
+    assert.ok(totpSecret.length >= 32, 'Base32 setup secret shown once');
+    // Enable with the previous still-valid window so current/future windows remain available for login/apply.
+    await page.locator('#mfa-setup-code').fill(totpCode(totpSecret, Date.now() - 30_000));
+    await page.locator('.account-security-page').getByRole('button', { name: '确认启用 MFA', exact: true }).click();
+    await page.waitForFunction(() => /双因素认证已启用/.test(document.querySelector('.account-security-page')?.textContent ?? ''), null, { timeout: 10000 });
+    assert.equal(await page.locator('.mfa-secret-value').count(), 0, 'setup secret is cleared from page after enrollment');
+    await clearToasts();
+
+    await page.locator('.profile-logout').click();
+    await page.waitForURL((url) => url.pathname === '/login');
+    await page.locator('.login-form input[name="username"]').fill('mfa-admin');
+    await page.locator('.login-form input[name="password"]').fill(mfaAdminPassword);
+    await page.getByRole('button', { name: '安全登录', exact: true }).click();
+    const totpInput = page.locator('#login-totp-code');
+    await totpInput.waitFor();
+    assert.match(await page.locator('.login-box').innerText(), /双因素验证/);
+    assert.equal((await page.evaluate(async () => (await fetch('/api/auth/me')).json())).user, null, 'password stage alone creates no authenticated session');
+    await totpInput.fill(totpCode(totpSecret, Date.now()));
+    await page.getByRole('button', { name: '验证并登录', exact: true }).click();
+    await page.waitForURL((url) => url.pathname !== '/login', { timeout: 10000 });
+    await page.waitForSelector('.profile-logout');
+    const meAfterMfa = await page.evaluate(async () => (await fetch('/api/auth/me')).json());
+    assert.equal(meAfterMfa.user.mfaEnabled, true);
+    await shot('smoke-account-security-enabled.png');
+
+    const stagedMfa = await page.evaluate(async () => {
+      const response = await fetch('/api/changes', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Vantage-Client': 'web' }, body: JSON.stringify({ type: 'interface.description.set', payload: { name: 'eth2', description: 'MFA E2E protected change' } }) });
+      return { status: response.status, body: await response.json() };
+    });
+    assert.equal(stagedMfa.status, 201, JSON.stringify(stagedMfa.body));
+    await clearToasts();
+    // The change was staged via raw API in this step; reload so ChangesContext fetches the queue.
+    await page.goto(`${base}/`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('.stat-card');
+    const dock = page.locator('.change-dock');
+    await dock.waitFor({ timeout: 10000 });
+    await dock.getByRole('button', { name: '应用更改' }).click();
+    const mfaModal = page.locator('.modal', { hasText: '高风险操作 · 验证并应用' });
+    await mfaModal.waitFor();
+    assert.match(await mfaModal.innerText(), /身份验证器动态码/);
+    await mfaModal.locator('#changes-mfa-code').fill(totpCode(totpSecret, Date.now() + 30_000));
+    await mfaModal.getByRole('button', { name: '验证并应用', exact: true }).click();
+    await mfaModal.waitFor({ state: 'detached', timeout: 10000 });
+    const mfaBanner = page.locator('.confirm-banner');
+    await mfaBanner.waitFor({ timeout: 10000 });
+    assert.match(await mfaBanner.innerText(), /更改已生效，等待确认保留/);
+    await mfaBanner.getByRole('button', { name: '保留更改' }).click();
+    await mfaBanner.waitFor({ state: 'detached' });
+    const eth2Description = await page.evaluate(async () => {
+      const rows = await (await fetch('/api/interfaces', { credentials: 'same-origin' })).json();
+      return rows.find((item) => item.name === 'eth2')?.description;
+    });
+    assert.equal(eth2Description, 'MFA E2E protected change', 'TOTP-protected apply really changed router state and confirm needed no second code');
+    await clearToasts();
+  });
+
   await step('user administration: admin creates a least-privilege viewer, grant takes effect immediately, non-admin is denied the admin page', async () => {
     await clearToasts();
     await page.goto(`${base}/admin/users`, { waitUntil: 'networkidle' });
     await page.waitForSelector('.user-card');
-    assert.equal(await page.locator('.user-card').count(), 3);
+    assert.equal(await page.locator('.user-card').count(), 4, 'three seeded accounts plus the MFA-enrolled admin');
+    assert.match(await page.locator('.user-card[data-user="mfa-admin"]').innerText(), /已启用 MFA/);
     assert.match(await page.locator('.users-page').innerText(), /用户与权限/);
     await page.getByRole('button', { name: /新建用户/ }).first().click();
     await page.locator('#user-create-form').waitFor();
@@ -830,6 +949,9 @@ const step = async (name, fn) => {
       ['/vpn', '.vpn-panel'],
       ['/diagnostics', '.diag-tool-card'],
       ['/system', '.system-log-card'],
+      ['/account/security', '.account-security-page'],
+      ['/admin/users', '.users-denied'],
+      ['/admin/secrets', '.secrets-denied'],
     ];
     const overflow = [];
     for (const [route, selector] of mobileRoutes) {

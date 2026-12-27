@@ -1,16 +1,18 @@
 import { z } from 'zod';
-import type { ComposeServiceStatus, ComposeStack, ComposeStackData, ComposeStackStatus } from '../../shared/types';
+import type { ComposeServiceStatus, ComposeStack, ComposeStackData, ComposeStackStatus, ComposeValidationResult } from '../../shared/types';
 import { decryptSecret, encryptSecret, isEncryptedSecret, parseDataKey, type DataKey } from '../data-crypto';
 import { getKv, secureDatabaseFiles, setKv, type Db } from '../db';
 import type { ContainerSpec, DockerBackend, DockerSnapshot } from '../docker/backend';
 import { AppError, errorMessage } from '../errors';
 import type { AppConfig } from '../config';
 import { AsyncMutex } from '../mutex';
-import { composeSummary, parseComposeYaml, validateComposeDocument, type ComposeService, type ParsedCompose } from './compose';
+import { SECRET_NAME_PATTERN, SecretVault } from '../secret-vault';
+import { composeSummary, parseComposeYaml, type ComposeService, type ParsedCompose } from './compose';
 
 const STACKS_KEY = 'container.stacks.v1';
 const STACK_NAME = /^[a-z][a-z0-9-]{1,19}$/;
 const SAMPLE_PLACEHOLDERS = ['change-this-database-password', 'change-this-redis-password'] as const;
+const VALID_REFERENCE_SCAN = /\$\{SECRET:([a-z][a-z0-9_]{1,63})\}/g;
 
 export interface StoredStack {
   name: string;
@@ -38,9 +40,18 @@ function errorText(error: unknown): string {
   return errorMessage(error).slice(0, 240);
 }
 
-function assertNoSamplePlaceholders(parsed: ParsedCompose): void {
+interface EnvironmentOwner {
+  name: string;
+  environment: Record<string, string>;
+}
+
+function invalidValidation(error: string): ComposeValidationResult {
+  return { valid: false, name: null, services: [], networks: [], volumes: [], warnings: [], secretRefs: [], error };
+}
+
+function assertNoSamplePlaceholders(services: readonly EnvironmentOwner[], source: 'raw' | 'resolved'): void {
   const affected: string[] = [];
-  for (const service of parsed.services) {
+  for (const service of services) {
     for (const [key, value] of Object.entries(service.environment)) {
       if (SAMPLE_PLACEHOLDERS.some((placeholder) => value.includes(placeholder))) {
         affected.push(`服务 ${service.name} 的环境变量 ${key}`);
@@ -48,9 +59,12 @@ function assertNoSamplePlaceholders(parsed: ParsedCompose): void {
       }
     }
   }
-  if (affected.length > 0) {
+  if (affected.length === 0) return;
+  if (source === 'raw') {
     throw new AppError(400, 'VALIDATION_ERROR', `${affected.join('、')} 仍包含示例占位密码，请先修改为强密码后再部署（不要使用 change-this-database-password 或 change-this-redis-password）。`);
   }
+  // Never echo resolved values: a vault secret may itself be the rejected placeholder.
+  throw new AppError(400, 'VALIDATION_ERROR', `${affected.join('、')} 经密钥库解析后仍包含示例占位密码，请更换为强密码后再部署。`);
 }
 
 /** Native multi-container stack orchestrator over the Podman-compatible backend. Compose is never passed to a host shell. */
@@ -59,7 +73,12 @@ export class StacksService {
   private readonly mutex = new AsyncMutex();
   private readonly dataKey: DataKey | null;
 
-  constructor(private readonly backend: DockerBackend, private readonly db: Db, private readonly config: AppConfig) {
+  constructor(
+    private readonly backend: DockerBackend,
+    private readonly db: Db,
+    private readonly config: AppConfig,
+    private readonly vault: SecretVault = new SecretVault(db, config),
+  ) {
     this.dataKey = parseDataKey(this.config.vantageDataKey);
     this.stacks = this.load();
   }
@@ -106,10 +125,122 @@ export class StacksService {
     if (this.config.dbPath !== ':memory:') secureDatabaseFiles(this.config.dbPath);
   }
 
-  validate(input: unknown): ReturnType<typeof validateComposeDocument> {
+  private collectReferences(parsed: ParsedCompose): string[] {
+    const names = new Set<string>();
+    for (const service of parsed.services) {
+      for (const value of Object.values(service.environment)) {
+        for (const name of this.vault.extractReferences(value)) names.add(name);
+      }
+    }
+    return [...names].sort();
+  }
+
+  validate(input: unknown): ComposeValidationResult {
     const body = z.object({ name: z.string().max(40), composeYaml: z.string().max(131_072) }).strict().safeParse(input);
-    if (!body.success) return { valid: false, name: null, services: [], networks: [], volumes: [], warnings: [], error: body.error.issues[0]?.message ?? '校验参数无效。' };
-    return validateComposeDocument(body.data.composeYaml, body.data.name);
+    if (!body.success) return invalidValidation(body.error.issues[0]?.message ?? '校验参数无效。');
+    try {
+      const parsed = parseComposeYaml(body.data.composeYaml, body.data.name);
+      const secretRefs = this.collectReferences(parsed);
+      const result = composeSummary(parsed, secretRefs);
+      if (secretRefs.length > 0) {
+        if (!this.vault.available()) {
+          result.warnings.push(`密钥库不可用：未配置有效的 VANTAGE_DATA_KEY，无法解析引用的密钥 ${secretRefs.join('、')}；部署前请配置数据加密密钥并定义这些密钥。`);
+        } else {
+          for (const name of secretRefs) {
+            if (!this.vault.has(name)) result.warnings.push(`引用的密钥 ${name} 尚未在密钥库中定义。`);
+          }
+        }
+      }
+      return result;
+    } catch (error) {
+      if (error instanceof AppError) return invalidValidation(error.message);
+      return invalidValidation('Compose 校验失败。');
+    }
+  }
+
+  /** Resolves `${SECRET:name}` in environment values only. The returned copies are ephemeral and never persisted. */
+  private resolveEnvironments(parsed: ParsedCompose): Map<string, Record<string, string>> {
+    const resolved = new Map<string, Record<string, string>>();
+    for (const service of parsed.services) {
+      const environment: Record<string, string> = {};
+      for (const [key, value] of Object.entries(service.environment)) {
+        const references = this.vault.extractReferences(value);
+        environment[key] = references.length > 0 ? this.vault.resolveReferences(value) : value;
+      }
+      resolved.set(service.name, environment);
+    }
+    return resolved;
+  }
+
+  private resolvedOwners(parsed: ParsedCompose, resolved: Map<string, Record<string, string>>): EnvironmentOwner[] {
+    return parsed.services.map((service) => ({ name: service.name, environment: resolved.get(service.name) ?? {} }));
+  }
+
+  /** Secret values are only gathered on the error path to scrub backend messages before persistence/throw. */
+  private resolvedSecretValues(parsed: ParsedCompose, resolved: Map<string, Record<string, string>>): string[] {
+    const values = new Set<string>();
+    try {
+      for (const service of parsed.services) {
+        for (const [key, raw] of Object.entries(service.environment)) {
+          if (!raw.includes('${SECRET:')) continue;
+          for (const name of this.vault.extractReferences(raw)) {
+            values.add(this.vault.resolveReferences(`\${SECRET:${name}}`));
+          }
+          const full = resolved.get(service.name)?.[key];
+          if (full) values.add(full);
+        }
+      }
+    } catch {
+      // Resolution already succeeded before creation; never mask the original create failure here.
+    }
+    return [...values].filter((value) => value.length > 0).sort((left, right) => right.length - left.length);
+  }
+
+  private scrubSecretValues(text: string, secrets: readonly string[]): string {
+    let result = text;
+    for (const secret of secrets) result = result.split(secret).join('<redacted-secret>');
+    return result;
+  }
+
+  /** Sorted stack names whose stored raw definitions reference the given vault secret. Never returns values. */
+  namesUsingSecret(name: string): string[] {
+    if (!SECRET_NAME_PATTERN.test(name)) return [];
+    return this.secretReferences()[name] ?? [];
+  }
+
+  /** Map of vault secret name to sorted stack names, derived only from stored raw Compose definitions. */
+  secretReferences(): Record<string, string[]> {
+    const bySecret = new Map<string, Set<string>>();
+    for (const stored of this.stacks) {
+      let parsed: ParsedCompose;
+      try {
+        parsed = this.parseStored(stored);
+      } catch {
+        continue;
+      }
+      const stackRefs = new Set<string>();
+      for (const service of parsed.services) {
+        for (const value of Object.values(service.environment)) {
+          try {
+            for (const name of this.vault.extractReferences(value)) stackRefs.add(name);
+          } catch {
+            // Stored definitions were validated on write; keep legacy/malformed values from hiding valid references.
+            for (const match of value.matchAll(VALID_REFERENCE_SCAN)) stackRefs.add(match[1]!);
+          }
+        }
+      }
+      for (const name of stackRefs) {
+        let stacks = bySecret.get(name);
+        if (!stacks) {
+          stacks = new Set<string>();
+          bySecret.set(name, stacks);
+        }
+        stacks.add(stored.name);
+      }
+    }
+    const result: Record<string, string[]> = {};
+    for (const name of [...bySecret.keys()].sort()) result[name] = [...bySecret.get(name)!].sort();
+    return result;
   }
 
   private requireStored(name: string): StoredStack {
@@ -208,12 +339,12 @@ export class StacksService {
     }
   }
 
-  private serviceSpec(parsed: ParsedCompose, service: ComposeService): ContainerSpec {
+  private serviceSpec(parsed: ParsedCompose, service: ComposeService, environment: Record<string, string>): ContainerSpec {
     const volumeNames = service.volumes.map((volume) => ({ name: actualVolume(parsed.name, volume.source), mountPath: volume.target }));
     return {
       name: containerName(parsed.name, service.name),
       image: service.image,
-      env: service.environment,
+      env: { ...environment },
       ports: service.ports.map((port, index) => ({ name: `port-${index + 1}`, hostPort: port.hostPort, containerPort: port.containerPort, protocol: port.protocol, hostIp: port.hostIp })),
       volumes: volumeNames,
       labels: {
@@ -241,7 +372,7 @@ export class StacksService {
     }
   }
 
-  private async createResources(stored: StoredStack, parsed: ParsedCompose): Promise<void> {
+  private async createResources(stored: StoredStack, parsed: ParsedCompose, resolved: Map<string, Record<string, string>>): Promise<void> {
     const snapshot = await this.backend.snapshot();
     this.validateAgainstEngine(parsed, snapshot, true);
     const createdNetworks: string[] = [];
@@ -263,13 +394,21 @@ export class StacksService {
         }
       }
       for (const service of parsed.services) {
-        const container = await this.backend.createAndStart(this.serviceSpec(parsed, service));
+        const environment = resolved.get(service.name) ?? {};
+        const container = await this.backend.createAndStart(this.serviceSpec(parsed, service, environment));
         createdContainers.push(container.id);
       }
     } catch (error) {
       await this.cleanupCreated(createdContainers, createdVolumes, createdNetworks);
-      if (error instanceof AppError) throw error;
-      throw new AppError(502, 'STACK_DEPLOY_FAILED', `Compose 栈部署失败，已回滚本次创建的容器与资源：${errorText(error)}`);
+      // Backend/engine messages must never persist or return resolved vault values.
+      const secrets = this.resolvedSecretValues(parsed, resolved);
+      if (error instanceof AppError) {
+        const safeMessage = this.scrubSecretValues(error.message, secrets);
+        if (safeMessage !== error.message) throw new AppError(error.status, error.code, safeMessage);
+        throw error;
+      }
+      const safeDetail = this.scrubSecretValues(errorMessage(error), secrets).slice(0, 240);
+      throw new AppError(502, 'STACK_DEPLOY_FAILED', `Compose 栈部署失败，已回滚本次创建的容器与资源：${safeDetail}`);
     }
   }
 
@@ -283,11 +422,13 @@ export class StacksService {
     const { name, description = '', composeYaml } = parsedInput.data;
     if (this.stacks.some((item) => item.name === name)) throw new AppError(409, 'STACK_EXISTS', `Compose 栈 ${name} 已存在；请编辑后重新部署或先下线。`);
     const parsed = parseComposeYaml(composeYaml, name);
-    assertNoSamplePlaceholders(parsed);
+    assertNoSamplePlaceholders(parsed.services, 'raw');
+    const resolved = this.resolveEnvironments(parsed);
+    assertNoSamplePlaceholders(this.resolvedOwners(parsed, resolved), 'resolved');
     const now = Date.now();
     const stored: StoredStack = { name, description, composeYaml, createdAt: now, updatedAt: now, lastError: null };
     try {
-      await this.createResources(stored, parsed);
+      await this.createResources(stored, parsed, resolved);
     } catch (error) {
       stored.lastError = errorText(error);
       if (!this.stacks.some((item) => item.name === name)) {
@@ -310,14 +451,17 @@ export class StacksService {
     const body = redeploySchema.safeParse(input);
     if (!body.success) throw new AppError(400, 'VALIDATION_ERROR', body.error.issues[0]?.message ?? '重新部署参数无效。');
     const parsed = parseComposeYaml(body.data.composeYaml, name);
-    assertNoSamplePlaceholders(parsed);
+    assertNoSamplePlaceholders(parsed.services, 'raw');
+    // Resolve and validate all vault references before touching the running containers.
+    const resolved = this.resolveEnvironments(parsed);
+    assertNoSamplePlaceholders(this.resolvedOwners(parsed, resolved), 'resolved');
     await this.removeStackContainers(name);
     stored.composeYaml = body.data.composeYaml;
     if (body.data.description !== undefined) stored.description = body.data.description;
     stored.updatedAt = Date.now();
     stored.lastError = null;
     try {
-      await this.createResources(stored, parsed);
+      await this.createResources(stored, parsed, resolved);
     } catch (error) {
       stored.lastError = errorText(error);
       this.save();

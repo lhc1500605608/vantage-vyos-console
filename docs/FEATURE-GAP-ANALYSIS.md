@@ -49,7 +49,14 @@
 - 商店品牌升级为 **Docker 商店**，仍运行在 Podman-first 适配器；模板增加镜像本地就绪/体积、应用健康/离线状态。
 - Podman 管理页新增已知存储占用（镜像/可写层/卷）、可回收估算、引擎未报告标记、容器 health/writableBytes，以及管理员手动拉取公开镜像的异步进度弹窗。
 - 新增原生 **Compose 栈**：安全 YAML 子集、3 个示例、校验、依赖顺序部署、失败回滚、服务健康在线、启停/重启、重新部署保留卷、下线保留/删除卷、栈级审计。详见 [DOCKER-STORE-COMPOSE.md](DOCKER-STORE-COMPOSE.md)。
-- 仍未做：私有 registry 凭据、远端签名仓库、Compose build/secrets/configs 与宿主 bind 的可选授权、真实 Podman 环境验收。
+- 仍未做：私有 registry 凭据、远端签名仓库、Compose build/configs 与宿主 bind 的可选授权、真实 Podman 环境验收。
+
+### 2.4 第二阶段：Secrets Vault、TOTP MFA 与部署模板（2026-12-27）
+
+- 落地独立 AES-256-GCM Secrets Vault、只写 UI/API、`${SECRET:name}` 部署/重部署内存注入、轮换与防误删；Compose YAML 保持引用。
+- 落地 RFC 6238 TOTP：加密密钥、单次防重放挑战登录、高风险 Apply 再验证、管理员重置/引导密码轮换恢复；E2E 已实际启用、退出、挑战登录并应用真实配置变更。
+- 新增 rootless Podman、Caddy/Nginx 独立域名 HTTPS 与 systemd 最小权限模板（静态运维起点，未在真实生产代理加载）。
+- 仍未做：恢复码/WebAuthn、强制全员 MFA 策略、OIDC/SSO、外部 KMS/HashiCorp Vault、自动密钥轮换；多行 PEM 在 Vault 页的输入目前为单行只写框（API 支持换行）。详见 [PHASE2-SECURITY.md](PHASE2-SECURITY.md)。
 
 ## 3. 尚未实现 / 不应伪装的能力
 

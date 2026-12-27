@@ -5,7 +5,7 @@
 - **授权与边界**：用户明确要求在本机测试环境进行虚拟攻防。红队只访问分配给自己的 `127.0.0.1` demo 端口；蓝队只做只读源码审查或在专属 demo 端口验证防护。未对生产网络、真实路由器 `172.27.47.200` 的 live 实例或外部主机发起攻击流量。所有测试数据位于可丢弃的临时数据库。未进行大规模 DoS、持久化破坏或外网回连；XSS 证明只用无害的本地标记，不使用真实恶意载荷。
 - **子代理分工**：`red-api`（灰盒 API 渗透）、`red-web`（无头 Chrome 客户端攻防）、`blue-code`（防守源码审查与补丁复审）、`blue-controls`（防护控制/审计/并发实测）。主代理负责环境隔离、复核、修复与回归。
 
-> **2026-12-27 后续整改（优先于下文历史残余描述）：** 外部 Gemini 审计档 VULN-01～12 与多用户细粒度授权已落地，当前基线为后端 **142/142**、E2E **16/16**、生产构建无 source map，并通过隔离 VyOS VM 真实 Podman/nftables/加密落盘/Linux 0600/0700 复验。逐项映射、实测证据与剩余边界见 [AUDIT-REMEDIATION.md](AUDIT-REMEDIATION.md)。下文保留首轮演练历史，其中“Cookie Path=/”“缺省非浏览器写请求可无自定义头”“单一管理员角色静态模型”“Compose 明文保存”等旧描述已被本次整改替代；MFA/OIDC/SSO 等中长期路线仍未实现。
+> **2026-12-27 后续整改（优先于下文历史残余描述）：** 外部 Gemini 审计档 VULN-01～12 与多用户细粒度授权已落地，当前基线为后端 **154/154**、E2E **17/17**、生产构建无 source map，并通过隔离 VyOS VM 真实 Podman/nftables/加密落盘/Linux 0600/0700 复验。逐项映射、实测证据与剩余边界见 [AUDIT-REMEDIATION.md](AUDIT-REMEDIATION.md)；随后已落地加密 Secrets Vault、TOTP MFA（挑战登录 + Apply 保护）与 rootless/独立域名 HTTPS 模板，见 [PHASE2-SECURITY.md](PHASE2-SECURITY.md)。MFA 为逐用户启用，不是强制全员策略；OIDC/SSO 等仍未实现。下文保留首轮演练历史，其中“Cookie Path=/”“缺省非浏览器写请求可无自定义头”“单一管理员角色静态模型”“Compose 明文保存”等旧描述已被本次整改替代；MFA/OIDC/SSO 等中长期路线仍未实现。
 
 ## 1. 结论
 

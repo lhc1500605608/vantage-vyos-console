@@ -14,9 +14,11 @@ export interface SessionUser {
   enabled: boolean;
   /** Effective fine-grained permissions; admins implicitly hold all of them. */
   permissions: Permission[];
+  /** Whether TOTP MFA is enabled. Optional for legacy literals; the server always populates it. */
+  mfaEnabled?: boolean;
 }
 
-/** Safe admin-facing user record. Never contains password hashes. */
+/** Safe admin-facing user record. Never contains password hashes or TOTP secrets. */
 export interface ManagedUser {
   id: number;
   username: string;
@@ -27,6 +29,7 @@ export interface ManagedUser {
   createdAt: number;
   updatedAt: number | null;
   sessionCount: number;
+  mfaEnabled: boolean;
 }
 
 export interface DemoAccount {
@@ -46,6 +49,67 @@ export interface Meta {
 export interface AuthInfo {
   user: SessionUser | null;
   mode: OperatingMode;
+  /** Present on a password-success response that still requires a TOTP code. */
+  mfaRequired?: boolean;
+  challengeToken?: string;
+  expiresAt?: number;
+}
+
+/** Response to POST /api/auth/login when the password was correct but a TOTP code is required. */
+export interface LoginChallenge {
+  mfaRequired: true;
+  challengeToken: string;
+  expiresAt: number;
+  mode: OperatingMode;
+}
+
+export type LoginResponse = AuthInfo | LoginChallenge;
+
+export interface MfaStatus {
+  available: boolean;
+  enabled: boolean;
+}
+
+export interface MfaSetupResult {
+  secret: string;
+  otpauthUri: string;
+  expiresAt: number;
+}
+
+export interface MfaEnableResult {
+  ok: true;
+  enabled: true;
+}
+
+export interface MfaDisableResult {
+  ok: true;
+  enabled: false;
+}
+
+// ── Independent encrypted Compose Secrets Vault ─────────────────────────────
+
+/** Safe metadata for a vault entry. Secret values and ciphertext are never part of this DTO. */
+export interface SecretMetadata {
+  name: string;
+  createdAt: number;
+  updatedAt: number;
+  createdBy: number | null;
+  updatedBy: number | null;
+}
+
+export interface SecretListResult {
+  available: boolean;
+  secrets: SecretMetadata[];
+}
+
+export interface SecretUpsertResult {
+  created: boolean;
+  secret: SecretMetadata;
+}
+
+export interface SecretDeleteResult {
+  ok: true;
+  name: string;
 }
 
 // ── Interfaces & overview ───────────────────────────────────────────────────
@@ -864,6 +928,8 @@ export interface ComposeValidationResult {
   networks: string[];
   volumes: string[];
   warnings: string[];
+  /** Sorted unique vault names referenced as `${SECRET:name}` in service environment values. */
+  secretRefs: string[];
   error: string | null;
 }
 

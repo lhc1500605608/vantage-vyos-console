@@ -235,7 +235,7 @@ WantedBy=multi-user.target
 - 网络诊断在实时模式由 Vantage 控制台主机执行，不是 VyOS 路由器本地 op-mode：Ping/Traceroute 依赖主机系统命令，结果受主机网络位置、防火墙、DNS 与路由影响，不能据此断言路由器本机视角一定相同。仅管理员/操作员可调用，输入严格限制为 IP/主机名，原生探测不调用 shell，结果写入审计。
 - 流量审计不是 DPI 引擎：它负责存储、检索、聚合、展示与导出归一化流记录；域名、应用识别、风险与情报命中依赖外部数据源。
 - 实时模式的规则状态（命中次数、字节、最近命中时间）不读取；显示为空或 `null`，不会模拟。
-- 认证为本地多用户账号 + 会话 Cookie（`Path=/api; HttpOnly; SameSite=Strict`）；管理员可通过 `/admin/users` 创建/停用用户、分配角色与细粒度容器/Compose/apply 授权。正常 live 重启保留自定义用户与会话，仅 demo→live 迁移清除旧演示账号。尚未提供 MFA、OIDC / LDAP / RADIUS 单点登录。实时模式至少 12 位引导管理员密码，公开示例占位串会被拒绝。攻防演练与后续整改见[安全审查报告](SECURITY-REVIEW.md)、[审计整改报告](AUDIT-REMEDIATION.md)。
+- 认证为本地多用户账号 + 会话 Cookie（`Path=/api; HttpOnly; SameSite=Strict`）；管理员可通过 `/admin/users` 创建/停用用户、分配角色与细粒度容器/Compose/apply 授权。正常 live 重启保留自定义用户与会话，仅 demo→live 迁移清除旧演示账号。已提供可选 TOTP MFA（`/account/security` 自助绑定；挑战登录与 MFA 保护的 Apply，依赖 `VANTAGE_DATA_KEY`）；尚未提供强制全员 MFA 策略、恢复码、OIDC / LDAP / RADIUS 单点登录。生产应要求所有管理员与具备 apply/deploy 权限的账号主动绑定，并用 [ROOTLESS-PODMAN.md](ROOTLESS-PODMAN.md) 与 `deploy/` 模板配置独立 HTTPS 域名。实时模式至少 12 位引导管理员密码，公开示例占位串会被拒绝。攻防演练与后续整改见[安全审查报告](SECURITY-REVIEW.md)、[审计整改报告](AUDIT-REMEDIATION.md)。
 - 仅对单一控制台事务提供应用前校验；未实现路由器级配置锁或与外部变更管理系统的分布式锁。
 - 未做多实例高可用：SQLite 与本地会话存储面向单实例部署。若需多副本，需要外置数据库与会话存储改造。
 
@@ -267,7 +267,7 @@ export PODMAN_HOST="unix://${XDG_RUNTIME_DIR}/podman/podman.sock"
 
 - Docker 商店 `/apps` 用 `imagePresent/imageSizeBytes` 对比引擎本地镜像，手动拉取 `POST /api/images/pull` 走同一 Podman 兼容 `/images/create` 流；只支持公开镜像，不含私有 registry 登录。拉取任务保存在内存，Vantage 重启不会恢复进度，但镜像由 Podman 持久化。真实网络耗时/失败取决于 registry、磁盘、架构和 rate limit。
 - Podman 管理 `/containers` 的占用来自实际引擎：Docker/Podman `/containers/json?size=1` 支持程度随版本而变，不支持时只把 `containersWritableKnown` 标 false；卷 UsageData 未报告时 UI 显示未知，合计仅指已知项。健康状态来自引擎 HEALTHCHECK/Status，不额外发任意 HTTP 探针。
-- Compose 栈 `/api/stacks` 原生调用 Podman 兼容适配器创建容器/网络/卷，不运行宿主 Compose CLI。实时部署会拉取缺失镜像并按依赖顺序启动；创建多个服务时等待拉取/启动可能超过默认30秒，配置足够大的 `CONTAINER_ENGINE_TIMEOUT_MS` 并先在隔离主机验证。Compose 定义（含 environment 中的密码）保存在 Vantage SQLite `container.stacks.v1`；强烈建议配置 `VANTAGE_DATA_KEY`，新保存的定义会以 AES-256-GCM `enc:v1` 加密，POSIX 下数据库/WAL/SHM 自动 `0600`、目录 `0700`。未配置 key 时为明文兼容；启用 key 前已有的明文页/WAL/备份不会自动擦除，应轮换旧秘密或重建库，密钥需独立备份且丢失不可恢复。默认下线保留命名卷，只有显式 `removeVolumes:true` 才删除。新安装/Compose 隐式端口默认只绑定 `127.0.0.1`；显式 `0.0.0.0` 在软路由上可能经 PREROUTING DNAT 绕过 VyOS INPUT，必须确认策略。示例占位密码未改会拒绝部署。真实 VM nftables 已验证回环绑定。实时路径已用隔离 VyOS VM 的 rootful Podman 5.8.8 验证拉取、真实健康检查、Compose 生命周期与删除修复；未在生产环境验证。真实 Podman 的兼容列表不返回 health 时，Vantage 会对带 `vantage.*` 标签的运行中容器补充 inspect。实时 CPU/内存仍不采集显示为未知，不伪造。
+- Compose 栈 `/api/stacks` 原生调用 Podman 兼容适配器创建容器/网络/卷，不运行宿主 Compose CLI。实时部署会拉取缺失镜像并按依赖顺序启动；创建多个服务时等待拉取/启动可能超过默认30秒，配置足够大的 `CONTAINER_ENGINE_TIMEOUT_MS` 并先在隔离主机验证。Compose 定义（含 environment 中的密码）保存在 Vantage SQLite `container.stacks.v1`；推荐改用独立 Secrets Vault `${SECRET:name}`，值只写不读且部署时才在内存解析，轮换后需 redeploy。Vault 与 TOTP 密钥同样依赖 `VANTAGE_DATA_KEY`（未配置时明确不可用，已启用 MFA 账号 fail-closed），详见 [PHASE2-SECURITY.md](PHASE2-SECURITY.md)。强烈建议配置 `VANTAGE_DATA_KEY`，新保存的定义会以 AES-256-GCM `enc:v1` 加密，POSIX 下数据库/WAL/SHM 自动 `0600`、目录 `0700`。未配置 key 时为明文兼容；启用 key 前已有的明文页/WAL/备份不会自动擦除，应轮换旧秘密或重建库，密钥需独立备份且丢失不可恢复。默认下线保留命名卷，只有显式 `removeVolumes:true` 才删除。新安装/Compose 隐式端口默认只绑定 `127.0.0.1`；显式 `0.0.0.0` 在软路由上可能经 PREROUTING DNAT 绕过 VyOS INPUT，必须确认策略。示例占位密码未改会拒绝部署。真实 VM nftables 已验证回环绑定。实时路径已用隔离 VyOS VM 的 rootful Podman 5.8.8 验证拉取、真实健康检查、Compose 生命周期与删除修复；未在生产环境验证。真实 Podman 的兼容列表不返回 health 时，Vantage 会对带 `vantage.*` 标签的运行中容器补充 inspect。实时 CPU/内存仍不采集显示为未知，不伪造。
 
 ### WireGuard（已对隔离 VyOS 2026.11 实测）
 

@@ -15,7 +15,7 @@ interface ChangesContextValue {
   refresh: (notifyPages?: boolean) => Promise<void>;
   stage: (input: ChangeInput) => Promise<ChangeRecord>;
   discard: (id: string) => Promise<ChangeRecord>;
-  apply: (id: string) => Promise<ChangeRecord>;
+  apply: (id: string, totpCode?: string) => Promise<ChangeRecord>;
   confirm: (id: string) => Promise<{ change: ChangeRecord; warnings: string[] }>;
 }
 
@@ -76,10 +76,14 @@ export function ChangesProvider({ children }: { children: ReactNode }) {
   );
 
   const apply = useCallback(
-    async (id: string) => {
+    async (id: string, totpCode?: string) => {
       setBusyId(id);
       try {
-        const result = await api<{ change: ChangeRecord }>(`/changes/${encodeURIComponent(id)}/apply`, { method: 'POST' });
+        const code = totpCode?.trim();
+        const result = await api<{ change: ChangeRecord }>(`/changes/${encodeURIComponent(id)}/apply`, {
+          method: 'POST',
+          body: code ? { totpCode: code } : {},
+        });
         await refresh(true);
         return result.change;
       } finally {

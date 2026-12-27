@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import {
   Badge,
+  ConfirmDialog,
   EmptyState,
   ErrorState,
   LoadingState,
@@ -223,7 +224,7 @@ function PermissionPicker({
 
 export function UsersPage() {
   useDocumentTitle('用户与权限');
-  const { user } = useAuth();
+  const { user, logout } = useAuth();
   const toast = useToast();
   const admin = user?.role === 'admin';
   const { data, error, loading, refreshing, refetch, setData } = useApi<{ users: ManagedUser[] }>('/admin/users', {
@@ -253,6 +254,11 @@ export function UsersPage() {
   const [resetError, setResetError] = useState<string | null>(null);
   const [resetBusy, setResetBusy] = useState(false);
   const resetBusyRef = useRef(false);
+
+  const [mfaTarget, setMfaTarget] = useState<ManagedUser | null>(null);
+  const [mfaError, setMfaError] = useState<string | null>(null);
+  const [mfaBusy, setMfaBusy] = useState(false);
+  const mfaBusyRef = useRef(false);
 
   const [statusBusy, setStatusBusy] = useState<Record<number, boolean>>({});
   const statusBusyRef = useRef<Set<number>>(new Set());
@@ -487,6 +493,50 @@ export function UsersPage() {
     }
   };
 
+  const openResetMfa = (target: ManagedUser) => {
+    if (!admin) return;
+    setMfaTarget(target);
+    setMfaError(null);
+  };
+
+  const closeResetMfa = () => {
+    if (mfaBusyRef.current) return;
+    setMfaTarget(null);
+    setMfaError(null);
+  };
+
+  const handleResetMfa = async () => {
+    const target = mfaTarget;
+    if (!admin || !target || mfaBusyRef.current) return;
+    mfaBusyRef.current = true;
+    setMfaBusy(true);
+    setMfaError(null);
+    const self = target.id === user?.id;
+    try {
+      await api<{ ok: boolean; id: number }>(`/admin/users/${target.id}/reset-mfa`, { method: 'POST' });
+      setMfaTarget(null);
+      setMfaError(null);
+      if (self) {
+        toast.info(`已重置当前账号“${target.username}”的 MFA，全部会话已撤销，请重新登录并重新绑定身份验证器。`, 'MFA 已重置');
+        await logout();
+        return;
+      }
+      applyUser({ ...target, mfaEnabled: false, sessionCount: 0 });
+      toast.success(
+        `已重置“${target.username}”的 MFA，原有绑定立即失效，全部现有会话已撤销；该用户下次登录后需重新绑定身份验证器。`,
+        'MFA 已重置',
+      );
+      refetch();
+    } catch (err) {
+      const message = errorMessage(err);
+      setMfaError(message);
+      toast.error(message, '重置 MFA 失败');
+    } finally {
+      mfaBusyRef.current = false;
+      setMfaBusy(false);
+    }
+  };
+
   const handleToggleStatus = async (target: ManagedUser, enabled: boolean) => {
     if (!admin || statusBusyRef.current.has(target.id)) return;
     statusBusyRef.current.add(target.id);
@@ -649,6 +699,7 @@ export function UsersPage() {
                             <h3 title={item.displayName}>{item.displayName}</h3>
                             <Badge tone={roleInfo.tone} dot>{roleInfo.label}</Badge>
                             {item.id === user?.id && <Badge tone="info">当前账号</Badge>}
+                            <Badge tone={item.mfaEnabled ? 'success' : 'neutral'} dot className="user-mfa-badge">{item.mfaEnabled ? '已启用 MFA' : '未启用'}</Badge>
                           </div>
                           <span className="user-handle mono" title={`用户名 @${item.username}`}>@{item.username}</span>
                         </div>
@@ -713,6 +764,16 @@ export function UsersPage() {
                           <button type="button" className="btn btn-ghost btn-sm" onClick={() => openReset(item)} aria-label={`重置用户 ${item.username} 的密码`}>
                             <KeyRound size={14} /> 重置密码
                           </button>
+                          {item.mfaEnabled && (
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm user-mfa-reset-btn"
+                              onClick={() => openResetMfa(item)}
+                              aria-label={`重置 MFA ${item.username}`}
+                            >
+                              <ShieldAlert size={14} /> 重置 MFA
+                            </button>
+                          )}
                         </div>
                         <div className="user-status-toggle">
                           <span>{toggling ? '正在更新…' : item.enabled ? '已启用' : '已停用'}</span>
@@ -988,6 +1049,36 @@ export function UsersPage() {
           </form>
         )}
       </Modal>
+
+      <ConfirmDialog
+        open={Boolean(mfaTarget)}
+        onClose={closeResetMfa}
+        title={mfaTarget ? `重置 MFA · ${mfaTarget.username}` : '重置 MFA'}
+        description={
+          mfaTarget
+            ? `将清除“${mfaTarget.displayName}”（@${mfaTarget.username}）的身份验证器绑定，并立即撤销该账号的全部 ${mfaTarget.sessionCount} 个现有会话。`
+            : undefined
+        }
+        confirmLabel="确认重置 MFA"
+        cancelLabel="取消"
+        tone="danger"
+        busy={mfaBusy}
+        onConfirm={() => void handleResetMfa()}
+      >
+        {mfaTarget && (
+          <div className="user-mfa-reset-body">
+            <Notice tone="warning" compact title="重置后该用户需要重新绑定身份验证器">
+              原有的 TOTP 绑定密钥立即失效，无法恢复或再次查看。该账号的全部现有会话会被强制退出；用户需使用密码重新登录，再前往“账户安全”重新生成绑定密钥并完成绑定，之后才能再次登录控制台。
+            </Notice>
+            {mfaTarget.id === user?.id && (
+              <Notice tone="danger" compact title="你正在重置当前登录账号">
+                提交后你自己的全部会话也会被撤销，需要立即重新登录并重新绑定身份验证器。如无必要，建议由其他管理员代为操作。
+              </Notice>
+            )}
+            {mfaError && <Notice tone="danger" compact title="重置 MFA 失败">{mfaError}</Notice>}
+          </div>
+        )}
+      </ConfirmDialog>
     </div>
   );
 }

@@ -371,11 +371,12 @@ export function parseComposeYaml(yamlText: string, stackName: string): ParsedCom
   return { name: stackName, services: ordered, networks: [...networkSpecs.values()], volumes: [...volumeNames], warnings: [...new Set(warnings)] };
 }
 
-export function composeSummary(parsed: ParsedCompose): ComposeValidationResult {
+export function composeSummary(parsed: ParsedCompose, secretRefs: readonly string[] = []): ComposeValidationResult {
   return {
     valid: true, name: parsed.name,
     services: parsed.services.map((service) => ({ name: service.name, image: service.image, ports: service.ports.length, dependsOn: service.dependsOn, hasHealthcheck: Boolean(service.healthcheck) })),
-    networks: parsed.networks.map((network) => network.name), volumes: parsed.volumes, warnings: parsed.warnings, error: null,
+    networks: parsed.networks.map((network) => network.name), volumes: parsed.volumes, warnings: [...parsed.warnings],
+    secretRefs: [...new Set(secretRefs)].sort(), error: null,
   };
 }
 
@@ -384,7 +385,7 @@ export function validateComposeDocument(yamlText: unknown, stackName: unknown): 
     if (typeof stackName !== 'string' || typeof yamlText !== 'string') bad('需要字符串类型的 name 与 composeYaml。');
     return composeSummary(parseComposeYaml(yamlText, stackName));
   } catch (error) {
-    if (error instanceof AppError) return { valid: false, name: null, services: [], networks: [], volumes: [], warnings: [], error: error.message };
-    return { valid: false, name: null, services: [], networks: [], volumes: [], warnings: [], error: 'Compose 校验失败。' };
+    if (error instanceof AppError) return { valid: false, name: null, services: [], networks: [], volumes: [], warnings: [], secretRefs: [], error: error.message };
+    return { valid: false, name: null, services: [], networks: [], volumes: [], warnings: [], secretRefs: [], error: 'Compose 校验失败。' };
   }
 }

@@ -17,7 +17,31 @@ CREATE TABLE IF NOT EXISTS users (
   role TEXT NOT NULL CHECK (role IN ('admin', 'operator', 'viewer')),
   created_at INTEGER NOT NULL,
   enabled INTEGER NOT NULL DEFAULT 1,
-  updated_at INTEGER
+  updated_at INTEGER,
+  totp_secret TEXT,
+  totp_pending_secret TEXT,
+  totp_pending_expires_at INTEGER,
+  totp_last_step INTEGER,
+  totp_enabled INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS mfa_challenges (
+  token_hash TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  ip TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_mfa_challenges_expires ON mfa_challenges(expires_at);
+
+CREATE TABLE IF NOT EXISTS vault_secrets (
+  name TEXT PRIMARY KEY,
+  ciphertext TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  created_by INTEGER,
+  updated_by INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
@@ -174,6 +198,11 @@ function migrateUserSchema(db: Db): void {
   const columns = new Set((db.prepare('PRAGMA table_info(users)').all() as { name: string }[]).map((column) => column.name));
   if (!columns.has('enabled')) db.exec('ALTER TABLE users ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1');
   if (!columns.has('updated_at')) db.exec('ALTER TABLE users ADD COLUMN updated_at INTEGER');
+  if (!columns.has('totp_secret')) db.exec('ALTER TABLE users ADD COLUMN totp_secret TEXT');
+  if (!columns.has('totp_pending_secret')) db.exec('ALTER TABLE users ADD COLUMN totp_pending_secret TEXT');
+  if (!columns.has('totp_pending_expires_at')) db.exec('ALTER TABLE users ADD COLUMN totp_pending_expires_at INTEGER');
+  if (!columns.has('totp_last_step')) db.exec('ALTER TABLE users ADD COLUMN totp_last_step INTEGER');
+  if (!columns.has('totp_enabled')) db.exec('ALTER TABLE users ADD COLUMN totp_enabled INTEGER NOT NULL DEFAULT 0');
 }
 
 /** First run of the fine-grained permission schema: materialize role defaults for pre-existing non-admin users. */

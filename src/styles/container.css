@@ -4785,3 +4785,1142 @@ code.apps-spec-image {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* ── Phase 2 · security evolution: TOTP MFA, account security, Secrets Vault ── */
+
+/* Login: TOTP second step */
+.login-totp-form {
+  gap: 13px;
+}
+
+.login-totp-intro {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 12px;
+  border-radius: 13px;
+  background: var(--accent-soft);
+  border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--ink);
+}
+
+.login-totp-icon {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--accent-strong);
+  box-shadow: var(--shadow-soft);
+}
+
+.login-totp-intro strong {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 730;
+  color: var(--ink);
+}
+
+.login-totp-intro p {
+  margin-top: 3px;
+  font-size: 11.5px;
+  line-height: 1.65;
+  color: var(--ink-soft);
+}
+
+.login-form .login-totp-input input {
+  height: 48px;
+  padding: 0 14px 0 39px;
+  font-family: var(--font-mono);
+  font-size: 18px;
+  font-weight: 650;
+  letter-spacing: 0.32em;
+}
+
+.login-form .login-totp-input input:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.login-totp-hint {
+  margin-top: -3px;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+
+.login-totp-hint strong {
+  font-family: var(--font-mono);
+  font-weight: 650;
+  color: var(--ink-soft);
+}
+
+.login-totp-back {
+  width: 100%;
+  height: 40px;
+  border-radius: 12px;
+}
+
+/* Account security page */
+.account-security-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.account-security-page > .page-head {
+  margin-bottom: 6px;
+}
+
+.account-security-page .notice {
+  margin-bottom: 0;
+}
+
+.account-security-card {
+  min-width: 0;
+  padding: 18px 20px;
+}
+
+.account-security-card p code,
+.account-security-page > .notice code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  font-family: var(--font-mono);
+  font-size: 0.94em;
+}
+
+.security-identity {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.account-security-avatar {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  flex-shrink: 0;
+  border-radius: 14px;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-size: 14px;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+}
+
+.account-security-identity {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.account-security-identity strong {
+  font-size: 15px;
+  font-weight: 750;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.account-security-identity span {
+  font-size: 11.5px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.mfa-card {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.mfa-card-head {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+}
+
+.mfa-card-icon,
+.secrets-card-icon {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.mfa-card-title {
+  flex: 1;
+  min-width: min(100%, 240px);
+}
+
+.mfa-card-title h2,
+.secrets-card-head h2,
+.secrets-list-title h2,
+.mfa-recovery-head h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 750;
+  letter-spacing: -0.015em;
+  line-height: 1.4;
+  color: var(--ink);
+}
+
+.mfa-card-title p,
+.mfa-recovery-head p {
+  margin-top: 4px;
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--muted);
+}
+
+.mfa-card-head > .badge {
+  flex-shrink: 0;
+}
+
+.mfa-enabled-panel,
+.mfa-setup-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.mfa-status-success {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 13px 14px;
+  border-radius: 13px;
+  color: var(--tone-success-fg);
+  background: var(--tone-success-bg);
+  border: 1px solid color-mix(in srgb, var(--tone-success-dot) 22%, transparent);
+}
+
+.mfa-status-success > svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.mfa-status-success strong {
+  display: block;
+  font-size: 13px;
+  font-weight: 750;
+}
+
+.mfa-status-success p {
+  margin-top: 3px;
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.mfa-disable-form,
+.mfa-enable-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.mfa-form-lead {
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--muted);
+}
+
+.mfa-form-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.mfa-code-input {
+  max-width: 240px;
+  font-family: var(--font-mono);
+  font-size: 17px;
+  font-weight: 650;
+  letter-spacing: 0.24em;
+}
+
+.mfa-setup-lead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 13px 14px;
+  border-radius: 13px;
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+}
+
+.mfa-setup-lead > div {
+  flex: 1;
+  min-width: min(100%, 260px);
+}
+
+.mfa-setup-lead strong {
+  display: block;
+  font-size: 13px;
+  font-weight: 730;
+  color: var(--ink);
+}
+
+.mfa-setup-lead p {
+  margin-top: 3px;
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--muted);
+}
+
+.mfa-setup-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.mfa-setup-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+  padding: 14px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--surface-soft);
+}
+
+.mfa-step-index {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 25px;
+  height: 25px;
+  border-radius: 9px;
+  background: var(--accent);
+  color: var(--primary-ink);
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.mfa-step-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 9px;
+  min-width: 0;
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--muted);
+}
+
+.mfa-step-body > p {
+  color: var(--muted);
+}
+
+.mfa-step-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+
+.mfa-step-title strong {
+  font-size: 13px;
+  font-weight: 740;
+  color: var(--ink);
+}
+
+.mfa-secret-timer {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.mfa-secret-timer code {
+  font-family: var(--font-mono);
+  font-weight: 650;
+  color: var(--ink-soft);
+}
+
+.mfa-secret-box {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+  padding: 12px 13px;
+  border-radius: 12px;
+  border: 1px dashed color-mix(in srgb, var(--accent) 40%, var(--line));
+  background: var(--surface);
+}
+
+.mfa-secret-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 7px;
+  font-size: 11.5px;
+  font-weight: 680;
+  color: var(--muted);
+}
+
+.mfa-secret-value {
+  display: block;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: var(--surface-tint);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.mfa-step-body .field-hint code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--surface-tint);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--ink-soft);
+}
+
+.mfa-uri-details {
+  min-width: 0;
+}
+
+.mfa-uri-details summary {
+  width: fit-content;
+  max-width: 100%;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--accent-strong);
+  cursor: pointer;
+  outline: none;
+}
+
+.mfa-uri-details summary:hover {
+  text-decoration: underline;
+}
+
+.mfa-uri-details summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: 6px;
+}
+
+.mfa-uri-row {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+  margin-top: 8px;
+  margin-bottom: 6px;
+}
+
+.mfa-uri-value {
+  flex: 1;
+  min-width: min(100%, 220px);
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--surface-tint);
+  color: var(--ink-soft);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.mfa-secret-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--tone-warning-fg);
+}
+
+.mfa-secret-warning svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.mfa-unavailable-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 12px 13px;
+  border-radius: 12px;
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+
+.mfa-unavailable-note svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--tone-warning-fg);
+}
+
+.mfa-unavailable-note code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--surface-tint);
+  font-family: var(--font-mono);
+  font-size: 0.95em;
+}
+
+.mfa-recovery {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.mfa-recovery-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+}
+
+.mfa-recovery-icon {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  background: var(--tone-info-bg);
+  color: var(--tone-info-fg);
+}
+
+.mfa-recovery-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-left: 18px;
+  list-style: disc;
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: var(--muted);
+}
+
+.mfa-recovery-list li::marker {
+  color: var(--accent);
+}
+
+.mfa-recovery-list strong {
+  color: var(--ink-soft);
+  font-weight: 700;
+}
+
+.mfa-recovery-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* Secrets Vault page */
+.secrets-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.secrets-page > .page-head {
+  margin-bottom: 6px;
+}
+
+.secrets-page .notice {
+  margin-bottom: 0;
+}
+
+.secrets-denied {
+  padding: 18px;
+}
+
+.secrets-guide .notice-body p + p {
+  margin-top: 5px;
+}
+
+.secrets-guide .notice-body p code {
+  white-space: nowrap;
+}
+
+.secrets-example {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--ink) 6%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--ink) 8%, transparent);
+  color: var(--ink-soft);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.65;
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.secrets-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 390px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.secrets-form-card,
+.secrets-list-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  padding: 18px 20px;
+}
+
+.secrets-card-head,
+.secrets-list-title {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  min-width: 0;
+}
+
+.secrets-card-head > div,
+.secrets-list-title > div {
+  min-width: 0;
+}
+
+.secrets-card-head p,
+.secrets-list-title p {
+  margin-top: 3px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+
+.secrets-form {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  min-width: 0;
+}
+
+.secrets-value-input {
+  letter-spacing: 0.04em;
+}
+
+.secrets-form-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.secrets-list-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.secrets-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-width: 0;
+}
+
+.secret-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  min-width: 0;
+  padding: 12px 13px;
+  border-radius: 13px;
+  border: 1px solid var(--line);
+  background: var(--surface-soft);
+}
+
+.secret-row-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 8px;
+  min-width: min(100%, 230px);
+}
+
+.secret-row-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+
+.secret-name {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 680;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.secret-row-top .badge {
+  flex-shrink: 0;
+}
+
+.secret-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  margin: 0;
+}
+
+.secret-meta > div {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.secret-meta dt {
+  font-size: 10.5px;
+  font-weight: 650;
+  color: var(--muted-2);
+}
+
+.secret-meta dd {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px 7px;
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--ink-soft);
+}
+
+.secret-meta time {
+  font-variant-numeric: tabular-nums;
+}
+
+.secret-actor {
+  font-size: 10.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.secret-used-by {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 8px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.secret-used-by .ctr-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.secret-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-left: auto;
+}
+
+.secret-actions .btn {
+  padding: 0 9px;
+}
+
+.secret-delete-btn {
+  color: var(--tone-danger-fg);
+}
+
+.secret-delete-btn:hover:not(:disabled) {
+  color: var(--tone-danger-fg);
+  background: var(--tone-danger-bg);
+}
+
+.secrets-empty {
+  padding: 8px 0 4px;
+}
+
+.secret-delete-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--muted);
+}
+
+.secret-delete-target {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 11px;
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.secret-delete-target code {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 680;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.secret-delete-stacks {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.secret-delete-stacks > span {
+  font-size: 11px;
+  font-weight: 680;
+  color: var(--tone-warning-fg);
+}
+
+.secret-delete-stacks .ctr-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+/* Change apply: TOTP prompt */
+.change-mfa-indicator {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 11px;
+  padding: 9px 11px;
+  border-radius: 11px;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--tone-success-fg);
+  background: var(--tone-success-bg);
+  border: 1px solid color-mix(in srgb, var(--tone-success-dot) 20%, transparent);
+}
+
+.change-mfa-indicator > svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.change-mfa-indicator strong {
+  display: block;
+  font-weight: 730;
+}
+
+.changes-mfa {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px 13px;
+  border-radius: 13px;
+  background: var(--surface-soft);
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line));
+}
+
+.changes-mfa-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+}
+
+.changes-mfa-icon {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.changes-mfa-head strong {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 740;
+  color: var(--ink);
+}
+
+.changes-mfa-head p {
+  margin-top: 2px;
+  font-size: 11.5px;
+  line-height: 1.65;
+  color: var(--muted);
+}
+
+.changes-mfa .field {
+  gap: 5px;
+}
+
+.changes-mfa-input {
+  max-width: 210px;
+  height: 44px;
+  font-family: var(--font-mono);
+  font-size: 18px;
+  font-weight: 650;
+  letter-spacing: 0.28em;
+}
+
+.changes-mfa-error {
+  padding: 8px 10px;
+  border-radius: 9px;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--tone-danger-fg);
+  background: var(--tone-danger-bg);
+  border: 1px solid color-mix(in srgb, var(--tone-danger-dot) 19%, transparent);
+}
+
+/* Compose editor: secret reference help & validation chips */
+.compose-secrets-help {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+  padding: 11px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface-soft);
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--muted);
+}
+
+.compose-secrets-help-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 7px;
+}
+
+.compose-secrets-help-head > svg {
+  flex-shrink: 0;
+  color: var(--accent-strong);
+}
+
+.compose-secrets-help-head strong {
+  font-size: 12px;
+  font-weight: 730;
+  color: var(--ink);
+}
+
+.compose-secrets-help-head code {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--surface-tint);
+  color: var(--ink-soft);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+
+.compose-secrets-help p code,
+.compose-secret-refs code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--surface-tint);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--ink-soft);
+  overflow-wrap: anywhere;
+}
+
+.compose-secrets-help-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11.5px;
+}
+
+.compose-secrets-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 680;
+  color: var(--accent-strong);
+  text-decoration: none;
+}
+
+.compose-secrets-link:hover {
+  text-decoration: underline;
+}
+
+.compose-secrets-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: 6px;
+}
+
+.compose-secret-refs {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.compose-secret-refs-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 6px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink-soft);
+}
+
+.compose-secret-refs-head > svg {
+  flex-shrink: 0;
+  color: var(--accent-strong);
+}
+
+.compose-secret-refs-head em {
+  font-style: normal;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.compose-secret-refs .ctr-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.compose-secret-chip {
+  overflow-wrap: anywhere;
+}
+
+.compose-secret-refs p {
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+
+/* Users page: MFA status & reset */
+.user-mfa-badge {
+  font-variant-numeric: tabular-nums;
+}
+
+.user-mfa-reset-btn {
+  color: var(--tone-danger-fg);
+}
+
+.user-mfa-reset-btn:hover:not(:disabled) {
+  color: var(--tone-danger-fg);
+  background: var(--tone-danger-bg);
+}
+
+.user-mfa-reset-body {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin-top: 12px;
+}
+
+@media (max-width: 980px) {
+  .secrets-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 640px) {
+  .account-security-card,
+  .secrets-form-card,
+  .secrets-list-card {
+    padding: 14px;
+  }
+
+  .mfa-setup-step {
+    gap: 9px;
+    padding: 12px;
+  }
+
+  .mfa-setup-lead {
+    align-items: flex-start;
+  }
+
+  .mfa-setup-lead .btn,
+  .mfa-form-actions .btn {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .mfa-secret-value {
+    font-size: 13px;
+    letter-spacing: 0.05em;
+  }
+
+  .mfa-uri-row .btn {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .secret-row {
+    padding: 11px;
+  }
+
+  .secret-actions {
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .secret-actions .btn,
+  .secrets-form-actions .btn {
+    flex: 1;
+    justify-content: center;
+  }
+
+  .changes-mfa-input {
+    max-width: none;
+    width: 100%;
+  }
+
+  .compose-secrets-help {
+    padding: 10px;
+  }
+}

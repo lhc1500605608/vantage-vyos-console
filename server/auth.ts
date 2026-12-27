@@ -45,6 +45,7 @@ interface StoredUserRow {
   display_name: string;
   role: Role;
   enabled: number;
+  totp_enabled?: number;
 }
 
 export function loadUserPermissions(db: Db, userId: number, role: Role): Permission[] {
@@ -76,7 +77,7 @@ export function seedUsers(db: Db, config: AppConfig, migratedFromDemo = false): 
         db.prepare('DELETE FROM users').run();
       }
       const existing = db
-        .prepare('SELECT id, username, password_hash, display_name, role, enabled FROM users WHERE username = ?')
+        .prepare('SELECT id, username, password_hash, display_name, role, enabled, totp_enabled FROM users WHERE username = ?')
         .get(config.adminUser) as StoredUserRow | undefined;
       if (!existing) {
         db.prepare(
@@ -87,9 +88,16 @@ export function seedUsers(db: Db, config: AppConfig, migratedFromDemo = false): 
       }
       const passwordChanged = !verifyPassword(bootstrapPassword, existing.password_hash);
       if (passwordChanged) {
+        // Rotating DASHBOARD_ADMIN_PASSWORD is the documented recovery path for the bootstrap admin:
+        // it also clears MFA so a lost authenticator cannot lock the sole administrator out.
         db.prepare(
-          `UPDATE users SET password_hash = ?, display_name = ?, role = 'admin', enabled = 1, updated_at = ? WHERE id = ?`,
+          `UPDATE users
+           SET password_hash = ?, display_name = ?, role = 'admin', enabled = 1, updated_at = ?,
+               totp_secret = NULL, totp_pending_secret = NULL, totp_pending_expires_at = NULL,
+               totp_last_step = NULL, totp_enabled = 0
+           WHERE id = ?`,
         ).run(hashPassword(bootstrapPassword), '路由器管理员', now, existing.id);
+        db.prepare('DELETE FROM mfa_challenges WHERE user_id = ?').run(existing.id);
         revokeUserSessions(db, existing.id);
       } else if (existing.role !== 'admin' || existing.enabled !== 1) {
         db.prepare(`UPDATE users SET role = 'admin', enabled = 1, updated_at = ? WHERE id = ?`).run(now, existing.id);
@@ -118,6 +126,8 @@ export function seedUsers(db: Db, config: AppConfig, migratedFromDemo = false): 
         }
         continue;
       }
+      // Demo reseeding intentionally leaves all TOTP columns untouched so an enrolled built-in user
+      // keeps MFA across normal restarts; test isolation relies on fresh databases instead.
       db.prepare(
         `UPDATE users SET password_hash = ?, display_name = ?, role = ?, enabled = 1 WHERE id = ?`,
       ).run(hashPassword(account.password), account.displayName, account.role, existing.id);
@@ -148,7 +158,7 @@ export class AuthService {
 
   verifyCredentials(username: string, password: string): SessionUser | null {
     const row = this.db
-      .prepare('SELECT id, username, password_hash, display_name, role, enabled FROM users WHERE username = ?')
+      .prepare('SELECT id, username, password_hash, display_name, role, enabled, totp_enabled FROM users WHERE username = ?')
       .get(username) as StoredUserRow | undefined;
     if (!row) {
       verifyPassword(password, DUMMY_HASH);
@@ -163,6 +173,7 @@ export class AuthService {
       role: row.role,
       enabled: true,
       permissions: loadUserPermissions(this.db, row.id, row.role),
+      mfaEnabled: row.totp_enabled === 1,
     };
   }
 
@@ -190,18 +201,18 @@ export class AuthService {
     const tokenHash = hashToken(token);
     const row = this.db
       .prepare(
-        `SELECT u.id, u.username, u.display_name, u.role, u.enabled, s.expires_at
+        `SELECT u.id, u.username, u.display_name, u.role, u.enabled, u.totp_enabled, s.expires_at
          FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?`,
       )
       .get(tokenHash) as
-      | { id: number; username: string; display_name: string; role: Role; enabled: number; expires_at: number }
+      | { id: number; username: string; display_name: string; role: Role; enabled: number; totp_enabled: number; expires_at: number }
       | undefined;
     if (!row) return null;
     if (row.expires_at < Date.now() || row.enabled !== 1) {
       this.db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
       return null;
     }
-    // Grants are reloaded on every request so permission changes take effect immediately.
+    // Grants and MFA state are reloaded on every request so changes take effect immediately.
     return {
       id: row.id,
       username: row.username,
@@ -209,6 +220,7 @@ export class AuthService {
       role: row.role,
       enabled: true,
       permissions: loadUserPermissions(this.db, row.id, row.role),
+      mfaEnabled: row.totp_enabled === 1,
     };
   }
 

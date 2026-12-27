@@ -1,22 +1,24 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
 import {
   ArrowRight,
   Eye,
   EyeOff,
   FlaskConical,
+  KeyRound,
   LockKeyhole,
   Moon,
   ShieldCheck,
+  Smartphone,
   Sparkles,
   Sun,
   UserRound,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
-import { errorMessage } from '../api';
+import { ApiRequestError, errorMessage } from '../api';
 import { Notice, Spinner } from '../components/ui';
-import { roleLabel } from '../lib/format';
+import { formatCountdown, roleLabel } from '../lib/format';
 import type { Role } from '../../shared/types';
 import { safeInternalPath } from '../../shared/navigation';
 
@@ -162,8 +164,13 @@ function LoginShowcase() {
 
 const ROLE_ACCENTS: Record<Role, string> = { admin: 'admin', operator: 'operator', viewer: 'viewer' };
 
+interface MfaChallengeState {
+  token: string;
+  expiresAt: number;
+}
+
 export function LoginPage() {
-  const { user, meta, loading, loadError, login, reload } = useAuth();
+  const { user, meta, loading, loadError, login, completeMfaLogin, reload } = useAuth();
   const toast = useToast();
   const location = useLocation();
   const [username, setUsername] = useState('');
@@ -171,7 +178,28 @@ export function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [challenge, setChallenge] = useState<MfaChallengeState | null>(null);
+  const [totpCode, setTotpCode] = useState('');
+  const [totpError, setTotpError] = useState<string | null>(null);
+  const [totpSubmitting, setTotpSubmitting] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+  const totpBusyRef = useRef(false);
+  const totpInputRef = useRef<HTMLInputElement>(null);
+  const usernameRef = useRef<HTMLInputElement>(null);
   const [theme, setTheme] = useState<'light' | 'dark'>(() => (document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'));
+
+  useEffect(() => {
+    if (!challenge) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [challenge]);
+
+  useEffect(() => {
+    if (!challenge) return;
+    const timer = window.setTimeout(() => totpInputRef.current?.focus(), 70);
+    return () => window.clearTimeout(timer);
+  }, [challenge]);
 
   const toggleTheme = () => {
     const next = theme === 'dark' ? 'light' : 'dark';
@@ -199,8 +227,18 @@ export function LoginPage() {
     setSubmitting(demoKey ?? 'form');
     setError(null);
     try {
-      const loggedIn = await login(name.trim(), secret);
-      toast.success(`欢迎回来，${loggedIn.displayName}。`, '登录成功');
+      const result = await login(name.trim(), secret);
+      if (result.status === 'mfa_required') {
+        // Drop the password from component state; only the opaque challenge is kept in memory.
+        setPassword('');
+        setShowPassword(false);
+        setTotpCode('');
+        setTotpError(null);
+        setNow(Date.now());
+        setChallenge({ token: result.challengeToken, expiresAt: result.expiresAt });
+        return;
+      }
+      toast.success(`欢迎回来，${result.user.displayName}。`, '登录成功');
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -212,6 +250,57 @@ export function LoginPage() {
     event.preventDefault();
     void doLogin(username, password);
   };
+
+  const backToCredentials = () => {
+    if (totpBusyRef.current) return;
+    setChallenge(null);
+    setTotpCode('');
+    setTotpError(null);
+    setPassword('');
+    setError(null);
+    window.setTimeout(() => usernameRef.current?.focus(), 70);
+  };
+
+  const handleTotpSubmit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!challenge || totpBusyRef.current) return;
+    if (Date.now() >= challenge.expiresAt) {
+      setTotpError('验证已超时，请返回登录重新输入用户名和密码。');
+      return;
+    }
+    const code = totpCode.trim();
+    if (!/^\d{6}$/.test(code)) {
+      setTotpError('请输入身份验证器中的 6 位数字动态码。');
+      totpInputRef.current?.focus();
+      return;
+    }
+    totpBusyRef.current = true;
+    setTotpSubmitting(true);
+    setTotpError(null);
+    try {
+      const loggedIn = await completeMfaLogin(challenge.token, code);
+      setChallenge(null);
+      setTotpCode('');
+      toast.success(`欢迎回来，${loggedIn.displayName}。`, '登录成功');
+    } catch (err) {
+      setTotpCode('');
+      if (err instanceof ApiRequestError && err.code === 'MFA_CHALLENGE_INVALID') {
+        setChallenge(null);
+        setTotpError(null);
+        setError('动态码验证已失效或过期，请重新输入用户名和密码登录。');
+        window.setTimeout(() => usernameRef.current?.focus(), 70);
+      } else {
+        setTotpError(errorMessage(err));
+        window.setTimeout(() => totpInputRef.current?.focus(), 40);
+      }
+    } finally {
+      totpBusyRef.current = false;
+      setTotpSubmitting(false);
+    }
+  };
+
+  const totpRemaining = challenge ? Math.max(0, challenge.expiresAt - now) : 0;
+  const totpExpired = Boolean(challenge && totpRemaining <= 0);
 
   return (
     <div className="login-page">
@@ -240,9 +329,15 @@ export function LoginPage() {
           </div>
 
           <div className="login-heading">
-            <div className="eyebrow">SECURE ACCESS</div>
-            <h2>登录控制台</h2>
-            <p>{meta?.mode === 'live' ? '当前为实时设备模式。请使用部署时配置的管理员账号登录。' : '进入 edge-gw-01 的网络运营工作台。'}</p>
+            <div className="eyebrow">{challenge ? 'TWO-FACTOR VERIFICATION · TOTP' : 'SECURE ACCESS'}</div>
+            <h2>{challenge ? '双因素验证' : '登录控制台'}</h2>
+            <p>
+              {challenge
+                ? '该账号已启用双因素认证（TOTP）。请输入身份验证器中显示的 6 位动态码以完成登录。'
+                : meta?.mode === 'live'
+                  ? '当前为实时设备模式。请使用部署时配置的管理员账号登录。'
+                  : '进入 edge-gw-01 的网络运营工作台。'}
+            </p>
           </div>
 
           {loading && (
@@ -261,7 +356,7 @@ export function LoginPage() {
             </Notice>
           )}
 
-          {!loading && !loadError && (
+          {!loading && !loadError && !challenge && (
             <>
               <form className="login-form" onSubmit={handleSubmit} noValidate>
                 <label className="field">
@@ -269,6 +364,7 @@ export function LoginPage() {
                   <span className="input-with-icon">
                     <UserRound size={16} />
                     <input
+                      ref={usernameRef}
                       data-autofocus
                       type="text"
                       name="username"
@@ -350,6 +446,73 @@ export function LoginPage() {
                 </div>
               )}
             </>
+          )}
+
+          {!loading && !loadError && challenge && (
+            <form className="login-form login-totp-form" onSubmit={(event) => void handleTotpSubmit(event)} noValidate>
+              <div className="login-totp-intro">
+                <span className="login-totp-icon" aria-hidden="true"><Smartphone size={18} /></span>
+                <div>
+                  <strong>身份验证器动态码</strong>
+                  <p>打开 Google Authenticator、Microsoft Authenticator 等身份验证器应用，输入为 Vantage 账号生成的 6 位动态码。动态码每 30 秒刷新一次，每个动态码仅可使用一次。</p>
+                </div>
+              </div>
+              <label className="field" htmlFor="login-totp-code">
+                <span className="field-label">6 位动态验证码</span>
+                <span className="input-with-icon login-totp-input">
+                  <KeyRound size={16} />
+                  <input
+                    ref={totpInputRef}
+                    id="login-totp-code"
+                    data-autofocus
+                    type="text"
+                    name="totp"
+                    value={totpCode}
+                    onChange={(event) => {
+                      setTotpCode(event.target.value.replace(/\D/g, '').slice(0, 6));
+                      if (totpError) setTotpError(null);
+                    }}
+                    placeholder="000000"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    maxLength={6}
+                    autoComplete="one-time-code"
+                    autoFocus
+                    spellCheck={false}
+                    autoCorrect="off"
+                    aria-describedby="login-totp-hint"
+                    aria-invalid={Boolean(totpError) || totpExpired}
+                    disabled={totpSubmitting || totpExpired}
+                  />
+                </span>
+              </label>
+              <p className="login-totp-hint" id="login-totp-hint">
+                {totpExpired ? (
+                  <>验证窗口已过期，请返回登录重新输入用户名和密码。</>
+                ) : (
+                  <>验证窗口剩余 <strong className="mono">{formatCountdown(totpRemaining)}</strong>；动态码或绑定密钥请勿透露给任何人。</>
+                )}
+              </p>
+
+              {totpExpired ? (
+                <div className="login-error" role="alert">
+                  验证已超时，请返回登录重新输入用户名和密码。
+                </div>
+              ) : totpError ? (
+                <div className="login-error" role="alert">
+                  {totpError}
+                </div>
+              ) : null}
+
+              <button type="submit" className="btn btn-primary login-submit" disabled={totpSubmitting || totpExpired}>
+                {totpSubmitting ? <Spinner size={16} /> : <ShieldCheck size={16} />}
+                {totpSubmitting ? '正在验证动态码…' : '验证并登录'}
+                {!totpSubmitting && <ArrowRight size={16} className="login-submit-arrow" />}
+              </button>
+              <button type="button" className="btn btn-secondary login-totp-back" onClick={backToCredentials} disabled={totpSubmitting}>
+                返回登录
+              </button>
+            </form>
           )}
 
           <div className="login-footnote">

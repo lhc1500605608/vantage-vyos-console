@@ -1,0 +1,47 @@
+# Vantage + container apps: separate HTTPS hostnames per trust boundary.
+# Replace example.internal with your real internal domain and validate with `caddy validate`.
+# This file is a deployment template; it is not loaded or executed by Vantage.
+
+{
+	email ops@example.internal
+	# Use an internal ACME CA / installed DNS challenge module if the hostnames are private.
+}
+
+# Console hostname. Do not reuse this hostname for container applications.
+vantage.example.internal {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:8787 {
+		# Preserve the original Host/port so Vantage's same-origin CSRF checks match.
+		header_up Host {http.request.host}
+		header_up X-Forwarded-Proto {scheme}
+		header_up X-Forwarded-Host {http.request.host}
+		transport http {
+			dial_timeout 5s
+			response_header_timeout 180s
+		}
+	}
+}
+
+# Example for a container UI bound to CONTAINER_DEFAULT_BIND_IP=127.0.0.1 host port 8082.
+# Each container gets its own hostname. Vantage session cookies use Path=/api, and container
+# applications should never be placed under the console hostname's /api path.
+files.example.internal {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:8082 {
+		header_up Host {http.request.host}
+		header_up X-Forwarded-Proto {scheme}
+		header_up X-Forwarded-Host {http.request.host}
+	}
+}
+
+# Matching Vantage .env (not environment variables for Caddy):
+#   HOST=127.0.0.1
+#   PORT=8787
+#   COOKIE_SECURE=true
+#   TRUST_PROXY=true
+#   CONTAINER_PUBLIC_HOST=vantage.example.internal
+#   VANTAGE_DATA_KEY=<32-byte random key; store outside database backups>
+#
+# VULN-11 note: Vantage rate limits key on the socket peer, so all clients reaching it through
+# this proxy share a bucket. Add per-client rate limiting at Caddy/your edge if exposed to many users,
+# restrict the origin port to this proxy, and keep CSRF_REQUIRE_HEADER=true.

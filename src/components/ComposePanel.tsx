@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { Link } from 'react-router-dom';
 import {
   Boxes,
   Download,
   FileText,
   HardDrive,
+  KeyRound,
   Network,
   Pencil,
   Play,
@@ -413,7 +415,7 @@ export function ComposePanel({ onCountChange }: ComposePanelProps) {
   return (
     <div className="compose-panel">
       <Notice tone="info" compact title="原生 Compose 安全子集 · 不调用宿主命令、不经 Shell">
-        Vantage 在受控容器后端上直接解析并编排 Compose 定义，不调用宿主 docker / podman compose 命令，也不经过 shell。仅支持 services（image / ports / environment / volumes / restart / command / entrypoint / healthcheck / depends_on / networks / labels）、命名卷与 bridge 网络；禁止 privileged、host 网络、宿主目录绑定与设备映射。栈定义与环境变量会存入 Vantage SQLite，请视为敏感运维配置。{simulated ? ' 当前为演示模式：部署、启停与下线只修改模拟状态，不操作真实容器。' : ''}
+        Vantage 在受控容器后端上直接解析并编排 Compose 定义，不调用宿主 docker / podman compose 命令，也不经过 shell。仅支持 services（image / ports / environment / volumes / restart / command / entrypoint / healthcheck / depends_on / networks / labels）、命名卷与 bridge 网络；禁止 privileged、host 网络、宿主目录绑定与设备映射。栈定义与环境变量会存入 Vantage SQLite，请视为敏感运维配置；environment 值可使用 {'${SECRET:名称}'} 引用密钥库，实际值仅在部署或重新部署时于内存中注入，不会写入 YAML。{simulated ? ' 当前为演示模式：部署、启停与下线只修改模拟状态，不操作真实容器。' : ''}
       </Notice>
 
       {!canReadYaml && (
@@ -911,6 +913,26 @@ export function ComposePanel({ onCountChange }: ComposePanelProps) {
               </Notice>
             )}
 
+            <div className="compose-secrets-help">
+              <div className="compose-secrets-help-head">
+                <KeyRound size={14} aria-hidden="true" />
+                <strong>Compose 密钥引用</strong>
+                <code className="mono">{'${SECRET:name}'}</code>
+              </div>
+              <p>
+                仅在服务的 <code>environment</code> 值中支持 <code>{'${SECRET:db_password}'}</code> 形式的引用，例如 <code>{'POSTGRES_PASSWORD: ${SECRET:db_password}'}</code>。名称需以小写字母开头，仅含小写字母、数字、下划线，长度 2–64。部署或重新部署时由服务端在内存中解析引用并注入环境变量，栈 YAML 中只保存引用、不保存明文；轮换密钥后需重新部署对应栈才会生效。前端不会读取或解析密钥值。
+              </p>
+              <div className="compose-secrets-help-foot">
+                {user?.role === 'admin' ? (
+                  <Link to="/admin/secrets" className="compose-secrets-link">
+                    <KeyRound size={13} aria-hidden="true" /> 前往密钥库创建、轮换或查看引用
+                  </Link>
+                ) : (
+                  <span>如需创建或轮换密钥，请联系管理员在“密钥库”中操作。</span>
+                )}
+              </div>
+            </div>
+
             {validation && validation.valid && (
               <div className="compose-validation is-valid" role="status" aria-live="polite">
                 <div className="compose-validation-head">
@@ -946,6 +968,21 @@ export function ComposePanel({ onCountChange }: ComposePanelProps) {
                     </div>
                   </div>
                 </div>
+                {(validation.secretRefs ?? []).length > 0 && (
+                  <div className="compose-secret-refs">
+                    <div className="compose-secret-refs-head">
+                      <KeyRound size={13} aria-hidden="true" />
+                      <span>引用的密钥库密钥</span>
+                      <em>{validation.secretRefs.length} 个</em>
+                    </div>
+                    <div className="ctr-chips">
+                      {validation.secretRefs.map((ref) => (
+                        <code key={ref} className="ctr-chip mono compose-secret-chip">{'${SECRET:' + ref + '}'}</code>
+                      ))}
+                    </div>
+                    <p>部署或重新部署时由服务端注入实际值；YAML 中只保存引用，此处不会显示密钥明文。</p>
+                  </div>
+                )}
                 {validation.warnings.length > 0 && (
                   <Notice tone="warning" compact>
                     <ul className="compose-warning-list">

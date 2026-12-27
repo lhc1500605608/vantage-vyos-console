@@ -16,6 +16,7 @@ import {
   History,
   LayoutDashboard,
   Layers,
+  LockKeyhole,
   LogOut,
   Menu,
   Moon,
@@ -94,7 +95,9 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       { to: '/diagnostics', label: '网络诊断', icon: Activity },
       { to: '/system', label: '系统与变更', icon: Settings2 },
+      { to: '/account/security', label: '账户安全', icon: ShieldCheck },
       { to: '/admin/users', label: '用户与权限', icon: UserCog, adminOnly: true },
+      { to: '/admin/secrets', label: '密钥库', icon: LockKeyhole, adminOnly: true },
     ],
   },
 ];
@@ -116,6 +119,8 @@ const SEARCH_PAGES: { path: string; title: string; group: string; icon: LucideIc
   { path: '/diagnostics', title: '网络诊断', group: '系统', icon: Activity, keywords: 'diagnostics ping traceroute tracert dns nslookup tcp port 排障 丢包 延迟 解析 端口探测 wol wake-on-lan 网络唤醒' },
   { path: '/system', title: '系统与变更', group: '系统', icon: Settings2, keywords: 'system settings config change history 系统 配置 审计日志 变更' },
   { path: '/admin/users', title: '用户与权限', group: '系统', icon: UserCog, keywords: 'user users permission permissions role account admin operator viewer 用户 用户管理 权限 授权 账号 角色 管理员 操作员 访客 rbac access', adminOnly: true },
+  { path: '/account/security', title: '账户安全', group: '系统', icon: ShieldCheck, keywords: 'account security mfa totp 2fa 双因素 多因素 身份验证器 动态码 两步验证 authenticator 账户安全 安全设置' },
+  { path: '/admin/secrets', title: '密钥库', group: '系统', icon: LockKeyhole, keywords: 'secret vault compose password aes 密钥库 密钥 密文 加密 环境变量 凭据 密码 轮换', adminOnly: true },
 ];
 
 function BrandMark() {

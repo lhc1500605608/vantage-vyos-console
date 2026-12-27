@@ -50,7 +50,8 @@ const state = await (await fetch('/api/changes', { credentials: 'same-origin' })
 | `GET /api/health` | 公开 | `{status:"ok",mode}`，不返回敏感配置 |
 | `GET /api/meta` | 公开 | 产品版本与模式；demo 仅列出仍使用内置公开值的演示账号 |
 | `GET /api/auth/me` | 公开 | `{user:null}` 或当前会话用户与模式 |
-| `POST /api/auth/login` | 公开 | 登录并签发随机会话 Cookie；受分层登录限流保护 |
+| `POST /api/auth/login` | 公开 | 无 MFA 用户返回 `AuthInfo {user,mode}` 并签发会话 Cookie；已启用 TOTP 且密码正确返回 `LoginChallenge {mfaRequired:true,challengeToken,expiresAt,mode}` 且绝不签发会话；受分层登录限流保护 |
+| `POST /api/auth/login/totp` | 公开+CSRF头 | `{challengeToken,code}`，成功签发会话返回 `AuthInfo`；错误码/重放 `401 MFA_INVALID_CODE`，挑战无效/过期/用完 `401 MFA_CHALLENGE_INVALID`；无/错密钥 `503 MFA_UNAVAILABLE` fallback 禁止 |
 | `POST /api/auth/logout` | 公开 | 删除当前会话并清除 Cookie |
 | `GET /api/overview?range=1h\|24h` | 已登录 | 概览、接口摘要、流量曲线、健康与风险信息；未采集值返回 `null`/空 |
 | `GET /api/interfaces` | 已登录 | 接口列表 |
@@ -65,6 +66,28 @@ const state = await (await fetch('/api/changes', { credentials: 'same-origin' })
 | `GET /api/changes` | 已登录 | `{staged,pendingConfirm,history,confirmSeconds}`，不含内部 action/snapshot |
 | `GET /api/audit/settings` | 已登录 | 保留期、域名采集与采集器启用状态 |
 | `PUT /api/audit/settings` | admin / operator | `{"retentionDays":7\|30\|90,"captureDomains":boolean}`，至少一项 |
+
+### 1.1 TOTP MFA 自助、Secrets Vault 与受保护 Apply
+
+完整模型、密钥恢复与部署说明见 [PHASE2-SECURITY.md](PHASE2-SECURITY.md)。下列写接口均须 `X-Vantage-Client: web`，非管理员访问管理员接口403并入审计。
+
+| 方法与路径 | 权限 | 说明 |
+| --- | --- | --- |
+| `GET /api/auth/mfa` | 已登录 | `{available,enabled}`；`available` 取决于有效 `VANTAGE_DATA_KEY` |
+| `POST /api/auth/mfa/setup` | 已登录 | 生成 pending 密钥，返回 `{secret,otpauthUri,expiresAt}` 仅一次；明文不落库/审计；已启用409，无密钥503 |
+| `POST /api/auth/mfa/enable` | 已登录 | `{code}` 校验 pending 并启用；成功 `{ok:true,enabled:true}`；当前码步被消费 |
+| `POST /api/auth/mfa/disable` | 已登录 | `{password,code}`；清 MFA/挑战，保留当前会话 |
+| `POST /api/admin/users/:id/reset-mfa` | admin | 清目标 TOTP、pending、挑战并撤销其全部会话；返回 `{ok:true,id}`；审计 `user.mfa.reset` |
+| `GET /api/admin/secrets` | admin | `{available,secrets:SecretMetadata[]}`；仅名称/时间/操作人 ID，永不返回值或密文 |
+| `PUT /api/admin/secrets/:name` | admin | `{value}` 创建/轮换；新201 `{created:true,secret}`、轮换200 `{created:false,secret}`；名称 `^[a-z][a-z0-9_]{1,63}$`，值1–16384；无密钥503 |
+| `DELETE /api/admin/secrets/:name` | admin | `{ok:true,name}`；被已保存栈引用返回409 `SECRET_IN_USE` + `details.stacks` |
+| `POST /api/changes/:id/apply` | admin 或 `changes.apply` | 对已启用 MFA 的用户必须带 `{totpCode:"123456"}`；缺失 `403 MFA_REQUIRED`，无效/复用 `400 MFA_INVALID_CODE`；无/错密钥503；校验通过才应用；未启用用户保持 `{}` 兼容 |
+| `POST /api/changes/:id/confirm` | admin 或 `changes.apply` | 保留已应用变更，不要求第二枚动态码（由受 MFA 保护的 Apply 会话授权） |
+
+- TOTP：RFC 6238 SHA1、6 位、30秒、±1 窗口、恒定时间比较、每个时间步全局单次使用。密码阶段不创建会话；挑战只存 SHA-256、TTL5分钟、错误5次作废。MFA 密钥使用 `VANTAGE_DATA_KEY` + AAD `vantage.mfa.v1` AES-256-GCM。已启用 MFA 但密钥缺失/错误返回503，绝不降级仅密码登录。
+- 当前没有恢复码：另一管理员重置，或 live 引导管理员轮换 `DASHBOARD_ADMIN_PASSWORD` 后重启会清其 MFA/会话；正常重启保留 MFA。
+- Compose 环境值支持 `${SECRET:name}`（整值/嵌入/多个；只 environment；不递归）。`POST /api/stacks/validate` 返回 `secretRefs:string[]`；缺失/保险库不可用时保留结构 `valid:true` 并给 warnings。实际 deploy/redeploy 在拆旧栈前解析所有引用并注入内存，缺失 `400 SECRET_NOT_FOUND`、名称/语法非法400、保险库不可用503；保存的 YAML 保留引用。轮换后必须 redeploy 才更新容器。解析值不进入响应/审计/`lastError`；示例占位密码检查覆盖解析后的值。
+- Vault：`vault_secrets` 表存 AES-256-GCM 密文，AAD `vantage.vault.v1`，与 Compose/MFA 域分隔；错误/缺 key 或篡改均 fail-closed，无明文回退。用户 DTO：`SessionUser.mfaEnabled`，`ManagedUser.mfaEnabled`，`ComposeValidationResult.secretRefs`。
 
 ## 3. 流量审计、导出与接入
 
@@ -265,6 +288,7 @@ Invoke-RestMethod -Uri "$base/api/changes/$($staged.change.id)/confirm" -Method 
 | `POST /api/admin/users` | admin | `{username,displayName?,password,role,permissions?}`；用户名3–32、密码≥12，返回201 ManagedUser；审计 `user.created` |
 | `PUT /api/admin/users/:id/permissions` | admin | `{permissions:Permission[],role?:Role}`；仅接受角色可授予项并保留角色默认；授权立即生效，改角色撤销会话；不能降权最后一个启用管理员/自身；审计 `user.permissions.updated`/`user.role.updated` |
 | `POST /api/admin/users/:id/reset-password` | admin | `{password}`≥12；更新 scrypt 哈希并撤销该用户全部会话；不记录密码；审计 `user.password.reset` |
+| `POST /api/admin/users/:id/reset-mfa` | admin | 清除 TOTP/挑战并撤销会话，详见 1.1；审计 `user.mfa.reset` |
 | `PUT /api/admin/users/:id/status` | admin | `{enabled:boolean}`；停用撤销会话且禁止登录；不能停用自身/最后一个启用管理员；审计 `user.enabled/disabled` |
 | `GET /api/admin/audit?page=1&pageSize=30` | admin | 追加式操作审计；`pageSize` 上限 100；包含登录、变更、导出、配置读取、用户/授权变更、越权/CSRF/限流拒绝等；不记录密码、哈希、会话令牌或 Compose env；默认保留180天/最多200000行 |
 | `GET /api/config/running` | admin | 返回 `{"text":"…"}` 脱敏只读配置快照；每次读取写入审计 |
