@@ -71,7 +71,7 @@ export function SecretsPage() {
   const [formError, setFormError] = useState<string | null>(null);
   const savingRef = useRef(false);
   const nameRef = useRef<HTMLInputElement>(null);
-  const valueRef = useRef<HTMLInputElement>(null);
+  const valueRef = useRef<HTMLTextAreaElement>(null);
   const formCardRef = useRef<HTMLElement>(null);
 
   const [deleteTarget, setDeleteTarget] = useState<SecretMetadata | null>(null);
@@ -345,18 +345,19 @@ export function SecretsPage() {
                     <span>{rotating ? '新的密钥值' : '密钥值'} <em>*</em></span>
                     <code className="user-field-key mono">value · 只写</code>
                   </span>
-                  <input
+                  <textarea
                     ref={valueRef}
                     id="secret-value"
                     className="input mono secrets-value-input"
-                    type="password"
                     name="secret-value"
                     value={value}
                     onChange={(event) => {
                       setValue(event.target.value);
                       if (formError) setFormError(null);
                     }}
-                    placeholder="输入密钥值，保存后不再显示"
+                    placeholder={'输入密钥值，或粘贴多行 PEM 证书/私钥；保存后不再显示'}
+                    rows={5}
+                    wrap="off"
                     maxLength={SECRET_VALUE_MAX}
                     autoComplete="off"
                     autoCapitalize="none"
@@ -366,7 +367,7 @@ export function SecretsPage() {
                     aria-describedby="secret-value-hint"
                   />
                   <span className="field-hint" id="secret-value-hint">
-                    长度 1–{SECRET_VALUE_MAX} 个字符，可包含空格与常见符号，不支持 NUL 等控制字符。提交完成后值会立即从表单清除；界面、日志与后续 API 均不会回显。
+                    长度 1–{SECRET_VALUE_MAX} 个字符，支持空格、制表符与多行 PEM 换行，保留首尾空白/末尾换行；不支持 NUL 等控制字符。输入时仅在当前表单可见；提交完成后立即清除，界面、日志与后续 API 均不会回显。
                   </span>
                 </label>
 

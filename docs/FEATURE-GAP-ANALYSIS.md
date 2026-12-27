@@ -64,7 +64,8 @@
 - `MFA_ENFORCEMENT=optional|admins|privileged|all` 强制绑定（TOTP/Passkey，不含恢复码），受限会话仅可访问自助绑定；未强制用户的逐用户保护继续兼容。
 - 通用 OIDC 授权码+PKCE S256，验签 RS/ES/EdDSA、state Cookie+nonce、可选供应和初始管理员映射；启动密钥支持 env/file/Vault KV v2；离线事务式 `rotate-data-key` 自动重加密与回滚。
 - 全站严格中性色 UI：CSS/SVG 零渐变、零毛玻璃/外发光/投影，Lucide only，5px 控件/8px 卡片/4px 徽标，左对齐信息层级。
-- 仍属边界：无恢复码直接Apply step-up、无LDAP/RADIUS/SCIM/IdP单点登出、无零停机定时轮换、不信任IdP amr自动满足本地MFA。Vault页多行PEM可通过API提交；若需页面多行输入仍是小型后续增强。
+- Vault 页已升级为只写多行 `textarea`，支持直接粘贴 PEM 并保留换行/首尾空白，保存后立即清空且永不回显。
+- 仍属边界：无恢复码直接Apply step-up、无LDAP/RADIUS/SCIM/IdP单点登出、无零停机定时轮换、不信任IdP amr自动满足本地MFA。
 
 ## 3. 尚未实现 / 不应伪装的能力
 

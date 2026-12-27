@@ -773,6 +773,20 @@ const step = async (name, fn) => {
     });
     assert.equal(validation.valid, true, validation.error ?? '');
     assert.deepEqual(validation.secretRefs, ['e2e_db_password']);
+
+    // Multiline PEM material is entered through the write-only textarea and cleared immediately after saving.
+    const pemValue = '-----BEGIN PRIVATE KEY-----\nE2E-Only-Multiline-Body-2026\n-----END PRIVATE KEY-----\n';
+    assert.equal(await page.locator('#secret-value').evaluate((element) => element.tagName), 'TEXTAREA');
+    await page.locator('#secret-name').fill('e2e_tls_pem');
+    await page.locator('#secret-value').fill(pemValue);
+    assert.equal(await page.locator('#secret-value').inputValue(), pemValue, 'textarea preserves embedded and trailing newlines');
+    await page.locator('#secret-form').getByRole('button', { name: '保存密钥', exact: true }).click();
+    await page.locator('.secret-row[data-secret="e2e_tls_pem"]').waitFor({ timeout: 10000 });
+    assert.equal(await page.locator('#secret-value').inputValue(), '', 'multiline value cleared from form immediately after save');
+    const vaultAfterPem = await page.locator('.secrets-page').innerText();
+    assert.equal(vaultAfterPem.includes('Multiline-Body'), false, 'multiline PEM body is never rendered back');
+    assert.equal((await page.evaluate(async () => (await fetch('/api/admin/secrets', { credentials: 'same-origin' })).text())).includes('Multiline-Body'), false);
+    await clearToasts();
     await shot('smoke-secrets-vault.png');
     await clearToasts();
 

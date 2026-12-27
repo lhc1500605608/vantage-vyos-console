@@ -110,6 +110,7 @@ npm run rotate-data-key
 - **中性色 + 单一低饱和品牌色**：浅色暖米白 `#f7f7f4`、白色表面、炭黑 `#202421`、浅灰边框 `#e4e6e2/#d3d7d1`；强调为低饱和森林绿 `#3f6b5b`（悬停 `#345a4c`），暗色 `#161715/#1e201d` 同色系 `#8fb3a3`。危险/警告仅语义状态用克制深红/琥珀，不做多色装饰。
 - **圆角/间距/排版**：按钮输入5px、卡片8px、徽标4px、弹层6px；仅状态点、开关滑块等真正圆形保留50%。4/8px 间距基准，标题左对齐；移除营销式居中大标题/多彩展板、彩色光晕与装饰性指标。原仪表盘侧栏布局、功能、演示数据标识与移动抽屉保留。
 - **Lucide only**：品牌标改为纯色方印+Lucide Route/Network/Shield；Passkey=Fingerprint、恢复码=LifeBuoy、密钥=KeyRound/LockKeyhole、加载 LoaderCircle 等，无 Emoji。
+- **多行密钥输入**：`/admin/secrets` 的密钥值是只写多行文本框（等宽、可垂直调整、长行横向滚动，不自带渐变/发光/大圆角），支持直接粘贴 PEM 私钥/证书、空格、制表符、内部和末尾换行；后端按字符原样加密，提交后表单立即清空、页面/API/审计均不回显。E2E 新增真实多行 PEM UI 保存与清除断言。
 - **身份中心布局**：`/account/security` 不是等宽营销卡片，而是左侧紧凑账号/方式概览，右侧顺序为 TOTP、恢复码、Passkey 管理及恢复指引；登录页左侧受控访问说明 + 右侧单一表单/替代方式，全部左对齐；`/admin/secrets` 保持左侧写入表单/右侧元数据列表，说明引用语法。新 `identity.css` 独立使用同套实色令牌。
 - 机械检查：`src/styles/*.css` 中 `gradient(`=0、`backdrop-filter`=0、`box-shadow/drop-shadow`=0、超出规范的圆角声明=0；全部 TSX 无 `linearGradient/radialGradient`/渐变填充引用。鼠标焦点以描边表达，不靠发光。
 
