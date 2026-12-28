@@ -49,6 +49,10 @@ func TestHealthMetaSecurityHeadersAndUnknownRoutes(t *testing.T) {
 	m := meta.JSON(t)
 	expectField(t, m, "product", "Vantage")
 	expectField(t, m, "version", "0.1.0")
+	features, _ := m["features"].(map[string]any)
+	if enabled, ok := features["containers"].(bool); !ok || !enabled {
+		t.Fatalf("demo metadata must advertise its simulated container capability, got %v", m["features"])
+	}
 	accounts, _ := m["demoAccounts"].([]any)
 	if len(accounts) != 3 {
 		t.Fatalf("expected 3 built-in demo accounts, got %v", accounts)

@@ -50,6 +50,9 @@ export interface Meta {
   mode: OperatingMode;
   product: string;
   version: string;
+  features?: {
+    containers: boolean;
+  };
   demoAccounts?: DemoAccount[];
 }
 

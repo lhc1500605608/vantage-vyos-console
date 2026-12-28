@@ -58,7 +58,7 @@ func DefaultConfig() Config {
 		APISocket:           DefaultAPISocket,
 		RuntimeDir:          DefaultRuntimeDir,
 		Interface:           DefaultInterface,
-		ManagementPorts:     []int{22, 443},
+		ManagementPorts:     []int{22, 80},
 		ConfirmMinutes:      DefaultConfirmMinute,
 		Probation:           DefaultProbation,
 		ProbeInterval:       DefaultProbeInterval,
@@ -142,7 +142,9 @@ func parseDurationValue(name, raw string) (time.Duration, error) {
 }
 
 // ApplyEnv overlays VANTAGE_GUARD_* variables. Empty variables are treated as
-// unset so a systemd EnvironmentFile can leave defaults in place.
+// unset so a systemd EnvironmentFile can leave defaults in place. Deployments
+// must set the real management interface, IPs and listeners explicitly;
+// DefaultInterface is only a development fallback.
 func (c *Config) ApplyEnv(getenv func(string) string) error {
 	if getenv == nil {
 		return nil

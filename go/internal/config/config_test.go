@@ -35,7 +35,7 @@ func TestDefaults(t *testing.T) {
 	if cfg.MfaPolicy != model.MfaPolicyOptional || cfg.AdminUser != "admin" || cfg.AuditRetentionDays != 180 || cfg.AuditMaxRows != 200000 {
 		t.Fatalf("policy defaults wrong: %+v", cfg)
 	}
-	if cfg.Containers.DefaultBindIP != "127.0.0.1" || cfg.Containers.Host != "" || cfg.Containers.PublicHost != "" {
+	if !cfg.Containers.Enabled || cfg.Containers.DefaultBindIP != "127.0.0.1" || cfg.Containers.Host != "" || cfg.Containers.PublicHost != "" {
 		t.Fatalf("container defaults wrong: %+v", cfg.Containers)
 	}
 	if cfg.Netflow.Host != "127.0.0.1" || cfg.Netflow.Port != nil {
@@ -63,11 +63,36 @@ func TestLiveValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("valid live config: %v", err)
 	}
-	if cfg.Mode != model.ModeLive || cfg.Containers.Host == "" {
-		t.Fatalf("live defaults wrong: mode=%s containers=%+v", cfg.Mode, cfg.Containers)
+	if cfg.Mode != model.ModeLive || cfg.Containers.Enabled || cfg.Containers.Host != "" {
+		t.Fatalf("live container integration must default to disabled: mode=%s containers=%+v", cfg.Mode, cfg.Containers)
 	}
-	if runtime.GOOS != "windows" && !strings.HasPrefix(cfg.Containers.Host, "unix://") {
-		t.Fatalf("unix podman socket expected on this platform: %s", cfg.Containers.Host)
+	for _, optOut := range []string{"disabled", "off", "none"} {
+		env := base()
+		env["PODMAN_HOST"] = optOut
+		cfg, err := LoadMap(env)
+		if err != nil || cfg.Containers.Enabled || cfg.Containers.Host != "" {
+			t.Fatalf("explicit %q must disable containers: cfg=%+v err=%v", optOut, cfg.Containers, err)
+		}
+	}
+	// A dedicated per-service rootless socket works without any host-wide Podman dependency.
+	explicit := base()
+	explicit["PODMAN_HOST"] = "unix:///run/user/999/podman/podman.sock"
+	cfg, err = LoadMap(explicit)
+	if err != nil || !cfg.Containers.Enabled || cfg.Containers.Host != explicit["PODMAN_HOST"] {
+		t.Fatalf("explicit socket was not enabled: cfg=%+v err=%v", cfg.Containers, err)
+	}
+	automatic := base()
+	automatic["PODMAN_HOST"] = "auto"
+	cfg, err = LoadMap(automatic)
+	if err != nil || !cfg.Containers.Enabled || cfg.Containers.Host == "" {
+		t.Fatalf("auto should resolve to platform socket: cfg=%+v err=%v", cfg.Containers, err)
+	}
+	wantScheme := "unix://"
+	if runtime.GOOS == "windows" {
+		wantScheme = "npipe://"
+	}
+	if !strings.HasPrefix(cfg.Containers.Host, wantScheme) {
+		t.Fatalf("%s socket expected on this platform for auto: %s", wantScheme, cfg.Containers.Host)
 	}
 	cases := []struct {
 		name   string

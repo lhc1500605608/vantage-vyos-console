@@ -43,6 +43,7 @@
 ### 2.3 常驻与升级持久化
 
 - `vantage-guardd.service`：`Type=notify`、`WatchdogSec=15`、`Restart=always`、`RestartSec=2`、`StartLimitIntervalSec=0`、`OOMScoreAdjust=-900`、`GOMEMLIMIT=20MiB`。Go 主循环真实更新心跳，sd_notify 线程仅在主循环健康时每 5 秒发 `WATCHDOG=1`；启动 READY，停止 STOPPING。
+- 站点相关参数不再硬编码在 unit：`EnvironmentFile=/config/vantage/env/guardd.env` 必须提供真实管理接口、管理 IP 与监听端口。`deploy/go/guardd.env.example` 给出面向生产桥接 LAN 的 `br0 / 10.233.0.1 / 22,80` 配置，安装脚本要求 staging 同时含 `env/api.env` 与 `env/guardd.env`；不要假设 `eth0` 是管理口。
 - 所有持久文件收敛 `/config/vantage/{bin,web,guardd,data,env,systemd,plugins}`。安装脚本经 `/config/scripts/vyos-postconfig-bootup.script` 追加幂等受管块，保留原 VyOS 注释并在开机/镜像升级后重新安装、启用、拉起 unit；`/config` 的 overlay 持久层跨镜像保留。
 - 真实实测偏差：systemd 把 guardd 调用的 `vbash`/commit/save 子进程计入同一 cgroup。`MemoryMax=32M` 基线捕获即 OOM，64M Apply 时 OOM，256M 全部故障测试通过；最终 unit 用 **`MemoryMax=128M`**（128M 亦完成整机重启验证）。guardd 自身稳态 RSS 约 **10.4–15 MiB**，远低于 25 MiB 门禁。
 
@@ -54,10 +55,10 @@
 
 1. **Status & Fallback**：online/offline、guard 版本/uptime、内存/基线指纹、活动 tx/摘要/倒计时、探针失败数；二次确认 `Confirm` / `Rollback Now`。
 2. **Snapshots**：LKG 列表、相对当前差异预览、二次确认恢复 LKG / 采纳新基线。
-3. **Rescue**：管理接口/IP、临时放行管理口 SSH/HTTPS 的 guard 标记规则、关闭放行、重启 guardd/API/VyOS HTTP API 的允许列表。
+3. **Rescue**：管理接口/IP、临时放行管理口的 guard 标记规则、关闭放行、重启 guardd/API/VyOS HTTP API 的允许列表。临时 accept **必须限定配置的管理接口**（例如 `br0`）与配置的端口；不能创建无入接口约束的泛化放行规则。
 4. **Diagnostics**：原生 ICMP Ping、Traceroute、TCP Probe、DNS、路由表、监听端口。
 
-非交互命令：`vantage-ctl status`、`rollback --yes`、`restore-lkg --yes`、`diag ping <host>`（以及 traceroute/tcp/dns/routes/listen）。离线写操作需 root，非 root 返回明确 permission denied。管理口临时放行/adopt/在线 API confirm 成功路径由注入测试覆盖；是否在具体防火墙策略上生效应由目标环境先验证，生产故障时仍以原生 commit-confirm、离线 LKG 恢复、串口为最后保障。
+非交互命令：`vantage-ctl status`、`rollback --yes`、`restore-lkg --yes`、`diag ping <host>`（以及 traceroute/tcp/dns/routes/listen）。离线写操作需 root，非 root 返回明确 permission denied。管理口临时放行/adopt/在线 API confirm 成功路径由注入测试覆盖；是否在具体防火墙策略上生效应由目标环境先验证，生产故障时仍以原生 commit-confirm、离线 LKG 恢复、串口为最后保障。临时规则覆盖接口、目的 IPv4 与端口；不覆盖 IPv6、Tailscale 或 WAN。即使管理口被错误 drop，救援规则也只在管理 LAN 入接口生效，不会把 SSH/HTTP 管理口暴露到 PPPoE/WAN。
 
 ## 4. 分阶段验收证据
 
@@ -105,17 +106,29 @@ Node 运行时不再部署在目标机。Go API 是唯一业务 HTTP 后端，�
 ```sh
 # 在开发机构建 Linux 静态二进制（CGO_ENABLED=0）
 sh go/build.sh    # 或工作区 PowerShell: ./go/build.ps1
-# 准备 staging：bin/{vantage-guardd,vantage-ctl,vantage-api}, web/（npm run build 的 dist）, systemd/*.service, env/api.env（从示例填写，仅 root:vantage-api 可读）
-# 在隔离目标机以 root 运行：
+# 准备 staging：bin/{vantage-guardd,vantage-ctl,vantage-api}, web/（npm run build 的 dist）, systemd/*.service,
+#   env/api.env（参考 api.env.example，root:vantage-api 0640）,
+#   env/guardd.env（参考 guardd.env.example，root:root 0600，真实管理接口/IP/端口）
+# 在隔离目标机以 root 运行（生产部署须另行获得变更批准）：
 sh install-on-vyos.sh /path/to/staging
 ```
 
-安装后：`systemctl status vantage-guardd vantage-api`、`sudo vantage-ctl status`。`api.env` 里 `DASHBOARD_ADMIN_PASSWORD` 至少满足现有强密码规则；`VANTAGE_DATA_KEY` 独立备份。默认 API 回环 `127.0.0.1:8787`，HTTPS 反代参考既有 `docs/ROOTLESS-PODMAN.md`、`deploy/` 模板。
+安装后：`systemctl status vantage-guardd vantage-api`、`sudo vantage-ctl status`。`api.env` 里 `DASHBOARD_ADMIN_PASSWORD` 至少满足现有强密码规则；`VANTAGE_DATA_KEY` 独立备份。开发/反向代理场景可让 API 保持回环 `127.0.0.1:8787`；生产独立 LAN 配置见下节。
+
+### 5.1 生产轻量独立配置（按真实拓扑，仅代码与示例，未部署）
+
+针对物理生产 VyOS 拓扑做了以下适配；没有对生产主机执行安装或配置变更：
+
+- **管理入口直接是 LAN HTTP 80**：`api.env.example` 使用 `HOST=10.233.0.1`、`PORT=80`、`COOKIE_SECURE=false`。非 root 的 `vantage-api` 仅通过 systemd `AmbientCapabilities=CAP_NET_BIND_SERVICE` 获得绑定低端口能力，不再依赖已有 nginx 占用443或另加反代。直接 HTTP 仅适用于受控管理 LAN/VPN；浏览器 WebAuthn/Passkey 在非安全上下文不可用，可用密码 + TOTP/恢复码。后续若增加 HTTPS，再切换 `COOKIE_SECURE=true`。
+- **守卫与救援按真实管理接口**：`guardd.env.example` 明确 `VANTAGE_GUARD_INTERFACE=br0`、`VANTAGE_GUARD_MANAGEMENT_IPS=10.233.0.1`、`VANTAGE_GUARD_MANAGEMENT_PORTS=22,80`。默认管理端口也从开发期 `22,443` 改为 `22,80`，但生产仍必须显式配置，不依赖默认值。紧急放行规则现在包含 `inbound-interface name br0`，因此即使 WAN 上存在 PPPoE 入口或端口转发，也不会因救援规则把路由器 SSH/80 暴露到外网。此安全修复由单元测试覆盖，尚未对真实生产防火墙执行。
+- **Podman 是可插拔能力而非运行前提**：生产 live 模式未显式配置 `PODMAN_HOST`、`disabled`、`off`、`none` 时默认禁用容器集成，不探测 `/run/podman/podman.sock`，不读取或控制已有 rootful 容器。此时 `/api/meta.features.containers=false`，Web 导航、命令面板与路由均隐藏 Docker 商店/Podman；直接访问 API 得到结构化503，核心概览、网络、安全、审计、MFA、Vault 等不依赖 Podman。只有明确设置专用 rootless socket（如 `PODMAN_HOST=unix:///run/user/999/podman/podman.sock`）或显式 `auto` 才启用；生产示例绝不引导连接 rootful 共享 socket。
+- **最小运行依赖**：前端静态构建产物直接由 Go API 从 `/config/vantage/web` 托管，认证/会话/MFA/Vault/Compose 状态使用内建 Go 与本地 SQLite；不需要 Node、nginx、PostgreSQL、Redis、Docker daemon或外网。系统层必需仅为 VyOS 自带 `systemd` 与 `/usr/bin/vbash`；可选 NetFlow/HTTP 遥测、Tailscale、OIDC 等未启用时不参与启动。
+- **验证**：后端全量 `go test`/`go vet` 通过；新增 live 禁用容器后端及元数据能力测试；真实 Chrome 对重建前端 + 原生 Windows Go API 的既有18步 E2E 全通过（demo 中模拟容器仍启用）。另用 live 模式、不可达 VyOS API、显式 `PODMAN_HOST=disabled`、无 guardd 的本机临时实例验证：服务启动成功，`features.containers=false`，导航不显示 Docker 商店/Podman，`/containers` 与 `/apps` 返回404页面，`/api/containers` 返回正常的引擎不可用快照，拉取请求503，全程未访问任何 Podman socket。
 
 ## 6. 明确边界与未冒称完成项
 
 - **MemoryMax 偏差**：为真实 `vbash` 子进程 cgroup 计费，guardd unit最终128M而非32M；常驻 RSS 远低于限制。API soft limit从64M降到32M并加GOGC50以达总RSS红线。数值均来自此1GB隔离VM，不同 VyOS/kernel/负载须复测。
-- **系统自拉起极限**：systemd watchdog 与 OOM 保护已部署；真实硬件 watchdog 不存在于该 Hyper-V VM，因此内核硬挂/固件/根盘损坏仍依赖 Hyper-V 串口/控制台。TUI `--direct` 解决 guardd/API故障，不替代内核级救援。
+- **系统自拉起极限**：systemd watchdog 与 OOM 保护已部署；隔离 Hyper-V 实验机没有硬件 watchdog，因此内核硬挂/固件/根盘损坏仍依赖 Hyper-V 串口/控制台。生产只读盘点看到 `/dev/watchdog0` 但运行时看门狗未启用，本次没有修改。TUI `--direct` 解决 guardd/API故障，不替代内核级救援。
 - **真实机未覆盖的 Guard 管理动作**：`rescue-allow-mgmt`/`rescue-close` 真实 VyOS 防火墙语法、`adopt-baseline`、在线重启服务、rollback 失败进入 RESCUE_HOLD 的部分极端分支由注入测试覆盖，未全部作为真实故障注入。主回滚、confirm取消、kill9、native timeout重启、离线恢复、重启持久化均真实通过。
 - **真实机业务范围**：Go live 主读取端点与真实接口描述 apply/confirm、真实 Podman pull/Compose、诊断已实测；未逐项对真实 VyOS 改写所有 NAT/DHCP/WireGuard/对象类型，它们由 Go 单元/HTTP 测试与 demo E2E覆盖；live 写路径统一经 guardd。
 - **外部服务**：Tailscale真实 tailnet、真实广播 WoL、真实 OIDC IdP、真实硬件 Passkey 未在本次新增实测；相关解析/失败降级/模拟认证器/后端测试保留既有边界说明。WoL真实发送未向用户局域网发包。

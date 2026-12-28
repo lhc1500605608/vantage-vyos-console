@@ -13,8 +13,36 @@ import (
 	"time"
 
 	"vantage/internal/config"
+	"vantage/internal/containers"
 	"vantage/internal/httpapi"
 )
+
+func TestLiveContainerIntegrationIsExplicitOptIn(t *testing.T) {
+	dir := t.TempDir()
+	cfg, err := config.LoadMap(map[string]string{
+		"VYOS_MODE": "live", "VYOS_API_URL": "https://router.example.test", "VYOS_API_KEY": "a-real-long-api-key-value",
+		"DASHBOARD_ADMIN_PASSWORD": "a-real-long-admin-password", "DATA_DIR": dir, "DB_PATH": filepath.Join(dir, "vantage-live.sqlite"),
+	})
+	if err != nil {
+		t.Fatalf("config.LoadMap: %v", err)
+	}
+	srv, err := httpapi.Open(&cfg)
+	if err != nil {
+		t.Fatalf("httpapi.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = srv.Close() })
+	module, err := NewModule(srv)
+	if err != nil {
+		t.Fatalf("NewModule: %v", err)
+	}
+	if _, ok := module.Backend.(*containers.DisabledBackend); !ok {
+		t.Fatalf("live API without explicit PODMAN_HOST must not attach to a host engine: %T", module.Backend)
+	}
+	snapshot, err := module.Backend.Snapshot(t.Context())
+	if err != nil || snapshot.Engine.Available || snapshot.Engine.Engine != "disabled" {
+		t.Fatalf("disabled snapshot must be a normal unavailable state: %+v err=%v", snapshot.Engine, err)
+	}
+}
 
 func startDemoAPI(t *testing.T, extraEnv map[string]string) (*httptest.Server, *httpapi.Server) {
 	t.Helper()

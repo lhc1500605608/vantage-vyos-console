@@ -220,10 +220,15 @@ type DemoAccount struct {
 	DisplayName string `json:"displayName"`
 }
 
+type MetaFeatures struct {
+	Containers bool `json:"containers"`
+}
+
 type Meta struct {
-	Mode    OperatingMode `json:"mode"`
-	Product string        `json:"product"`
-	Version string        `json:"version"`
+	Mode     OperatingMode `json:"mode"`
+	Product  string        `json:"product"`
+	Version  string        `json:"version"`
+	Features MetaFeatures  `json:"features"`
 	// DemoAccounts is a pointer so demo mode always emits an array (even when empty) while live mode omits it.
 	DemoAccounts *[]DemoAccount `json:"demoAccounts,omitempty"`
 }

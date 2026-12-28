@@ -4,7 +4,7 @@
 
 > **当前状态：v0.1.0。** `demo` 模式是完整可交互的持久化模拟路由器；`live` 模式通过 VyOS HTTP API 读写真实配置，已在隔离的 Hyper-V 实验机 **VyOS 2026.11（scutum）** 上完成真实读写、确认保存与超时回滚验收。尚未在物理硬件或其他 VyOS 版本（含 1.5.x）上验证，旧版本兼容路径仅由自动化模拟测试覆盖。两种模式的边界见[实时模式与限制](#实时模式与限制)。
 
-> **本机 Go 后端（2026-12-28）**：新增独立故障域的静态 Go 三件套 `vantage-guardd` / `vantage-ctl` / `vantage-api`，Go API 已 1:1 承接现有 API、SQLite、RBAC/MFA/Vault/遥测/Podman/Compose 并直接托管本 README 所用同一份 React `dist/`（前端零修改），完整通过既有18步浏览器 E2E。目标 VyOS 部署不再运行 Node.js；第1GB隔离实验机实测 guardd+API 总常驻 RSS约53–59MiB。Guardd 原生 VyOS commit-confirm、自动回滚、kill -9 自拉起、纯英文ASCII应急TUI/CLI、重启持久化均已完成故障注入并恢复干净基线。部署与证据见 [Go 本机化后端、Guardd 与应急 TUI](docs/GO-NATIVE.md)。
+> **本机 Go 后端（2026-12-28）**：新增独立故障域的静态 Go 三件套 `vantage-guardd` / `vantage-ctl` / `vantage-api`，Go API 已承接现有 API、SQLite、RBAC/MFA/Vault/遥测/Podman/Compose 并直接托管本 README 所用同一份 React `dist/`，完整通过既有18步浏览器 E2E。目标 VyOS 部署不再运行 Node.js；第1GB隔离实验机实测 guardd+API 总常驻 RSS约53–59MiB。Guardd 原生 VyOS commit-confirm、自动回滚、kill -9 自拉起、纯英文ASCII应急TUI/CLI、重启持久化均已完成故障注入并恢复干净基线。**生产轻量配置**：live 模式默认不连接任何容器引擎，Podman 为显式可选能力；API 可非特权绑定管理桥 TCP 80 直接提供全部内置功能，不依赖 nginx、Node、PostgreSQL、Redis 或 rootful Podman；临时救援规则只允许从配置的管理接口进入，不会放行 WAN。部署、证据与边界见 [Go 本机化后端、Guardd 与应急 TUI](docs/GO-NATIVE.md)。
 
 ![Vantage 概览](docs/screenshots/overview-light.png)
 

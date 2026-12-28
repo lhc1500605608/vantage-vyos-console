@@ -85,6 +85,8 @@ function NotFoundPage() {
 }
 
 function AppRoutes() {
+  const { meta } = useAuth();
+  const containersEnabled = meta?.features?.containers !== false;
   return (
     <Routes>
       <Route path="/login" element={<LoginPage />} />
@@ -98,8 +100,8 @@ function AppRoutes() {
         <Route path="/traffic" element={<TrafficPage />} />
         <Route path="/firewall" element={<FirewallPage />} />
         <Route path="/firewall/objects" element={<FirewallObjectsPage />} />
-        <Route path="/apps" element={<AppCenterPage />} />
-        <Route path="/containers" element={<ContainersPage />} />
+        {containersEnabled && <Route path="/apps" element={<AppCenterPage />} />}
+        {containersEnabled && <Route path="/containers" element={<ContainersPage />} />}
         <Route path="/vpn" element={<VpnPage />} />
         <Route path="/diagnostics" element={<DiagnosticsPage />} />
         <Route path="/security" element={<SecurityPage />} />

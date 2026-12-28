@@ -16,6 +16,9 @@ Environment=GOMEMLIMIT=32MiB
 Environment=GOGC=50
 Environment=VANTAGE_WEB_DIR=/config/vantage/web
 Environment=VANTAGE_GUARD_SOCKET=/run/vantage/guardd-api.sock
+# The standalone LAN profile binds the management address on port 80 directly; no nginx is required.
+# Only the low-port binding capability is added to this otherwise unprivileged service account.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
 ExecStart=/config/vantage/bin/vantage-api
 Restart=always
 RestartSec=2

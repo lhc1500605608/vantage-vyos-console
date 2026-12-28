@@ -14,12 +14,13 @@ import (
 const RescueRuleDescription = "[VANTAGE:rescue] Temporary SSH/HTTPS management access"
 
 type RescueResult struct {
-	Active       bool     `json:"active"`
-	RuleID       int      `json:"ruleId,omitempty"`
-	Description  string   `json:"description,omitempty"`
-	AllowedPorts []int    `json:"allowedPorts,omitempty"`
-	AllowedIPs   []string `json:"allowedIps,omitempty"`
-	Saved        bool     `json:"saved,omitempty"`
+	Active           bool     `json:"active"`
+	RuleID           int      `json:"ruleId,omitempty"`
+	Description      string   `json:"description,omitempty"`
+	AllowedPorts     []int    `json:"allowedPorts,omitempty"`
+	AllowedIPs       []string `json:"allowedIps,omitempty"`
+	InboundInterface string   `json:"inboundInterface,omitempty"`
+	Saved            bool     `json:"saved,omitempty"`
 }
 
 func rescueRuleFromCommands(commands []byte) (rescueID int, used map[int]bool) {
@@ -81,14 +82,17 @@ func (e *Engine) rescueIPv4Addresses() []string {
 	return out
 }
 
-func buildRescueAllowChanges(ruleID int, addresses []string, ports []int) []vyos.Change {
+func buildRescueAllowChanges(ruleID int, inboundInterface string, addresses []string, ports []int) []vyos.Change {
 	base := []string{"firewall", "ipv4", "input", "filter", "rule", strconv.Itoa(ruleID)}
 	clone := func(extra ...string) []string {
 		result := append([]string(nil), base...)
 		return append(result, extra...)
 	}
+	// A tagged accept without an inbound-interface would also override WAN input policy.
+	// The emergency grant is deliberately confined to the router's management LAN.
 	changes := []vyos.Change{
 		{Action: vyos.ActionSet, Path: clone("description"), Value: RescueRuleDescription},
+		{Action: vyos.ActionSet, Path: clone("inbound-interface", "name"), Value: inboundInterface},
 		{Action: vyos.ActionSet, Path: clone("action"), Value: "accept"},
 		{Action: vyos.ActionSet, Path: clone("protocol"), Value: "tcp"},
 	}
@@ -162,7 +166,8 @@ func (e *Engine) finishRescueApply(ctx context.Context, j Journal, changes []vyo
 }
 
 // RescueAllowManagement installs a guard-tagged, low-numbered input rule that
-// accepts only TCP traffic to the router's management IPs on SSH/HTTPS ports.
+// accepts TCP traffic arriving on the management interface to the router's
+// IPv4 management addresses on the configured management ports.
 func (e *Engine) RescueAllowManagement(ctx context.Context) (RescueResult, error) {
 	e.controlMu.Lock()
 	defer e.controlMu.Unlock()
@@ -175,7 +180,7 @@ func (e *Engine) RescueAllowManagement(ctx context.Context) (RescueResult, error
 		return RescueResult{}, &GuardError{Code: "CAPTURE_FAILED", Message: "cannot inspect current firewall: " + sanitizeText(err.Error(), 200), State: j.State, TxID: j.TxID}
 	}
 	if existingID, _ := rescueRuleFromCommands(current.Commands); existingID > 0 {
-		return RescueResult{Active: true, RuleID: existingID, Description: RescueRuleDescription, AllowedPorts: append([]int(nil), e.cfg.ManagementPorts...), AllowedIPs: e.rescueIPv4Addresses()}, nil
+		return RescueResult{Active: true, RuleID: existingID, Description: RescueRuleDescription, AllowedPorts: append([]int(nil), e.cfg.ManagementPorts...), AllowedIPs: e.rescueIPv4Addresses(), InboundInterface: e.cfg.Interface}, nil
 	}
 	addresses := e.rescueIPv4Addresses()
 	if len(addresses) == 0 {
@@ -186,7 +191,7 @@ func (e *Engine) RescueAllowManagement(ctx context.Context) (RescueResult, error
 	if err != nil {
 		return RescueResult{}, &GuardError{Code: "RESCUE_NO_RULE_SLOT", Message: err.Error(), State: j.State, TxID: j.TxID}
 	}
-	changes := buildRescueAllowChanges(ruleID, addresses, e.cfg.ManagementPorts)
+	changes := buildRescueAllowChanges(ruleID, e.cfg.Interface, addresses, e.cfg.ManagementPorts)
 	_, backupPath, err := e.rescueBackup(ctx, current)
 	if err != nil {
 		return RescueResult{}, &GuardError{Code: "SNAPSHOT_FAILED", Message: "cannot save pre-rescue backup: " + sanitizeText(err.Error(), 180), State: j.State, TxID: j.TxID}
@@ -205,7 +210,7 @@ func (e *Engine) RescueAllowManagement(ctx context.Context) (RescueResult, error
 		return RescueResult{}, &GuardError{Code: "JOURNAL_WRITE_FAILED", Message: "emergency access rule is active but the journal could not record its id", State: j.State, TxID: j.TxID}
 	}
 	e.logf("event=rescue_allow rule=%d ports=%v ipv4=%v", ruleID, e.cfg.ManagementPorts, addresses)
-	return RescueResult{Active: true, RuleID: ruleID, Description: RescueRuleDescription, AllowedPorts: append([]int(nil), e.cfg.ManagementPorts...), AllowedIPs: addresses, Saved: true}, nil
+	return RescueResult{Active: true, RuleID: ruleID, Description: RescueRuleDescription, AllowedPorts: append([]int(nil), e.cfg.ManagementPorts...), AllowedIPs: addresses, InboundInterface: e.cfg.Interface, Saved: true}, nil
 }
 
 // RescueCloseManagement removes the guard-tagged emergency rule.

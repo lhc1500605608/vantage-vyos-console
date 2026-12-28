@@ -87,8 +87,9 @@ func newRescueHarness(t *testing.T) (*Engine, *commandBackend, *fakeClock, *Stor
 	cfg.AdminSocket = cfg.RuntimeDir + "/admin.sock"
 	cfg.APISocket = cfg.RuntimeDir + "/api.sock"
 	cfg.RetryDelay = time.Millisecond
+	cfg.Interface = "br0"
 	cfg.ManagementIPs = []string{"192.0.2.2"}
-	cfg.ManagementPorts = []int{22, 443}
+	cfg.ManagementPorts = []int{22, 80}
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
 	}
@@ -125,12 +126,12 @@ func TestRescueRuleParsingAndIDSelection(t *testing.T) {
 	if _, err := firstFreeRuleID(map[int]bool{1: true, 2: true}); err != nil {
 		t.Fatal("sanity")
 	}
-	changes := buildRescueAllowChanges(2, []string{"192.0.2.2"}, []int{22, 443})
+	changes := buildRescueAllowChanges(2, "br0", []string{"192.0.2.2"}, []int{22, 80})
 	joined := ""
 	for _, c := range changes {
 		joined += strings.Join(c.Path, " ") + "=" + c.Value + "\n"
 	}
-	for _, want := range []string{"description=[VANTAGE:rescue]", "action=accept", "protocol=tcp", "destination address=192.0.2.2", "destination port=22", "destination port=443"} {
+	for _, want := range []string{"description=[VANTAGE:rescue]", "inbound-interface name=br0", "action=accept", "protocol=tcp", "destination address=192.0.2.2", "destination port=22", "destination port=80"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("rescue allow changes missing %q:\n%s", want, joined)
 		}
@@ -145,7 +146,7 @@ func TestRescueAllowAndCloseAreConfirmedSavedAndTagged(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RescueAllowManagement: %v", err)
 	}
-	if !result.Active || result.RuleID != 1 || !result.Saved || len(result.AllowedPorts) != 2 || len(result.AllowedIPs) != 1 {
+	if !result.Active || result.RuleID != 1 || !result.Saved || len(result.AllowedPorts) != 2 || len(result.AllowedIPs) != 1 || result.InboundInterface != "br0" {
 		t.Fatalf("unexpected rescue result: %+v", result)
 	}
 	apply, _, confirm, save := backend.calls()
@@ -179,11 +180,12 @@ func TestRescueAllowAndCloseAreConfirmedSavedAndTagged(t *testing.T) {
 	text := strings.Join(backend.lines, "\n")
 	for _, want := range []string{
 		"set firewall ipv4 input filter rule 1 description '[VANTAGE:rescue] Temporary SSH/HTTPS management access'",
+		"set firewall ipv4 input filter rule 1 inbound-interface name 'br0'",
 		"set firewall ipv4 input filter rule 1 action 'accept'",
 		"set firewall ipv4 input filter rule 1 protocol 'tcp'",
 		"set firewall ipv4 input filter rule 1 destination address '192.0.2.2'",
 		"set firewall ipv4 input filter rule 1 destination port '22'",
-		"set firewall ipv4 input filter rule 1 destination port '443'",
+		"set firewall ipv4 input filter rule 1 destination port '80'",
 		"set firewall ipv4 input filter rule 10 action 'drop'",
 	} {
 		if !strings.Contains(text, want) {
@@ -194,7 +196,7 @@ func TestRescueAllowAndCloseAreConfirmedSavedAndTagged(t *testing.T) {
 		t.Fatalf("journal did not record rescue rule: %+v", j)
 	}
 	again, err := engine.RescueAllowManagement(ctx)
-	if err != nil || again.RuleID != 1 || again.Saved {
+	if err != nil || again.RuleID != 1 || again.Saved || again.InboundInterface != "br0" {
 		t.Fatalf("idempotent allow should return existing rule: %+v err=%v", again, err)
 	}
 	apply, _, confirm, save = backend.calls()

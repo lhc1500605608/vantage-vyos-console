@@ -335,8 +335,8 @@ func rescueViewLines(st ScreenState) []string {
 		lines = append(lines, " Apply path   : OFFLINE direct vbash/systemctl (root required)")
 	}
 	lines = append(lines, strings.Repeat("-", 72))
-	lines = append(lines, " [e] Allow temporary SSH/HTTPS access to management address")
-	lines = append(lines, "     Adds VANTAGE-tagged TCP accept rule for configured management ports.")
+	lines = append(lines, " [e] Allow temporary management access from the management LAN")
+	lines = append(lines, fmt.Sprintf("     Tagged TCP accept: in %s -> management IPs, configured ports.", ov.InterfaceName))
 	lines = append(lines, " [x] Remove the VANTAGE emergency management access rule")
 	lines = append(lines, " [g] Restart vantage-guardd       [a] Restart vantage-api")
 	lines = append(lines, " [h] Restart vyos-http-api (HTTPS API service)")

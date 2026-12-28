@@ -340,7 +340,7 @@ func (a *tuiApp) executePending(ctx context.Context, action, snapshot string) {
 		var result guard.RescueResult
 		result, err = a.direct.RescueAllowManagement(ctx)
 		if err == nil {
-			message = fmt.Sprintf("Emergency management rule #%d active for TCP ports %v", result.RuleID, result.AllowedPorts)
+			message = fmt.Sprintf("Emergency management rule #%d active for TCP ports %v via %s", result.RuleID, result.AllowedPorts, result.InboundInterface)
 		}
 	case "rescue-close":
 		var result guard.RescueResult

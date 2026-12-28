@@ -78,7 +78,7 @@ func TestRenderAllViews80x24PureASCII(t *testing.T) {
 	}{
 		{0, []string{"[1] Status & Fallback", "ONLINE", "PROBATION", "tx-0123456789abcdef", "Allow office HTTP", "00:37 remaining", "Pre FP", "Post FP", "LKG baseline", "lkg-20261228T045900.000000000Z-abcdef12.boot", "Health gate", "1/5 failures", "management listener missing", "Host memory", "738 / 1285 MiB", "Keys: c Confirm"}},
 		{1, []string{"[2] Snapshots", "10 saved", "Diff preview", "secrets redacted", "- set interfaces ethernet eth0 description 'old'", "+ set interfaces ethernet eth0 description 'new'", "Keys: Up/Down Select"}},
-		{2, []string{"[3] Rescue", "eth0", "172.27.47.200", "172.27.32.1", "Listeners", "0.0.0.0:22", "Missing ports: none", "Rescue rule", "Allow temporary SSH/HTTPS", "Restart", "Keys: e Allow MGMT"}},
+		{2, []string{"[3] Rescue", "eth0", "172.27.47.200", "172.27.32.1", "Listeners", "0.0.0.0:22", "Missing ports: none", "Rescue rule", "Allow temporary management access from the management LAN", "Restart", "Keys: e Allow MGMT"}},
 		{3, []string{"[4] Diagnostics", "p  Ping", "t  Traceroute", "c  TCP Probe", "d  DNS Lookup", "r  Route table", "l  Listening ports", "Result: Ping 192.0.2.1", "4 sent, 4 received", "Keys: p Ping"}},
 	}
 	for _, tc := range views {

@@ -1,8 +1,13 @@
 #!/bin/sh
 # Run as root on the target VyOS router from a staging directory containing bin/, web/, env/api.env.
-# Idempotent. Does not overwrite an existing api.env or existing guardd journal/snapshots.
+# Idempotent. Does not overwrite an existing api.env/guardd.env or existing guardd journal/snapshots.
+# Staging must provide env/api.env and env/guardd.env; never commit real credentials or keys.
 set -eu
 STAGE=${1:-$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)}
+if [ ! -f "$STAGE/env/api.env" ] || [ ! -f "$STAGE/env/guardd.env" ]; then
+  echo "staging must contain env/api.env and env/guardd.env" >&2
+  exit 1
+fi
 BASE=/config/vantage
 HOOK=/config/scripts/vyos-postconfig-bootup.script
 
@@ -21,6 +26,9 @@ find "$BASE/web" -type f -exec chmod 0640 {} +
 chown -R root:vantage-api "$BASE/web"
 if [ ! -f "$BASE/env/api.env" ]; then
   install -o root -g vantage-api -m 0640 "$STAGE/env/api.env" "$BASE/env/api.env"
+fi
+if [ ! -f "$BASE/env/guardd.env" ]; then
+  install -o root -g root -m 0600 "$STAGE/env/guardd.env" "$BASE/env/guardd.env"
 fi
 install -o root -g root -m 0644 "$STAGE/systemd/vantage-guardd.service" "$BASE/systemd/vantage-guardd.service"
 install -o root -g root -m 0644 "$STAGE/systemd/vantage-api.service" "$BASE/systemd/vantage-api.service"

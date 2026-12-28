@@ -52,6 +52,7 @@ type TailscaleConfig struct {
 }
 
 type ContainersConfig struct {
+	Enabled          bool
 	Host             string
 	AllowInsecureTCP bool
 	TimeoutMs        int
@@ -245,12 +246,25 @@ func load(get func(string) (string, bool), getenv func(string) string) (Config, 
 		defaultContainerHost = "unix://" + filepath.ToSlash(filepath.Join(xdg, "podman", "podman.sock"))
 	}
 	configuredContainerHost := strings.TrimSpace(firstNonEmpty(env("PODMAN_HOST"), env("CONTAINER_HOST"), env("DOCKER_HOST")))
-	containerHost := configuredContainerHost
-	if containerHost == "" && mode == model.ModeLive {
-		containerHost = defaultContainerHost
+	// Container management is an optional integration, not a prerequisite for the
+	// standalone router console. Live mode must explicitly opt in with a dedicated
+	// socket; an unset setting never falls through to a rootful host engine.
+	containerEnabled := mode != model.ModeLive
+	containerHost := ""
+	if mode == model.ModeLive {
+		switch strings.ToLower(configuredContainerHost) {
+		case "", "disabled", "off", "none":
+			containerEnabled = false
+		case "auto":
+			containerEnabled = true
+			containerHost = defaultContainerHost
+		default:
+			containerEnabled = true
+			containerHost = configuredContainerHost
+		}
 	}
 	containerAllowInsecure := parseBool(firstNonEmpty(env("CONTAINER_ALLOW_INSECURE_TCP"), env("DOCKER_ALLOW_INSECURE_TCP")), false)
-	if containerHost != "" && mode == model.ModeLive {
+	if containerEnabled && mode == model.ModeLive {
 		if strings.HasPrefix(strings.ToLower(containerHost), "tcp://") || strings.HasPrefix(strings.ToLower(containerHost), "http://") {
 			normalized := containerHost
 			if strings.HasPrefix(strings.ToLower(normalized), "tcp://") {
@@ -342,6 +356,7 @@ func load(get func(string) (string, bool), getenv func(string) string) (Config, 
 			TimeoutMs: clampInt(jsInt(env("TAILSCALE_TIMEOUT_MS"), 6000), 1000, 30000),
 		},
 		Containers: ContainersConfig{
+			Enabled:          containerEnabled,
 			Host:             containerHost,
 			AllowInsecureTCP: containerAllowInsecure,
 			TimeoutMs:        clampInt(jsInt(firstNonEmpty(env("CONTAINER_ENGINE_TIMEOUT_MS"), env("DOCKER_TIMEOUT_MS")), 30000), 1000, 600000),

@@ -48,6 +48,7 @@ interface NavItem {
   icon: LucideIcon;
   end?: boolean;
   adminOnly?: boolean;
+  feature?: 'containers';
 }
 
 interface NavGroup {
@@ -83,8 +84,8 @@ export const NAV_GROUPS: NavGroup[] = [
   {
     label: '应用',
     items: [
-      { to: '/apps', label: 'Docker 商店', icon: Layers },
-      { to: '/containers', label: 'Podman 管理', icon: Boxes },
+      { to: '/apps', label: 'Docker 商店', icon: Layers, feature: 'containers' },
+      { to: '/containers', label: 'Podman 管理', icon: Boxes, feature: 'containers' },
     ],
   },
   {
@@ -99,7 +100,7 @@ export const NAV_GROUPS: NavGroup[] = [
   },
 ];
 
-const SEARCH_PAGES: { path: string; title: string; group: string; icon: LucideIcon; keywords: string; adminOnly?: boolean }[] = [
+const SEARCH_PAGES: { path: string; title: string; group: string; icon: LucideIcon; keywords: string; adminOnly?: boolean; feature?: 'containers' }[] = [
   { path: '/', title: '网络概览', group: '控制台', icon: LayoutDashboard, keywords: 'dashboard overview 首页 总览 流量 状态 概览' },
   { path: '/interfaces', title: '接口管理', group: '网络', icon: Cable, keywords: 'interface eth0 wan lan 网卡 接口' },
   { path: '/routing', title: '路由管理', group: '网络', icon: Route, keywords: 'route static 静态路由 下一跳 网关' },
@@ -110,8 +111,8 @@ const SEARCH_PAGES: { path: string; title: string; group: string; icon: LucideIc
   { path: '/firewall', title: '防火墙', group: '安全', icon: ShieldCheck, keywords: 'firewall rule 规则 转发 入站 出站 策略 编辑 复制 默认动作' },
   { path: '/firewall/objects', title: '防火墙对象库', group: '安全', icon: Boxes, keywords: 'firewall alias group objects 地址组 网段 端口 端口范围 MAC IP set' },
   { path: '/security', title: '安全中心', group: '安全', icon: ShieldAlert, keywords: 'security threat 威胁 告警 封禁 防护' },
-  { path: '/apps', title: 'Docker 商店', group: '应用', icon: Layers, keywords: 'docker store apps marketplace plugins registry image pull adguard home assistant nginx proxy manager uptime kuma file browser syncthing tailscale 应用商店 插件 一键安装 模板 下载镜像' },
-  { path: '/containers', title: 'Podman 管理', group: '应用', icon: Boxes, keywords: 'podman docker container service image pull network volume compose stack logs 容器 镜像 下载 占用 健康 在线 Compose 编排 服务台' },
+  { path: '/apps', title: 'Docker 商店', group: '应用', icon: Layers, feature: 'containers', keywords: 'docker store apps marketplace plugins registry image pull adguard home assistant nginx proxy manager uptime kuma file browser syncthing tailscale 应用商店 插件 一键安装 模板 下载镜像' },
+  { path: '/containers', title: 'Podman 管理', group: '应用', icon: Boxes, feature: 'containers', keywords: 'podman docker container service image pull network volume compose stack logs 容器 镜像 下载 占用 健康 在线 Compose 编排 服务台' },
   { path: '/vpn', title: '远程接入', group: '安全', icon: Globe2, keywords: 'vpn wireguard wg tailscale peer 对等端 密钥 握手 远程接入 tailnet 节点' },
   { path: '/diagnostics', title: '网络诊断', group: '系统', icon: Activity, keywords: 'diagnostics ping traceroute tracert dns nslookup tcp port 排障 丢包 延迟 解析 端口探测 wol wake-on-lan 网络唤醒' },
   { path: '/system', title: '系统与变更', group: '系统', icon: Settings2, keywords: 'system settings config change history 系统 配置 审计日志 变更' },
@@ -135,7 +136,8 @@ function Sidebar({
   mobileOpen: boolean;
   onClose: () => void;
 }) {
-  const { user, mode, logout } = useAuth();
+  const { user, mode, meta, logout } = useAuth();
+  const containersEnabled = meta?.features?.containers !== false;
   const navigate = useNavigate();
 
   const handleLogout = async () => {
@@ -165,7 +167,7 @@ function Sidebar({
 
       <nav className="sidebar-nav" aria-label="功能导航">
         {NAV_GROUPS.map((group) => {
-          const visibleItems = group.items.filter((item) => !item.adminOnly || user?.role === 'admin');
+          const visibleItems = group.items.filter((item) => (!item.adminOnly || user?.role === 'admin') && (item.feature !== 'containers' || containersEnabled));
           if (visibleItems.length === 0) return null;
           return (
             <div className={cx('nav-group', !group.label && 'nav-group-lead')} key={group.label || group.items[0]?.to}>
@@ -346,7 +348,7 @@ function Topbar({
 }
 
 function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const { user } = useAuth();
+  const { user, meta } = useAuth();
   const navigate = useNavigate();
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<SearchResults | null>(null);
@@ -412,9 +414,10 @@ function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void 
 
   const term = query.trim().toLowerCase();
   const canSeeAdminPages = user?.role === 'admin';
+  const containersEnabled = meta?.features?.containers !== false;
   const allowedPages = useMemo(
-    () => SEARCH_PAGES.filter((page) => !page.adminOnly || canSeeAdminPages),
-    [canSeeAdminPages],
+    () => SEARCH_PAGES.filter((page) => (!page.adminOnly || canSeeAdminPages) && (page.feature !== 'containers' || containersEnabled)),
+    [canSeeAdminPages, containersEnabled],
   );
   const pages = useMemo(() => {
     if (!term) return allowedPages;

@@ -72,6 +72,8 @@ func NewModule(srv *httpapi.Server) (*Module, error) {
 	var backend containers.Backend
 	if cfg.Mode == model.ModeDemo {
 		backend = containers.NewDemoBackend()
+	} else if !cfg.Containers.Enabled {
+		backend = containers.NewDisabledBackend()
 	} else {
 		live, err := containers.NewLiveBackend(containers.LiveOptions{
 			Host:          cfg.Containers.Host,

@@ -8,7 +8,10 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=notify
-ExecStart=/config/vantage/bin/vantage-guardd --state-dir /config/vantage/guardd --admin-sock /run/vantage/guardd-admin.sock --api-sock /run/vantage/guardd-api.sock --interface eth0 --management-ports 22,443 --confirm-minutes 2 --probation 40s
+# Site-specific management interface, IPs and listening ports are mandatory configuration.
+# Do not assume eth0 or an HTTPS reverse proxy: production may manage a bridge on LAN port 80.
+EnvironmentFile=/config/vantage/env/guardd.env
+ExecStart=/config/vantage/bin/vantage-guardd --state-dir /config/vantage/guardd --admin-sock /run/vantage/guardd-admin.sock --api-sock /run/vantage/guardd-api.sock
 Restart=always
 RestartSec=2
 WatchdogSec=15
