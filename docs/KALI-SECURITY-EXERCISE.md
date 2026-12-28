@@ -6,7 +6,7 @@
 
 模拟“真实使用中的单机管理面已设置强凭据、启用 RBAC/加密/审计，攻击者从管理主机本机发起攻击”。目标为当前仓库构建的静态 Linux Go API（`go/bin/linux-amd64/vantage-api`），demo 模拟路由业务但仍然运行真实的认证、限流、RBAC、加密、SQLite、HTTP 解析与静态托管代码。
 
-- Kali 最小镜像未预装扫描器且无 apt 索引/免密 sudo；因此以普通用户把独立工具下载到 `/tmp`，无需 root 或系统安装。
+- 初轮 Kali 最小镜像未预装扫描器且无 apt 索引；先以普通用户把独立工具下载到 `/tmp` 完成基础验证。随后使用用户提供的 Kali 测试账户提权安装当前 Kali 仓库工具并复测：**nmap 7.993、nikto 2.6.1、hydra 9.9、whatweb 0.6.4、wapiti 3.2.10、sqlmap、ffuf、gobuster、dirb**。未修改测试账户密码、未创建 root 密码或 SSH 密钥（仅本地提权扫描已够用）。系统安装的工具保留在 Kali 供后续授权测试；临时靶文件及下载缓存已删除。
 - **nmap 6.49BETA1 static**：TCP connect 端口扫描；旧独立二进制与新版 NSE 不兼容，未运行 NSE/版本探针，HTTP 服务指纹由 curl 独立确认。
 - **ffuf 2.1.0**：49 个常见敏感路径、接口与管理后端路径的内容发现，12 线程、80 req/s 上限、过滤404。
 - **sqlmap 1.10.4**：登录后的流量检索端点 `GET /api/audit/flows?range=24h&pageSize=5&search=test`，SQLite、level 1、risk 1、批量 BEUSTQ；同时用自写探针测试检索、ID 与登录的 SQLi。
@@ -26,6 +26,21 @@
 | 攻击后可用性 | 进程未崩溃，`/api/health` 仍返回 `{"mode":"demo","status":"ok"}`；单靶进程 RSS 约68MiB（本机 WSL 未设置生产 unit 的 GOMEMLIMIT/GOGC，故不使用其评估部署内存） |
 
 **没有发现可确认的高/中/低危可利用漏洞。** 下面记录确认有效的防御和少量非漏洞加固观察，不把测试脚手架预期错误当成产品漏洞。
+
+### 2.1 提权安装当前版 Kali 工具后的补充复测
+
+重建全新临时数据库与随机强凭据后，在同一隔离 WSL 靶机 `127.0.0.1:8890` 补跑：
+
+| 工具 | 补充实测 |
+| --- | --- |
+| **nmap 7.993** | `-sT -sV -Pn -p 8890 --version-light --script=banner,http-title,http-headers`：`8890/tcp open http Golang net/http server`；NSE读取到 CSP、Permissions-Policy、Referrer-Policy、X-Content-Type-Options、X-Frame-Options，无 Server 版本头。WSL loopback 下 raw SYN 扫描结果不稳定，故采用 TCP connect 扫描为准 |
+| **Nikto 2.6.1** | 75秒上限内实际完成 **8,131 requests，0 errors，1 informational item**：仅提示明文 HTTP 响应缺少 `Strict-Transport-Security`。HSTS 按 RFC 只能由 HTTPS 响应下发，本地 loopback HTTP 靶属预期；生产在 HTTPS 反代层开启。未报告危险文件、过时组件、CGI、管理后台泄漏等 |
+| **WhatWeb 0.6.4** | `/login` 默认探测因非浏览器 Accept 返回404 JSON（浏览器 Accept 实测200 HTML），仍正确观察到 CSP、Permissions-Policy、Referrer-Policy、X-Content-Type-Options、X-Frame-Options=DENY；无应用框架/版本冗余泄露 |
+| **Wapiti 3.2.10** | 认证后对 `/api/audit/flows?range=24h&pageSize=5&search=test` 运行 `sql,xss,backup,redirect,crlf,exec` 模块，85秒上限内完成：**0 vulnerabilities、0 anomalies**（内部错误0、资源消耗0）。自动爬虫 `scanned_pages=0` 因 JSON API 无 HTML 表单/链接，覆盖有限；SQL/XSS盲点由前文的显式探针与 sqlmap 补足 |
+| **Hydra 9.9** | 自定义 `http-post-form` 模块发送 JSON、`Content-Type: application/json`、`X-Vantage-Client`、`Origin`，成功条件S=200、401按失败处理。已知正确强凭据文件验证插件：`1 of 1 target successfully completed, 1 valid password found`；随后对 viewer 使用12个错误口令：`0 valid password found`，未误把401/限流响应当作成功。正确强凭据仅用于证明扫描器语法有效，不是泄漏或绕过 |
+| **ffuf（Kali 安装版）+ dirb小字典** | 追加 dirb small 词表探测仅命中受保护 `/api` 的401，无额外公开管理/备份文件 |
+
+Nikto 的 HSTS 信息项与 WhatWeb 的404仅说明本地 HTTP 验收边界，不升级为漏洞；真实部署仍必须在 TLS 终止层配置 HSTS 与安全 Cookie。
 
 ## 3. 认证、会话与权限边界
 
