@@ -4,11 +4,14 @@
 
 > **当前状态：v0.1.0。** `demo` 模式是完整可交互的持久化模拟路由器；`live` 模式通过 VyOS HTTP API 读写真实配置，已在隔离的 Hyper-V 实验机 **VyOS 2026.11（scutum）** 上完成真实读写、确认保存与超时回滚验收。尚未在物理硬件或其他 VyOS 版本（含 1.5.x）上验证，旧版本兼容路径仅由自动化模拟测试覆盖。两种模式的边界见[实时模式与限制](#实时模式与限制)。
 
+> **本机 Go 后端（2026-12-28）**：新增独立故障域的静态 Go 三件套 `vantage-guardd` / `vantage-ctl` / `vantage-api`，Go API 已 1:1 承接现有 API、SQLite、RBAC/MFA/Vault/遥测/Podman/Compose 并直接托管本 README 所用同一份 React `dist/`（前端零修改），完整通过既有18步浏览器 E2E。目标 VyOS 部署不再运行 Node.js；第1GB隔离实验机实测 guardd+API 总常驻 RSS约53–59MiB。Guardd 原生 VyOS commit-confirm、自动回滚、kill -9 自拉起、纯英文ASCII应急TUI/CLI、重启持久化均已完成故障注入并恢复干净基线。部署与证据见 [Go 本机化后端、Guardd 与应急 TUI](docs/GO-NATIVE.md)。
+
 ![Vantage 概览](docs/screenshots/overview-light.png)
 
 ## 目录
 
 - [核心能力](#核心能力)
+- [Go 本机后端、Guardd 与应急 TUI](docs/GO-NATIVE.md)
 - [快速开始：演示模式](#快速开始演示模式)
 - [变更安全模型](#变更安全模型)
 - [实时模式与限制](#实时模式与限制)
@@ -340,4 +343,4 @@ Compose 独立密钥库（只写不读）：
 
 ![密钥库](docs/screenshots/secrets-vault.png)
 
-更多说明：[第三阶段：恢复码、Passkeys、强制 MFA、OIDC、外部密钥轮换与 UI 规范](docs/PHASE3-SECURITY.md)、[第二阶段：Secrets Vault、TOTP MFA 与部署模板](docs/PHASE2-SECURITY.md)、[Rootless Podman 与独立域名指南](docs/ROOTLESS-PODMAN.md)、[审计整改与验收](docs/AUDIT-REMEDIATION.md)、[Docker 商店与 Podman 管理台设计](docs/DOCKER-STORE-COMPOSE.md)、[实时模式部署与限制](docs/LIVE-DEPLOYMENT.md)、[iStoreOS 兼容性评估与 Podman 应用模板](docs/ISTORE-COMPATIBILITY.md)、[OpenWrt / 防火墙功能差距与路线](docs/FEATURE-GAP-ANALYSIS.md)、[API 参考](docs/API.md)、[安全审查](docs/SECURITY-REVIEW.md)。
+更多说明：[Go 本机化后端、Guardd、应急 TUI 与部署验收](docs/GO-NATIVE.md)、[UI 信息架构重构](docs/UI-REFACTOR.md)、[第三阶段：恢复码、Passkeys、强制 MFA、OIDC、外部密钥轮换与 UI 规范](docs/PHASE3-SECURITY.md)、[第二阶段：Secrets Vault、TOTP MFA 与部署模板](docs/PHASE2-SECURITY.md)、[Rootless Podman 与独立域名指南](docs/ROOTLESS-PODMAN.md)、[审计整改与验收](docs/AUDIT-REMEDIATION.md)、[Docker 商店与 Podman 管理台设计](docs/DOCKER-STORE-COMPOSE.md)、[实时模式部署与限制](docs/LIVE-DEPLOYMENT.md)、[iStoreOS 兼容性评估与 Podman 应用模板](docs/ISTORE-COMPATIBILITY.md)、[OpenWrt / 防火墙功能差距与路线](docs/FEATURE-GAP-ANALYSIS.md)、[API 参考](docs/API.md)、[安全审查](docs/SECURITY-REVIEW.md)。

@@ -1,0 +1,552 @@
+package router
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"vantage/internal/changes"
+	"vantage/internal/redact"
+	"vantage/internal/telemetry"
+)
+
+// LiveOptions configures the VyOS-backed live router service.
+type LiveOptions struct {
+	APIURL         string
+	APIKey         string
+	TLSInsecure    bool
+	AllowHTTP      bool
+	TimeoutMs      int
+	Version        string
+	Site           string
+	ConfirmSeconds int
+	NetflowPort    *int
+	HTTPIngest     bool
+	Telemetry      Telemetry
+	Now            func() time.Time
+	// Client may inject a prebuilt VyOS API client (tests); otherwise one is
+	// constructed from APIURL/APIKey/transport options.
+	Client *VyosClient
+	// Guard, when set, routes live apply/confirm/rollback through guardd.
+	Guard GuardClient
+	// Backend overrides the live mutation backend entirely (tests).
+	Backend LiveChangeBackend
+	// DB is the application database used for audit-log counts in /api/system.
+	DB *sql.DB
+}
+
+// LiveService reads router state from the VyOS HTTP API and performs changes
+// through a LiveChangeBackend (guardd when configured, direct API otherwise).
+type LiveService struct {
+	apiURL         string
+	site           string
+	confirmSeconds int
+	netflowPort    *int
+	httpIngest     bool
+	telemetry      Telemetry
+	now            func() time.Time
+	client         *VyosClient
+	backend        LiveChangeBackend
+	db             *sql.DB
+
+	mu             sync.RWMutex
+	cachedHostname string
+	cachedVersion  string
+}
+
+// NewLiveService builds the live router service.
+func NewLiveService(opts LiveOptions) (*LiveService, error) {
+	client := opts.Client
+	if client == nil {
+		built, err := NewVyosClient(VyosClientOptions{
+			BaseURL: opts.APIURL, APIKey: opts.APIKey, TimeoutMs: opts.TimeoutMs,
+			TLSInsecure: opts.TLSInsecure, AllowHTTP: opts.AllowHTTP,
+		})
+		if err != nil {
+			return nil, err
+		}
+		client = built
+	}
+	confirmSeconds := opts.ConfirmSeconds
+	if confirmSeconds <= 0 {
+		confirmSeconds = 90
+	}
+	if confirmSeconds > 600 {
+		confirmSeconds = 600
+	}
+	clock := opts.Now
+	if clock == nil {
+		clock = time.Now
+	}
+	s := &LiveService{
+		apiURL: opts.APIURL, site: opts.Site, confirmSeconds: confirmSeconds,
+		netflowPort: opts.NetflowPort, httpIngest: opts.HTTPIngest,
+		telemetry: telemetryOrNoop(opts.Telemetry), now: clock,
+		client: client, db: opts.DB, cachedHostname: "vyos", cachedVersion: opts.Version,
+	}
+	switch {
+	case opts.Backend != nil:
+		s.backend = opts.Backend
+	case opts.Guard != nil:
+		s.backend = &GuardBackend{Guard: opts.Guard}
+	default:
+		s.backend = &DirectBackend{
+			Client: client, ConfirmSeconds: confirmSeconds,
+			Version: func(ctx context.Context) string {
+				s.mu.RLock()
+				defer s.mu.RUnlock()
+				return s.cachedVersion
+			},
+		}
+	}
+	return s, nil
+}
+
+// Mode implements Service and changes.Router.
+func (s *LiveService) Mode() string { return changes.ModeLive }
+
+// RouterName returns the last observed router hostname.
+func (s *LiveService) RouterName() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.cachedHostname
+}
+
+func (s *LiveService) nowMs() int64 { return s.now().UnixMilli() }
+
+func mapVyosError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var appErr *changes.AppError
+	if errors.As(err, &appErr) {
+		return err
+	}
+	var apiErr *RouterAPIError
+	if errors.As(err, &apiErr) {
+		return changes.NewAppError(502, apiErr.Code, apiErr.Message)
+	}
+	return changes.NewAppError(502, "VYOS_API_ERROR", "VyOS API 调用失败："+err.Error())
+}
+
+func (s *LiveService) readConfig(ctx context.Context) (configMap, error) {
+	config, err := s.client.ShowConfig(ctx, nil)
+	if err != nil {
+		return nil, mapVyosError(err)
+	}
+	return config, nil
+}
+
+func (s *LiveService) metaFrom(config configMap, info VyosInfo) (hostname, version string) {
+	hostname = ""
+	if h := asString(asObj(config["system"])["host-name"]); h != nil {
+		hostname = *h
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if hostname == "" {
+		hostname = info.Hostname
+	}
+	if hostname == "" {
+		hostname = s.cachedHostname
+	}
+	version = info.Version
+	if version == "" {
+		version = s.cachedVersion
+	}
+	s.cachedHostname = hostname
+	s.cachedVersion = version
+	return hostname, version
+}
+
+func (s *LiveService) routerMeta(config configMap, info VyosInfo) RouterMeta {
+	hostname, version := s.metaFrom(config, info)
+	timezone := "UTC"
+	if tz := asString(asObj(config["system"])["time-zone"]); tz != nil && *tz != "" {
+		timezone = *tz
+	}
+	return RouterMeta{Hostname: hostname, Version: version, Model: "VyOS Router", Site: s.site, Timezone: timezone, UptimeSeconds: nil}
+}
+
+func emptyHealth() changes.HealthData {
+	return changes.HealthData{CPU: nil, Memory: nil, Disk: nil, Temperature: nil, Load: nil}
+}
+
+// Overview implements GET /api/overview.
+func (s *LiveService) Overview(ctx context.Context, rangeStr string) (*OverviewData, error) {
+	if rangeStr != "1h" {
+		rangeStr = "24h"
+	}
+	config, err := s.readConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	info := s.client.Info(ctx)
+	now := s.nowMs()
+	traffic, _ := s.telemetry.TrafficSeries(ctx, rangeStr)
+	insights, _ := s.telemetry.Insights(ctx, "24h")
+	activity, _ := s.telemetry.RecentActivity(ctx)
+	flowCount, _ := s.telemetry.CountFlows(ctx)
+	hasFlowData := flowCount > 0
+
+	series := make([]changes.TrafficPoint, 0, len(traffic.Series))
+	for _, point := range traffic.Series {
+		series = append(series, changes.TrafficPoint{T: point.T, Down: point.Down, Up: point.Up})
+	}
+	peakDown, peakUp := 0.0, 0.0
+	for i, point := range series {
+		if i == 0 || point.Down > peakDown {
+			peakDown = point.Down
+		}
+		if i == 0 || point.Up > peakUp {
+			peakUp = point.Up
+		}
+	}
+	topApps := make([]changes.AppUsage, 0, 5)
+	for i, app := range insights.Apps {
+		if i >= 5 {
+			break
+		}
+		topApps = append(topApps, changes.AppUsage{App: app.Name, Category: app.Category, Bytes: float64(app.Bytes), Sessions: app.Sessions})
+	}
+	stats := OverviewStats{ActiveSessions: changes.Ptr(int64(0))}
+	if hasFlowData {
+		stats.OnlineClients = changes.Ptr(int64(activity.ActiveClients))
+		stats.ActiveSessions = changes.Ptr(int64(activity.ActiveSessions))
+		stats.BlockedToday = changes.Ptr(insights.Totals.Blocked)
+	}
+	return &OverviewData{
+		Mode: changes.ModeLive, GeneratedAt: now,
+		Router: s.routerMeta(config, info),
+		Traffic: TrafficData{
+			Range: rangeStr, Down: traffic.Down, Up: traffic.Up, Series: series, PeakDown: peakDown, PeakUp: peakUp,
+		},
+		Stats: stats, Health: emptyHealth(), Interfaces: parseInterfaces(config),
+		TopApps: topApps, RecentEvents: []changes.SecurityEvent{},
+		Collector: CollectorInfo{Netflow: s.netflowPort != nil, HTTPIngest: s.httpIngest},
+	}, nil
+}
+
+// Interfaces implements GET /api/interfaces.
+func (s *LiveService) Interfaces(ctx context.Context) ([]changes.InterfaceInfo, error) {
+	config, err := s.readConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return parseInterfaces(config), nil
+}
+
+// Routes implements GET /api/routes.
+func (s *LiveService) Routes(ctx context.Context) (*RouteData, error) {
+	config, err := s.readConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &RouteData{
+		Mode: changes.ModeLive, Routes: parseRoutes(config),
+		Notices: []string{"此处显示运行配置中的静态路由；BGP / OSPF 等动态路由与内核转发表尚未采集。"},
+	}, nil
+}
+
+// Firewall implements GET /api/firewall.
+func (s *LiveService) Firewall(ctx context.Context) (*FirewallData, error) {
+	config, err := s.readConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	chains, parseNotices := parseFirewall(config)
+	aliases := parseFirewallAliases(config)
+	for i := range aliases {
+		aliases[i].UsedBy = liveAliasUsageCount(chains, aliases[i].Name)
+	}
+	var blockedToday *int64
+	if flows, _ := s.telemetry.CountFlows(ctx); flows > 0 {
+		if insights, ierr := s.telemetry.Insights(ctx, "24h"); ierr == nil {
+			blockedToday = changes.Ptr(insights.Totals.Blocked)
+		}
+	}
+	notices := append(parseNotices, "规则来自 VyOS running config；命中计数、连接跟踪与实时状态需要额外的遥测数据源。")
+	return &FirewallData{
+		Mode: changes.ModeLive, Chains: chains, Aliases: aliases,
+		BlockedToday: blockedToday, TotalHits: nil, Stateful: nil, Notices: notices,
+	}, nil
+}
+
+// Nat implements GET /api/nat.
+func (s *LiveService) Nat(ctx context.Context) (*NatData, error) {
+	config, err := s.readConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rules, masquerade := parseNat(config)
+	return &NatData{Mode: changes.ModeLive, Rules: rules, Masquerade: masquerade}, nil
+}
+
+// Clients implements GET /api/clients. Live client inventory is not collected.
+func (s *LiveService) Clients(ctx context.Context) (*ClientData, error) {
+	return &ClientData{
+		Mode: changes.ModeLive, Clients: []changes.ClientDevice{}, QuarantinedIDs: []string{},
+		Notices: []string{"实时模式尚未接入 DHCP 租约 / ARP 终端识别数据源，因此不会展示虚构的终端列表。可先通过流量审计查看已采集到的源地址。"},
+	}, nil
+}
+
+// DHCP implements GET /api/dhcp.
+func (s *LiveService) DHCP(ctx context.Context) (*changes.DhcpData, error) {
+	config, err := s.readConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	parsed := parseDhcp(config)
+	return &changes.DhcpData{
+		Mode: changes.ModeLive, Pools: parsed.Pools, Leases: []changes.DhcpLease{},
+		Reservations: parsed.Reservations, DNSUpstreams: parsed.DNSUpstreams,
+		Notices: []string{"实时模式从运行配置读取地址池、静态分配与 DNS 上游；活动租约和上游健康度需要额外的遥测接口。"},
+	}, nil
+}
+
+// WireGuard implements GET /api/vpn/wireguard.
+func (s *LiveService) WireGuard(ctx context.Context) (*WireGuardData, error) {
+	config, err := s.readConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return parseWireGuard(config, changes.ModeLive), nil
+}
+
+// Security implements GET /api/security.
+func (s *LiveService) Security(ctx context.Context) (*SecurityData, error) {
+	config, err := s.readConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	chains, _ := parseFirewall(config)
+	blocks := activeBlocksFromChains(chains)
+	loggingRules := 0
+	for _, chain := range changes.ChainNames {
+		cs := chains[chain]
+		if cs == nil {
+			continue
+		}
+		for _, rule := range cs.Rules {
+			if rule.Enabled && rule.Log {
+				loggingRules++
+			}
+		}
+	}
+	forwardDefault := "accept"
+	if chains[changes.ChainForward] != nil {
+		forwardDefault = chains[changes.ChainForward].DefaultAction
+	}
+	inputDefault := "accept"
+	if chains[changes.ChainInput] != nil {
+		inputDefault = chains[changes.ChainInput].DefaultAction
+	}
+	isDrop := func(action string) bool { return action == "drop" || action == "reject" }
+	boundaryStatus := "inactive"
+	if isDrop(forwardDefault) && isDrop(inputDefault) {
+		boundaryStatus = "active"
+	}
+	loggingStatus := "inactive"
+	if loggingRules > 0 {
+		loggingStatus = "active"
+	}
+	flowCount, _ := s.telemetry.CountFlows(ctx)
+	baselineDetail, baselineStatus := "尚未接入流记录", "unknown"
+	if flowCount > 0 {
+		baselineDetail, baselineStatus = "正在根据已接入的流记录建立基线", "monitoring"
+	}
+	return &SecurityData{
+		Mode: changes.ModeLive, Score: nil,
+		Stats:  SecurityStats{EventsToday: 0, Blocked: 0, Unresolved: 0, BlockedSources: int64(len(blocks))},
+		Events: []changes.SecurityEvent{}, ActiveBlocks: blocks,
+		Controls: []changes.SecurityControl{
+			{ID: "boundary", Label: "边界访问控制", Detail: fmt.Sprintf("转发链默认 %s · 入站链默认 %s", forwardDefault, inputDefault), Status: boundaryStatus},
+			{ID: "logging", Label: "规则命中日志", Detail: fmt.Sprintf("%d 条规则开启 log 记录", loggingRules), Status: loggingStatus},
+			{ID: "intel", Label: "威胁情报匹配", Detail: "需要接入外部情报源", Status: "unknown"},
+			{ID: "ips", Label: "入侵防御签名", Detail: "需要接入 IDS / IPS 事件源", Status: "unknown"},
+			{ID: "baseline", Label: "异常流量基线", Detail: baselineDetail, Status: baselineStatus},
+		},
+		Notices: []string{"实时模式仅展示由本控制台创建并带 [VP:sec:*] 标记的封禁规则组；IDS / IPS 告警事件需要接入独立事件源，本版本未采集。"},
+	}, nil
+}
+
+// System implements GET /api/system.
+func (s *LiveService) System(ctx context.Context) (*SystemData, error) {
+	config, err := s.readConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	info := s.client.Info(ctx)
+	settings, _ := s.telemetry.Settings(ctx)
+	dhcp := parseDhcp(config)
+	auditLogs := int64(0)
+	if s.db != nil {
+		if counted, cerr := countAuditLogs(ctx, s.db); cerr == nil {
+			auditLogs = counted
+		}
+	}
+	flowCount, _ := s.telemetry.CountFlows(ctx)
+	var apiEndpoint *string
+	if s.apiURL != "" {
+		if parsed, perr := url.Parse(s.apiURL); perr == nil && parsed.Scheme != "" && parsed.Host != "" {
+			origin := parsed.Scheme + "://" + parsed.Host
+			apiEndpoint = &origin
+		}
+	}
+	apiDetail := "已连接"
+	if apiEndpoint != nil {
+		apiDetail = "HTTPS · " + *apiEndpoint
+	}
+	dhcpStatus, dhcpDetail := "unknown", "运行配置中未发现 DHCP 地址池"
+	if len(dhcp.Pools) > 0 {
+		dhcpStatus, dhcpDetail = "running", fmt.Sprintf("%d 个地址池（来自配置）", len(dhcp.Pools))
+	}
+	dnsStatus, dnsDetail := "unknown", "运行配置中未发现 DNS 上游"
+	if len(dhcp.DNSUpstreams) > 0 {
+		dnsStatus, dnsDetail = "running", fmt.Sprintf("%d 个上游（来自配置）", len(dhcp.DNSUpstreams))
+	}
+	collectorStatus := "stopped"
+	collectorDetail := "未启用 NetFlow 或 HTTP 接入"
+	if s.netflowPort != nil {
+		collectorStatus, collectorDetail = "running", fmt.Sprintf("NetFlow v5 UDP :%d", *s.netflowPort)
+	} else if s.httpIngest {
+		collectorStatus, collectorDetail = "running", "HTTP 流记录接入已启用"
+	}
+	confirmSeconds, _ := changes.ConfirmWindow(changes.ModeLive, s.confirmSeconds)
+	return &SystemData{
+		Mode: changes.ModeLive, Router: s.routerMeta(config, info), Health: emptyHealth(),
+		Services: []ServiceStatus{
+			{Name: "vyos-api", Label: "VyOS HTTP API", Status: "running", Detail: apiDetail},
+			{Name: "ssh", Label: "SSH 管理", Status: "unknown", Detail: "未主动探测"},
+			{Name: "dhcp", Label: "DHCP 服务", Status: dhcpStatus, Detail: dhcpDetail},
+			{Name: "dns", Label: "DNS 转发", Status: dnsStatus, Detail: dnsDetail},
+			{Name: "flow-collector", Label: "流量审计采集", Status: collectorStatus, Detail: collectorDetail},
+			{Name: "config", Label: "配置保存", Status: "running", Detail: "确认保留后调用 /config-file save"},
+		},
+		Storage: StorageInfo{
+			FlowRecords: flowCount, AuditLogs: auditLogs, RetentionDays: settings.RetentionDays,
+			NetflowPort: s.netflowPort, HTTPIngestEnabled: s.httpIngest, ConfirmSeconds: confirmSeconds, APIEndpoint: apiEndpoint,
+		},
+		Notices: []string{"实时模式不采集 CPU、内存、磁盘、温度与运行时长，相关指标显示为「未采集」而不是模拟值。"},
+	}, nil
+}
+
+// ConfigText implements GET /api/config/running: VyOS command output with all
+// credential values redacted before it leaves the process.
+func (s *LiveService) ConfigText(ctx context.Context) (string, error) {
+	data, err := s.client.Show(ctx, []string{"configuration", "commands"})
+	if err != nil {
+		return "", mapVyosError(err)
+	}
+	if text, ok := data.(string); ok {
+		return redact.RedactConfigText(text), nil
+	}
+	return "", changes.NewAppError(502, "UNEXPECTED_RESPONSE", "VyOS API 未返回可识别的运行配置文本。")
+}
+
+// Search implements GET /api/search.
+func (s *LiveService) Search(ctx context.Context, query string) (*SearchResults, error) {
+	trimmed := strings.TrimSpace(query)
+	needle := strings.ToLower(trimmed)
+	results := &SearchResults{Clients: []SearchClient{}, Rules: []SearchRule{}, Routes: []SearchRoute{}, Flows: []SearchFlow{}}
+	if needle == "" {
+		return results, nil
+	}
+	config, err := s.readConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	chains, _ := parseFirewall(config)
+	for _, chain := range changes.ChainNames {
+		cs := chains[chain]
+		if cs == nil {
+			continue
+		}
+		for _, rule := range cs.Rules {
+			if len(results.Rules) >= 6 {
+				break
+			}
+			if strings.Contains("#"+strconv.Itoa(rule.ID), needle) || strings.Contains(strings.ToLower(rule.Description), needle) {
+				results.Rules = append(results.Rules, SearchRule{Chain: chain, ID: rule.ID, Description: rule.Description, Action: rule.Action})
+			}
+		}
+	}
+	for _, route := range parseRoutes(config) {
+		if len(results.Routes) >= 3 {
+			break
+		}
+		if strings.Contains(strings.ToLower(route.Destination), needle) || strings.Contains(strings.ToLower(route.NextHop), needle) || strings.Contains(strings.ToLower(route.Description), needle) {
+			results.Routes = append(results.Routes, SearchRoute{Destination: route.Destination, NextHop: route.NextHop})
+		}
+	}
+	page, _ := s.telemetry.QueryFlows(ctx, telemetry.FlowQuery{Range: "24h", Q: trimmed, PageSize: 4})
+	for _, flow := range page.Items {
+		target := flow.DstIP
+		if flow.Domain != nil && *flow.Domain != "" {
+			target = *flow.Domain
+		}
+		results.Flows = append(results.Flows, SearchFlow{ID: flow.ID, Ts: flow.Ts, Label: fmt.Sprintf("%s → %s · %s", flow.ClientName, target, flow.App)})
+	}
+	return results, nil
+}
+
+// PrepareChange implements changes.Router against the running configuration.
+func (s *LiveService) PrepareChange(ctx context.Context, input json.RawMessage) (*changes.PreparedChange, error) {
+	config, err := s.readConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	chains, _ := parseFirewall(config)
+	natRules, _ := parseNat(config)
+	dhcp := parseDhcp(config)
+	prepareCtx := changes.PrepareContext{
+		Mode:            changes.ModeLive,
+		Interfaces:      parseInterfaces(config),
+		Firewall:        chains,
+		FirewallAliases: parseFirewallAliases(config),
+		NatRules:        natRules,
+		Routes:          parseRoutes(config),
+		Clients:         []changes.ClientDevice{},
+		DHCP:            changes.PrepareDHCP{Pools: dhcp.Pools, Leases: []changes.DhcpLease{}, Reservations: dhcp.Reservations},
+		WireGuard:       parseWireGuard(config, changes.ModeLive),
+		Reserved:        reservedIDsFromConfig(config),
+	}
+	return changes.PrepareChange(prepareCtx, input, s.nowMs())
+}
+
+// ApplyChange implements changes.Router using the configured live backend.
+func (s *LiveService) ApplyChange(ctx context.Context, change *changes.StoredChange) (changes.ApplyResult, error) {
+	snapshot, err := s.backend.Apply(ctx, change)
+	if err != nil {
+		return changes.ApplyResult{}, err
+	}
+	return changes.ApplyResult{Snapshot: snapshot}, nil
+}
+
+// ConfirmChange implements changes.Router.
+func (s *LiveService) ConfirmChange(ctx context.Context, change *changes.StoredChange) ([]string, error) {
+	return s.backend.Confirm(ctx, change, change.SnapshotJSON)
+}
+
+// RevertChange implements changes.Router.
+func (s *LiveService) RevertChange(ctx context.Context, change *changes.StoredChange, snapshot *string) error {
+	return s.backend.Revert(ctx, change, snapshot)
+}
+
+// ResolveEvent implements POST /api/security/events/:id/resolve; live mode has
+// no local security event source.
+func (s *LiveService) ResolveEvent(ctx context.Context, id string, resolved bool) error {
+	return changes.NewAppError(404, "NOT_FOUND", "实时模式没有本地安全事件源。")
+}
+
+var (
+	_ Service        = (*LiveService)(nil)
+	_ changes.Router = (*LiveService)(nil)
+)

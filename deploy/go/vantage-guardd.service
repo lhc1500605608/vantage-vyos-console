@@ -1,0 +1,39 @@
+[Unit]
+Description=Vantage Guard - VyOS configuration safety watchdog
+Documentation=https://github.com/lhc1500605608/vantage-vyos-console
+After=local-fs.target vyos-router.service vyos-configd.service
+Before=vantage-api.service
+StartLimitIntervalSec=0
+# The boot hook re-installs and starts this unit after configuration is applied.
+
+[Service]
+Type=notify
+ExecStart=/config/vantage/bin/vantage-guardd --state-dir /config/vantage/guardd --admin-sock /run/vantage/guardd-admin.sock --api-sock /run/vantage/guardd-api.sock --interface eth0 --management-ports 22,443 --confirm-minutes 2 --probation 40s
+Restart=always
+RestartSec=2
+WatchdogSec=15
+NotifyAccess=main
+TimeoutStartSec=45s
+TimeoutStopSec=20s
+KillMode=control-group
+OOMScoreAdjust=-900
+Environment=GOMEMLIMIT=20MiB
+# vyos commit/save helpers execute in this cgroup and are charged here. The daemon itself is ~11 MiB RSS;
+# a 32 MiB MemoryMax was measured to OOM vbash during baseline capture. 128 MiB is the verified floor.
+MemoryAccounting=true
+MemoryMax=128M
+LimitNOFILE=4096
+NoNewPrivileges=false
+PrivateTmp=false
+ProtectControlGroups=true
+ProtectKernelModules=true
+ProtectKernelTunables=false
+ProtectHome=true
+LockPersonality=true
+RestrictSUIDSGID=false
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=vantage-guardd
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,331 @@
+package auth
+
+import (
+	"database/sql"
+	"errors"
+	"time"
+	"unicode/utf8"
+
+	"vantage/internal/config"
+	"vantage/internal/model"
+	"vantage/internal/store"
+)
+
+type Service struct {
+	Store  *store.Store
+	DB     *sql.DB
+	Config *config.Config
+}
+
+func NewService(st *store.Store, cfg *config.Config) *Service {
+	return &Service{Store: st, DB: st.DB(), Config: cfg}
+}
+
+type UserMfaFacts struct {
+	TotpEnabled            bool
+	PasskeyCount           int64
+	RecoveryCodesRemaining int64
+	MfaEnabled             bool
+}
+
+func LoadUserPermissions(q store.TxCapable, userID int64, role model.Role) ([]model.Permission, error) {
+	if role == model.RoleAdmin {
+		return append([]model.Permission{}, model.Permissions...), nil
+	}
+	rows, err := q.Query("SELECT permission FROM user_permissions WHERE user_id = ? ORDER BY permission", userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []model.Permission{}
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, err
+		}
+		if model.IsPermission(p) {
+			out = append(out, model.Permission(p))
+		}
+	}
+	return out, rows.Err()
+}
+
+func RevokeUserSessions(q store.TxCapable, userID int64) error {
+	_, err := q.Exec("DELETE FROM sessions WHERE user_id = ?", userID)
+	return err
+}
+
+// LoadUserMfaFacts loads TOTP/passkey/recovery facts. Pass totpEnabled when already selected.
+func LoadUserMfaFacts(q store.TxCapable, userID int64, totpEnabled *bool) (UserMfaFacts, error) {
+	facts := UserMfaFacts{}
+	if totpEnabled != nil {
+		facts.TotpEnabled = *totpEnabled
+	} else {
+		var v int
+		err := q.QueryRow("SELECT totp_enabled FROM users WHERE id = ?", userID).Scan(&v)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return facts, err
+		}
+		facts.TotpEnabled = err == nil && v == 1
+	}
+	if err := q.QueryRow("SELECT COUNT(*) AS n FROM webauthn_credentials WHERE user_id = ?", userID).Scan(&facts.PasskeyCount); err != nil {
+		return facts, err
+	}
+	if err := q.QueryRow("SELECT COUNT(*) AS n FROM mfa_recovery_codes WHERE user_id = ? AND used_at IS NULL", userID).Scan(&facts.RecoveryCodesRemaining); err != nil {
+		return facts, err
+	}
+	facts.MfaEnabled = facts.TotpEnabled || facts.PasskeyCount > 0
+	return facts, nil
+}
+
+// BuildSessionUser builds the canonical SessionUser from current database state.
+func BuildSessionUser(q store.TxCapable, policy model.MfaPolicy, userID int64) (*model.SessionUser, error) {
+	var id int64
+	var username, displayName, role string
+	var enabled, totpEnabled int
+	err := q.QueryRow("SELECT id, username, display_name, role, enabled, totp_enabled FROM users WHERE id = ?", userID).Scan(&id, &username, &displayName, &role, &enabled, &totpEnabled)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	totp := totpEnabled == 1
+	facts, err := LoadUserMfaFacts(q, id, &totp)
+	if err != nil {
+		return nil, err
+	}
+	permissions, err := LoadUserPermissions(q, id, model.Role(role))
+	if err != nil {
+		return nil, err
+	}
+	isEnabled := enabled == 1
+	return &model.SessionUser{
+		ID:                    id,
+		Username:              username,
+		DisplayName:           displayName,
+		Role:                  model.Role(role),
+		Enabled:               isEnabled,
+		Permissions:           permissions,
+		MfaEnabled:            facts.MfaEnabled,
+		MfaEnrollmentRequired: model.IsMfaEnrollmentRequired(policy, model.Role(role), permissions, isEnabled, facts.MfaEnabled),
+	}, nil
+}
+
+func (s *Service) BuildSessionUser(userID int64) (*model.SessionUser, error) {
+	return BuildSessionUser(s.DB, s.Config.MfaPolicy, userID)
+}
+
+func truncateUTF16(value string, max int) string {
+	if utf8.RuneCountInString(value) <= max {
+		return value
+	}
+	runes := []rune(value)
+	return string(runes[:max])
+}
+
+// VerifyCredentials checks username/password. Unknown users still pay the scrypt cost.
+func (s *Service) VerifyCredentials(username, password string) (*model.SessionUser, error) {
+	var id int64
+	var storedHash string
+	var enabled, totpEnabled int
+	err := s.DB.QueryRow("SELECT id, password_hash, enabled, totp_enabled FROM users WHERE username = ?", username).Scan(&id, &storedHash, &enabled, &totpEnabled)
+	if errors.Is(err, sql.ErrNoRows) {
+		VerifyPassword(password, dummyHash)
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !VerifyPassword(password, storedHash) {
+		return nil, nil
+	}
+	if enabled != 1 {
+		return nil, nil
+	}
+	return s.BuildSessionUser(id)
+}
+
+// CreateSession stores only the SHA-256 digest of a random 256-bit session token.
+func (s *Service) CreateSession(user *model.SessionUser, ip, userAgent string) (string, int64, error) {
+	token, err := randomToken(32)
+	if err != nil {
+		return "", 0, err
+	}
+	now := time.Now().UnixMilli()
+	ttlMs := int64(s.Config.SessionTTLHours) * 3600 * 1000
+	expiresAt := now + ttlMs
+	if _, err := s.DB.Exec("DELETE FROM sessions WHERE expires_at < ?", now); err != nil {
+		return "", 0, err
+	}
+	var ipVal any
+	if ip != "" {
+		ipVal = ip
+	}
+	if _, err := s.DB.Exec(
+		"INSERT INTO sessions(token_hash, user_id, created_at, expires_at, ip, user_agent) VALUES(?, ?, ?, ?, ?, ?)",
+		HashToken(token), user.ID, now, expiresAt, ipVal, truncateUTF16(userAgent, 200),
+	); err != nil {
+		return "", 0, err
+	}
+	return token, expiresAt, nil
+}
+
+// ResolveSession loads the user for a raw cookie token; grants/MFA/policy are reloaded every request.
+func (s *Service) ResolveSession(token string) (*model.SessionUser, error) {
+	if len(token) < 20 {
+		return nil, nil
+	}
+	tokenHash := HashToken(token)
+	var userID int64
+	var expiresAt int64
+	var enabled int
+	err := s.DB.QueryRow(
+		`SELECT u.id, u.enabled, s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?`,
+		tokenHash,
+	).Scan(&userID, &enabled, &expiresAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if expiresAt < time.Now().UnixMilli() || enabled != 1 {
+		_, _ = s.DB.Exec("DELETE FROM sessions WHERE token_hash = ?", tokenHash)
+		return nil, nil
+	}
+	user, err := s.BuildSessionUser(userID)
+	if err != nil {
+		return nil, err
+	}
+	if user == nil {
+		_, _ = s.DB.Exec("DELETE FROM sessions WHERE token_hash = ?", tokenHash)
+		return nil, nil
+	}
+	return user, nil
+}
+
+func (s *Service) DestroySession(token string) error {
+	if token == "" {
+		return nil
+	}
+	_, err := s.DB.Exec("DELETE FROM sessions WHERE token_hash = ?", HashToken(token))
+	return err
+}
+
+// SeedUsers mirrors server/auth.ts seedUsers. migratedFromDemo is true only on a demo->live transition.
+func SeedUsers(st *store.Store, cfg *config.Config, migratedFromDemo bool) error {
+	db := st.DB()
+	now := time.Now().UnixMilli()
+	if cfg.Mode == model.ModeLive {
+		bootstrapPassword := cfg.AdminPassword
+		return store.Tx(db, func(tx *sql.Tx) error {
+			if migratedFromDemo {
+				if _, err := tx.Exec("DELETE FROM sessions; DELETE FROM user_permissions; DELETE FROM users;"); err != nil {
+					return err
+				}
+			}
+			var id int64
+			var storedHash, role string
+			var enabled int
+			err := tx.QueryRow("SELECT id, password_hash, role, enabled FROM users WHERE username = ?", cfg.AdminUser).Scan(&id, &storedHash, &role, &enabled)
+			if errors.Is(err, sql.ErrNoRows) {
+				_, err = tx.Exec(
+					`INSERT INTO users(username, password_hash, display_name, role, created_at, updated_at, enabled)
+					 VALUES(?, ?, ?, 'admin', ?, ?, 1)`,
+					cfg.AdminUser, HashPassword(bootstrapPassword), "路由器管理员", now, now,
+				)
+				return err
+			}
+			if err != nil {
+				return err
+			}
+			passwordChanged := !VerifyPassword(bootstrapPassword, storedHash)
+			if passwordChanged {
+				if _, err := tx.Exec(
+					`UPDATE users
+					 SET password_hash = ?, display_name = ?, role = 'admin', enabled = 1, updated_at = ?,
+					     totp_secret = NULL, totp_pending_secret = NULL, totp_pending_expires_at = NULL,
+					     totp_last_step = NULL, totp_enabled = 0
+					 WHERE id = ?`,
+					HashPassword(bootstrapPassword), "路由器管理员", now, id,
+				); err != nil {
+					return err
+				}
+				for _, stmt := range []string{
+					"DELETE FROM mfa_challenges WHERE user_id = ?",
+					"DELETE FROM mfa_recovery_codes WHERE user_id = ?",
+					"DELETE FROM webauthn_credentials WHERE user_id = ?",
+					"DELETE FROM webauthn_action_tokens WHERE user_id = ?",
+				} {
+					if _, err := tx.Exec(stmt, id); err != nil {
+						return err
+					}
+				}
+				if err := RevokeUserSessions(tx, id); err != nil {
+					return err
+				}
+			} else if role != "admin" || enabled != 1 {
+				if _, err := tx.Exec("UPDATE users SET role = 'admin', enabled = 1, updated_at = ? WHERE id = ?", now, id); err != nil {
+					return err
+				}
+				if err := RevokeUserSessions(tx, id); err != nil {
+					return err
+				}
+			}
+			_, err = tx.Exec("DELETE FROM user_permissions WHERE user_id = ?", id)
+			return err
+		})
+	}
+	return store.Tx(db, func(tx *sql.Tx) error {
+		for _, account := range cfg.DemoAccounts {
+			var id int64
+			var existingRole string
+			err := tx.QueryRow("SELECT id, role FROM users WHERE username = ?", account.Username).Scan(&id, &existingRole)
+			if errors.Is(err, sql.ErrNoRows) {
+				res, err := tx.Exec(
+					`INSERT INTO users(username, password_hash, display_name, role, created_at, enabled)
+					 VALUES(?, ?, ?, ?, ?, 1)`,
+					account.Username, HashPassword(account.Password), account.DisplayName, string(account.Role), now,
+				)
+				if err != nil {
+					return err
+				}
+				id, _ = res.LastInsertId()
+				if account.Role != model.RoleAdmin {
+					for _, p := range model.DefaultPermissionsForRole(account.Role) {
+						if _, err := tx.Exec("INSERT OR IGNORE INTO user_permissions(user_id, permission, granted_by, granted_at) VALUES(?, ?, NULL, ?)", id, string(p), now); err != nil {
+							return err
+						}
+					}
+				}
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			// Demo reseeding intentionally leaves all TOTP columns untouched so enrolled demo users keep MFA.
+			if _, err := tx.Exec("UPDATE users SET password_hash = ?, display_name = ?, role = ?, enabled = 1 WHERE id = ?",
+				HashPassword(account.Password), account.DisplayName, string(account.Role), id); err != nil {
+				return err
+			}
+			if existingRole != string(account.Role) {
+				if _, err := tx.Exec("DELETE FROM user_permissions WHERE user_id = ?", id); err != nil {
+					return err
+				}
+				if account.Role != model.RoleAdmin {
+					for _, p := range model.DefaultPermissionsForRole(account.Role) {
+						if _, err := tx.Exec("INSERT OR IGNORE INTO user_permissions(user_id, permission, granted_by, granted_at) VALUES(?, ?, NULL, ?)", id, string(p), now); err != nil {
+							return err
+						}
+					}
+				}
+			} else if account.Role == model.RoleAdmin {
+				if _, err := tx.Exec("DELETE FROM user_permissions WHERE user_id = ?", id); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+}

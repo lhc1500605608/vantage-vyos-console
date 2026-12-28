@@ -1,0 +1,287 @@
+package changes
+
+// This file holds the router domain DTOs shared by change preparation, the demo
+// state machine and the live VyOS parsers. JSON tags mirror shared/types.ts.
+
+const (
+	ModeDemo = "demo"
+	ModeLive = "live"
+
+	ChainForward = "forward"
+	ChainInput   = "input"
+	ChainOutput  = "output"
+
+	AliasTypeAddress = "address"
+	AliasTypeNetwork = "network"
+	AliasTypePort    = "port"
+	AliasTypeMac     = "mac"
+)
+
+// ChainNames lists the firewall chains in their canonical order.
+var ChainNames = []string{ChainForward, ChainInput, ChainOutput}
+
+// Ptr returns a pointer to v.
+func Ptr[T any](v T) *T { return &v }
+
+type InterfaceInfo struct {
+	Name        string   `json:"name"`
+	Type        string   `json:"type"`
+	Description string   `json:"description"`
+	Addresses   []string `json:"addresses"`
+	Mac         *string  `json:"mac"`
+	MTU         int      `json:"mtu"`
+	SpeedMbps   *int     `json:"speedMbps"`
+	AdminUp     bool     `json:"adminUp"`
+	OperStatus  string   `json:"operStatus"`
+	RxBps       *float64 `json:"rxBps"`
+	TxBps       *float64 `json:"txBps"`
+	RxBytes     *float64 `json:"rxBytes"`
+	TxBytes     *float64 `json:"txBytes"`
+	RxErrors    *int64   `json:"rxErrors"`
+	TxErrors    *int64   `json:"txErrors"`
+}
+
+type TrafficPoint struct {
+	T    int64   `json:"t"`
+	Down float64 `json:"down"`
+	Up   float64 `json:"up"`
+}
+
+type HealthData struct {
+	CPU         *float64  `json:"cpu"`
+	Memory      *float64  `json:"memory"`
+	Disk        *float64  `json:"disk"`
+	Temperature *float64  `json:"temperature"`
+	Load        []float64 `json:"load"`
+}
+
+type AppUsage struct {
+	App      string  `json:"app"`
+	Category string  `json:"category"`
+	Bytes    float64 `json:"bytes"`
+	Sessions int64   `json:"sessions"`
+}
+
+type FirewallAliasRef struct {
+	Type string `json:"type"`
+	Name string `json:"name"`
+}
+
+type FirewallAlias struct {
+	Name        string   `json:"name"`
+	Type        string   `json:"type"`
+	Description string   `json:"description"`
+	Members     []string `json:"members"`
+	UsedBy      int      `json:"usedBy"`
+	CreatedAt   *int64   `json:"createdAt"`
+}
+
+type FirewallRule struct {
+	ID                   int               `json:"id"`
+	Description          string            `json:"description"`
+	Action               string            `json:"action"`
+	Protocol             *string           `json:"protocol"`
+	Source               *string           `json:"source"`
+	SourcePort           *string           `json:"sourcePort"`
+	Destination          *string           `json:"destination"`
+	DestinationPort      *string           `json:"destinationPort"`
+	SourceGroup          *FirewallAliasRef `json:"sourceGroup"`
+	DestinationGroup     *FirewallAliasRef `json:"destinationGroup"`
+	SourcePortGroup      *FirewallAliasRef `json:"sourcePortGroup"`
+	DestinationPortGroup *FirewallAliasRef `json:"destinationPortGroup"`
+	Enabled              bool              `json:"enabled"`
+	Log                  bool              `json:"log"`
+	Hits                 *int64            `json:"hits"`
+	Bytes                *float64          `json:"bytes"`
+	LastHitAt            *int64            `json:"lastHitAt"`
+	CreatedAt            *int64            `json:"createdAt"`
+	ManagedBy            *string           `json:"managedBy"`
+	ClientID             *string           `json:"clientId"`
+	GroupID              *string           `json:"groupId"`
+}
+
+type FirewallChainState struct {
+	Name          string         `json:"name"`
+	DefaultAction string         `json:"defaultAction"`
+	Rules         []FirewallRule `json:"rules"`
+}
+
+type FirewallSet map[string]*FirewallChainState
+
+type StatefulCounts struct {
+	Established int64 `json:"established"`
+	Related     int64 `json:"related"`
+	Invalid     int64 `json:"invalid"`
+}
+
+type NatRule struct {
+	ID               int      `json:"id"`
+	Description      string   `json:"description"`
+	Protocol         string   `json:"protocol"`
+	InboundInterface string   `json:"inboundInterface"`
+	ExternalPort     int      `json:"externalPort"`
+	InternalAddress  string   `json:"internalAddress"`
+	InternalPort     int      `json:"internalPort"`
+	SourceCidr       *string  `json:"sourceCidr"`
+	Enabled          bool     `json:"enabled"`
+	Hits             *int64   `json:"hits"`
+	Bytes            *float64 `json:"bytes"`
+	CreatedAt        *int64   `json:"createdAt"`
+}
+
+type Masquerade struct {
+	Enabled       bool    `json:"enabled"`
+	InterfaceName *string `json:"interfaceName"`
+}
+
+type StaticRoute struct {
+	Destination string `json:"destination"`
+	NextHop     string `json:"nextHop"`
+	Description string `json:"description"`
+	Enabled     bool   `json:"enabled"`
+	CreatedAt   *int64 `json:"createdAt"`
+}
+
+type ClientDevice struct {
+	ID            string  `json:"id"`
+	Name          string  `json:"name"`
+	Hostname      string  `json:"hostname"`
+	IP            string  `json:"ip"`
+	Mac           string  `json:"mac"`
+	Vendor        string  `json:"vendor"`
+	DeviceType    string  `json:"deviceType"`
+	Connection    string  `json:"connection"`
+	AccessPoint   *string `json:"accessPoint"`
+	SignalDbm     *int    `json:"signalDbm"`
+	Online        bool    `json:"online"`
+	FirstSeen     int64   `json:"firstSeen"`
+	LastSeen      int64   `json:"lastSeen"`
+	UploadBytes   float64 `json:"uploadBytes"`
+	DownloadBytes float64 `json:"downloadBytes"`
+	OS            *string `json:"os"`
+}
+
+type DhcpPool struct {
+	ID               string   `json:"id"`
+	NetworkName      string   `json:"networkName"`
+	Subnet           string   `json:"subnet"`
+	RangeStart       string   `json:"rangeStart"`
+	RangeEnd         string   `json:"rangeEnd"`
+	Gateway          string   `json:"gateway"`
+	DNSServers       []string `json:"dnsServers"`
+	LeaseTimeSeconds int      `json:"leaseTimeSeconds"`
+}
+
+type DhcpLease struct {
+	ID        string `json:"id"`
+	Hostname  string `json:"hostname"`
+	IP        string `json:"ip"`
+	Mac       string `json:"mac"`
+	PoolID    string `json:"poolId"`
+	Status    string `json:"status"`
+	ExpiresAt *int64 `json:"expiresAt"`
+	IsStatic  bool   `json:"isStatic"`
+}
+
+type DhcpReservation struct {
+	ID          string `json:"id"`
+	Hostname    string `json:"hostname"`
+	IP          string `json:"ip"`
+	Mac         string `json:"mac"`
+	NetworkName string `json:"networkName"`
+	Subnet      string `json:"subnet"`
+	CreatedAt   *int64 `json:"createdAt"`
+}
+
+type DnsUpstream struct {
+	Address    string `json:"address"`
+	Protocol   string `json:"protocol"`
+	LatencyMs  *int64 `json:"latencyMs"`
+	Status     string `json:"status"`
+	Queries24h *int64 `json:"queries24h"`
+}
+
+type DhcpData struct {
+	Mode         string            `json:"mode"`
+	Pools        []DhcpPool        `json:"pools"`
+	Leases       []DhcpLease       `json:"leases"`
+	Reservations []DhcpReservation `json:"reservations"`
+	DNSUpstreams []DnsUpstream     `json:"dnsUpstreams"`
+	Notices      []string          `json:"notices,omitempty"`
+}
+
+type SecurityEvent struct {
+	ID          string  `json:"id"`
+	Ts          int64   `json:"ts"`
+	Severity    string  `json:"severity"`
+	Title       string  `json:"title"`
+	Category    string  `json:"category"`
+	Description string  `json:"description"`
+	SourceIP    *string `json:"sourceIp"`
+	SourcePort  *int    `json:"sourcePort"`
+	TargetIP    *string `json:"targetIp"`
+	TargetPort  *int    `json:"targetPort"`
+	ClientID    *string `json:"clientId"`
+	ClientName  *string `json:"clientName"`
+	Action      string  `json:"action"`
+	Rule        *string `json:"rule"`
+	Signature   *string `json:"signature"`
+	Protocol    *string `json:"protocol"`
+	Domain      *string `json:"domain"`
+	Count       *int    `json:"count"`
+	Resolved    bool    `json:"resolved"`
+}
+
+type ChainRuleRef struct {
+	Chain string `json:"chain"`
+	ID    int    `json:"id"`
+}
+
+type ActiveBlock struct {
+	GroupID   string         `json:"groupId"`
+	IP        string         `json:"ip"`
+	Reason    string         `json:"reason"`
+	CreatedAt *int64         `json:"createdAt"`
+	Rules     []ChainRuleRef `json:"rules"`
+	Degraded  bool           `json:"degraded"`
+	Warning   *string        `json:"warning"`
+}
+
+type SecurityControl struct {
+	ID     string `json:"id"`
+	Label  string `json:"label"`
+	Detail string `json:"detail"`
+	Status string `json:"status"`
+}
+
+type WireGuardPeer struct {
+	Name                   string   `json:"name"`
+	Description            string   `json:"description"`
+	PublicKey              string   `json:"publicKey"`
+	PresharedKeyConfigured bool     `json:"presharedKeyConfigured"`
+	Endpoint               *string  `json:"endpoint"`
+	AllowedIPs             []string `json:"allowedIps"`
+	PersistentKeepalive    *int     `json:"persistentKeepalive"`
+	Enabled                bool     `json:"enabled"`
+	LatestHandshakeAt      *int64   `json:"latestHandshakeAt"`
+	RxBytes                *float64 `json:"rxBytes"`
+	TxBytes                *float64 `json:"txBytes"`
+}
+
+type WireGuardInterface struct {
+	Name                 string          `json:"name"`
+	Description          string          `json:"description"`
+	Addresses            []string        `json:"addresses"`
+	ListenPort           *int            `json:"listenPort"`
+	MTU                  *int            `json:"mtu"`
+	PrivateKeyConfigured bool            `json:"privateKeyConfigured"`
+	PublicKey            *string         `json:"publicKey"`
+	Enabled              bool            `json:"enabled"`
+	Peers                []WireGuardPeer `json:"peers"`
+}
+
+type WireGuardData struct {
+	Mode       string               `json:"mode"`
+	Interfaces []WireGuardInterface `json:"interfaces"`
+	Notices    []string             `json:"notices"`
+}

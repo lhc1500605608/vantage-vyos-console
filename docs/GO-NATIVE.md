@@ -1,0 +1,122 @@
+# Go 本机化后端、Guardd 与应急 TUI
+
+日期：2026-12-28。执行《Vantage 后端 Go 本机化重构执行文档》Phase 0–4。React 前端与样式零修改：Go `vantage-api` 直接托管现有生产 `dist/`，在全新数据库上用 Chromium 完整通过既有 18 步 E2E。Node 后端保留为旧参考实现与回归基线，不再属于目标机运行栈，也不与 Go 并行写路由器。
+
+## 1. 交付物
+
+| 产物 | 源码 | 构建结果（gitignored 本地产物） |
+| --- | --- | --- |
+| `vantage-guardd` | `go/cmd/vantage-guardd`、`internal/{guard,ipc,vyos,rescue}` | 静态 Linux amd64 ELF（`CGO_ENABLED=0`、trimpath、`-s -w`） |
+| `vantage-ctl` | `go/cmd/vantage-ctl` 及 guardd 共享纯逻辑包 | 静态 Linux amd64，纯英文 ASCII TUI/CLI |
+| `vantage-api` | `go/cmd/vantage-api`、`internal/{config,store,model,auth,httpapi,router,changes,redact,telemetry,containers,compose,apps,ops}` | 静态 Linux amd64 + 本地 Windows amd64（仅 E2E，不部署路由器） |
+
+- 一键构建：Linux 下 `sh go/build.sh`；本开发工作区 PowerShell `./go/build.ps1`。脚本输出到 `go/bin/linux-amd64/`，并额外产出 Windows API 供 Playwright 使用；二进制不入 Git。
+- Go 模块 `module vantage`，依赖固定于 `go/go.mod`/`go.sum`：`modernc.org/sqlite`（纯 Go、无 CGO）、`golang.org/x/crypto`、`x/sys`、`x/term`、`go-webauthn/webauthn`、`yaml.v3`。
+- 50 余个 Go 源/测试文件合计约 5.7 万行；涵盖 SQLite 核心表与旧数据兼容、scrypt 密码、Cookie/CSRF/分层限流、RBAC、TOTP/恢复码/WebAuthn/step-up、AES-256-GCM Vault、OIDC PKCE、所有原有 HTTP API、NetFlow/遥测、Podman 引擎、7 个声明式应用模板、Compose 编排、诊断、WoL、Tailscale 与 SPA 静态托管。
+- 部署资产：[vantage-guardd.service](../deploy/go/vantage-guardd.service)、[vantage-api.service](../deploy/go/vantage-api.service)、[api.env.example](../deploy/go/api.env.example)、[install-on-vyos.sh](../deploy/go/install-on-vyos.sh)。
+
+## 2. Guardd 事务安全模型
+
+### 2.1 持久状态机与双层兜底
+
+- 状态：`IDLE → PREPARED → APPLIED → PROBATION → COMMITTED | ROLLED_BACK | RESCUE_HOLD`。改配置前先落盘 `journal.json`：事务 ID、bootId、前后/基线指纹、操作摘要、origin、截止时间、重试计数、错误等；写临时文件 → `fsync` → 原子 rename。目录 `0700 root:root`，文件 `0600`，不存完整配置明文。
+- 每次 API 下发启用 VyOS 原生 `commit-confirm <N> no-prompt`（默认整 2 分钟）。本地同时运行 PROBATION 探针：管理接口链路、IP、非 loopback 管理监听端口；仅当变更前正常才约束。默认每 3 秒，连续失败 5 次或截止前 10 秒未确认即回滚。公网单目标抖动不参与判定。
+- Fatal/手动回滚：用固定 `/usr/bin/vbash -s` 从 stdin 执行脚本，无宿主 shell 插值；加载事务前原生 `.boot` 快照并 commit，核对运行配置规范化指纹等于 `preFingerprint` 后才执行原生 `confirm` 取消挂起的重启定时器。重试上限 2 次；仍失败则**不发 confirm**、写 `RESCUE_HOLD`，交给 VyOS 原生 commit-confirm 到期兜底并防止死循环。
+- **真实 VyOS 兼容修复**：`show configuration commands` 文本不能被 `load`；快照改为从 `save /dev/stdout` 获取完整未掩码原生配置，落盘为 `.boot`，供差异展示的命令文本放仅 root 可读 `.boot.commands` sidecar。真实机上验证 `load_rc=0`。
+- 正常确认：指纹核对后原生 confirm/save，滚动写 `lkg-<ts>-<tx>.boot` + sidecar/manifest，原子更新 `lkg.boot` 软链，仅保留最近 10 份。首次变更前确保有不可变 `tx-pre` 基线。
+- 启动对账：同 bootId 的 APPLIED/PROBATION/WAL 继续观察或按指纹分类；跨重启只读核对当前配置与 pre 指纹，一致标 `ROLLED_BACK`，不一致标 `RESCUE_HOLD` 并告警，不覆盖串口人工救援修改。SIGTERM 绝不自动确认。
+- API 侧对 `change.reverted` 误报修复：正常停服导致的 context cancellation 仅记信息日志，不写虚假的救援失败审计。
+
+### 2.2 IPC 与最小权限
+
+`/run/vantage/` 两个 AF_UNIX newline-JSON socket，行长度与请求大小有界；Linux `SO_PEERCRED`：
+
+| Socket | 属主/模式 | 允许操作 |
+| --- | --- | --- |
+| `guardd-admin.sock` | `root:vyos` 或回退到 `vyos` 主组，`0660` | `status/journal/snapshots/diff/confirm/rollback/restore-lkg/adopt-baseline/rescue-allow-mgmt/rescue-close/restart-service` |
+| `guardd-api.sock` | `root:vantage-api`，`0660` | `apply`；以及仅 origin=`api` 的活动事务 `confirm`/`rollback`。root 默认不在 API 白名单，除非显式覆盖 |
+
+- 结构化白名单：`{op:"apply",summary,changes:[{action:"set"|"delete",path:[...],value?}]}`，最多 512 项。路径 token、值严格校验；省略 value 用于 `log`/`disable` 等无值 flag。硬拒绝 `system/service ssh/service https/pki/container` 等危险节点。Go API 写入前由 changes 引擎生成规范化操作，实时模式只通过 API socket 应用到 guardd。
+- Go router 给 guardd 的事务摘要使用纯 ASCII 技术文本（如 `Vantage API change interface.description.set (1 ops)`），不把中文 UI 标题写入串口日志造成 `????`。
+- 观察到的 socket 权限回退：精简 VyOS 无 `vyos` 组，guardd 自动使用 `vyos` 用户主组并记录 `socket_group_fallback`。部署必须创建 `vantage-api` 系统用户；可通过 `VANTAGE_GUARD_ADMIN_UIDS`/`VANTAGE_GUARD_API_UIDS` 在隔离测试覆盖。
+
+### 2.3 常驻与升级持久化
+
+- `vantage-guardd.service`：`Type=notify`、`WatchdogSec=15`、`Restart=always`、`RestartSec=2`、`StartLimitIntervalSec=0`、`OOMScoreAdjust=-900`、`GOMEMLIMIT=20MiB`。Go 主循环真实更新心跳，sd_notify 线程仅在主循环健康时每 5 秒发 `WATCHDOG=1`；启动 READY，停止 STOPPING。
+- 所有持久文件收敛 `/config/vantage/{bin,web,guardd,data,env,systemd,plugins}`。安装脚本经 `/config/scripts/vyos-postconfig-bootup.script` 追加幂等受管块，保留原 VyOS 注释并在开机/镜像升级后重新安装、启用、拉起 unit；`/config` 的 overlay 持久层跨镜像保留。
+- 真实实测偏差：systemd 把 guardd 调用的 `vbash`/commit/save 子进程计入同一 cgroup。`MemoryMax=32M` 基线捕获即 OOM，64M Apply 时 OOM，256M 全部故障测试通过；最终 unit 用 **`MemoryMax=128M`**（128M 亦完成整机重启验证）。guardd 自身稳态 RSS 约 **10.4–15 MiB**，远低于 25 MiB 门禁。
+
+## 3. 纯英文应急 TUI / CLI
+
+`vantage-ctl` 使用纯 ASCII 字符（实测原始字节最大值：纯文本诊断 122、PTY TUI 126）、无中文/Emoji/彩色依赖；`--no-color`、`TERM=vt100|linux`、80×24 串口与 `TERM=dumb`/非 TTY 的 CLI 回退。在线默认 admin socket；socket 不可达或 `--direct` 进入 Offline Rescue，直接读 `/config/vantage/guardd/snapshots/`、`/proc` 并调用 `vbash`，不依赖 guardd/API/浏览器。
+
+四个视图（`1`–`4`、`q` 退出）：
+
+1. **Status & Fallback**：online/offline、guard 版本/uptime、内存/基线指纹、活动 tx/摘要/倒计时、探针失败数；二次确认 `Confirm` / `Rollback Now`。
+2. **Snapshots**：LKG 列表、相对当前差异预览、二次确认恢复 LKG / 采纳新基线。
+3. **Rescue**：管理接口/IP、临时放行管理口 SSH/HTTPS 的 guard 标记规则、关闭放行、重启 guardd/API/VyOS HTTP API 的允许列表。
+4. **Diagnostics**：原生 ICMP Ping、Traceroute、TCP Probe、DNS、路由表、监听端口。
+
+非交互命令：`vantage-ctl status`、`rollback --yes`、`restore-lkg --yes`、`diag ping <host>`（以及 traceroute/tcp/dns/routes/listen）。离线写操作需 root，非 root 返回明确 permission denied。管理口临时放行/adopt/在线 API confirm 成功路径由注入测试覆盖；是否在具体防火墙策略上生效应由目标环境先验证，生产故障时仍以原生 commit-confirm、离线 LKG 恢复、串口为最后保障。
+
+## 4. 分阶段验收证据
+
+### Phase 0 — 工具链与静态构建
+
+- 本机 Go **1.27.5**（下载到 gitignored `.tmp-tools`，模块依赖 Go 1.26 最低版本）可执行。
+- `vantage-guardd` 早版经 SCP 到隔离 VyOS `172.27.47.200`：`file` = ELF 64-bit x86-64 statically linked，`ldd` = not a dynamic executable，`--version` 正常。最终三二进制由 `go/build.ps1` 静态构建。
+
+### Phase 1 — 真实隔离 VyOS 2026.11 四项故障注入
+
+1. **误配自动回滚且无二次重启**：通过 API socket 应用良性允许路径 `firewall ipv4 output filter rule 1` drop ICMP，使可选网关探针失败。原生 `commit-confirm.timer` 激活；探针 1/5→5/5 失败；约 18 秒后 guardd 自动加载基线、指纹验证、发送原生 `confirm` 取消定时器。规则移除，LKG 仍为变更前；持续观察 3 分钟以上 bootId、PID、uptime 连续，无重启。
+2. **kill -9 自拉起 + 原生兜底**：PROBATION 中 kill -9，systemd 约 3 秒内重启；日志 `reconciled result=PROBATION resumed=true`，保存截止时间/指纹，随后探针触发正常回滚并取消 timer。另一次应用后完全停掉 guardd：规则保留，原生 timer 到期 VyOS 自行重启恢复基线；新 bootId，guardd 启动对账 `boot_changed_during_transaction pre_match=true` 记 `ROLLED_BACK`，不覆盖配置。
+3. **串口离线急救**：guardd 停用时 `vantage-ctl --direct` 对人工 eth0 描述漂移执行 `restore-lkg --yes` 成功恢复；真实 PTY `TERM=vt100` 80×24 捕获四视图、diff、Rescue、routes、ping，字节全 ASCII；TUI 屏幕二次确认再次恢复漂移；真实 raw ICMP 网关 4/4 reply。
+4. **重启自拉起/RSS**：安装持久 unit+boot hook 后 `reboot`；新 bootId、服务 active/running、`MainPID` 新进程，`VmRSS≈10.7 MiB` <25MiB。启动早期在 `/config` 挂载前 unit 短暂重试，由 postconfig boot hook 确保最终运行。
+- 实验后当时清理，临时 unit/二进制/状态/socket取消；原 boot hook SHA-256 `923b1190…` 与实验前一致，保存的配置与基线指纹一致。
+
+### Phase 2 — 单写者
+
+Node 运行时不再部署在目标机。Go API 是唯一业务 HTTP 后端，所有实时配置应用只通过 `vantage-api`（`vantage-api` UID）→ `guardd-api.sock` → guardd → vbash。没有 Node 与 Go 并行写路由器；Node 仅作为可重复的旧回归基线（215 后端测试仍通过）。不保留双写切换开关，避免误启动形成 split-brain。
+
+### Phase 3 — Go API 等价迁移
+
+- 包测试：`go test -timeout 180s ./internal/... ./cmd/...` 全绿；`go vet` 干净；`gofmt -l` 无输出。覆盖 auth/store/RBAC/MFA/WebAuthn/Vault/OIDC mock、路由解析与 demo/live change、脱敏、遥测/NetFlow/CSV、Podman/Compose、apps 安装回滚、真实加密 KV、诊断/WoL/Tailscale解析、guard 状态机/IPC/离线恢复/TUI ASCII。
+- **现有 Playwright E2E 原封不动地对 Go API 通过：18/18 步，0 console/page/HTTP 错误。** `e2e/smoke.mjs` 支持 `VANTAGE_API_BIN` 启动 Windows 原生 Go 可执行文件；`E2E_TEMP_ROOT` 可指定可写临时目录。默认仍可用于旧 Node 基线。
+- 旧 Node 回归：`npm run typecheck` 通过；`npm test` 215 项，214 通过、1 项 Windows 不适用 POSIX 权限跳过、0 失败。React `src/` 与全局样式未修改。
+
+### Phase 4 — 隔离 VyOS 1GB RAM 全栈实测
+
+部署三个静态 ELF 二进制到 `/config/vantage`、创建 `vantage-api` 用户、受保护 env、静态 dist、双 systemd unit 与 boot hook。所有操作仅在隔离实验机，最终恢复干净基线。
+
+- **真实浏览器全栈（Chrome 1440×900，通过 SSH 本地端口转发到 VM 的 Go API）**：
+  - live 管理员登录、概览及原有只读页面正常。
+  - 在接口页修改 eth0 描述 → 暂存 → Dock 打开抽屉内联确认 → 应用。Go API 经受限 socket 交 guardd，真实 VyOS commit-confirm；页面显示 02:00 等待确认保护 → 点击保留更改 → guardd 原生确认保存。再通过同样 UI 恢复原描述；最终 eth0 = `VantageLab-Management`，原生配置基线 SHA-256 恢复一致。
+  - Podman 引擎真实识别 **5.8.8 (API 1.44)**；浏览器真实拉取 `redis:7-alpine`，完成后结果 38.5 MB / 镜像 `bb8953020f65…`。
+  - 浏览器编辑并校验 Compose `go-lab-redis`（redis:7-alpine、命名卷、`18090:6379`）→ 真实部署成功，UI `1 / 1 服务在线`、运行中、网络与命名卷实际存在（截图 [live-go-compose.png](screenshots/live-go-compose.png)）。
+  - 验收后通过 Go API 真实下线并删卷、删除拉取镜像；最终 containers=0/images=0/volumes=0，仅保留 Podman 默认网络1个。临时根因：Go 引擎初连失败因 VM rootful `/run/podman` 目录 root-only；隔离测试用 rootful Podman **loopback TCP 23750 + 显式 `CONTAINER_ALLOW_INSECURE_TCP=true`**，生产模板优先 rootless API 用户 socket 或受限专用组，非 loopback 明文 TCP 仍拒绝。
+- **API 停掉后的控制台自救**：`systemctl stop vantage-api` 后 `:8787` 连接失败；SSH 以 `vantage-ctl --no-color status / diag ping / diag routes / diag listen` 正常运行，IPv4 raw ICMP 4/4，所有输出 `non_ascii=0`、非法控制字节0；重启 API 恢复。此时业务 Web 完全不可用，guardd/console 独立工作。
+- **整机重启**：`sudo systemctl reboot` 后新 bootId `27c44d60…`；`vantage-guardd` 与 `vantage-api` 均由持久 unit/boot hook 自动 active，NRestarts 达稳定运行，API `/api/health` live ok。重启后重新登录成功，SQLite 保留用户、Vault 可用、审计历史、变更历史（4条均为 applied、无 pending）。后续发现并修复正常关机取消恢复任务误写失败审计的问题，最终版本停止日志仅 `pending change recovery stopped during service shutdown`。
+- **内存红线**：实测调优后 API unit `GOMEMLIMIT=32MiB` + `GOGC=50`（计划初值64MiB会使 API RSS≈59MiB，与 guard合计超65MiB）。最终整机重启后 RSS guard≈10.6MiB + API≈42.7MiB = **约53.3MiB**；完成多次真实操作/确认后观察到 guard≈14.5MiB + API≈44.6MiB = **约59.1MiB**，均 ≤65MiB。cgroup `MemoryCurrent` 同时观测约57–60MiB。VM 无任何 Node/nodejs 进程。
+- **权限隔离**：`vantage-api` UID/GID 系统用户；SQLite、WAL、SHM均为 `vantage-api:vantage-api 0600`、目录0700；以 root 切换到 `vantage-api` 实测无法读取 `guardd/snapshots/lkg.boot` 与 `guardd/journal.json`；`/config/vantage/env/api.env` root:vantage-api0640仅服务可读；bin root0755；web root:vantage-api0750/0640。
+- **实验机清理**：停止/禁用两服务，删除 `/etc/systemd/system/vantage*`、`/config/vantage`、`/run/vantage`、临时 `vantage-api` 用户、测试 Podman TCP 进程、部署包和临时 route/DNS；恢复原 boot hook（SHA-256 `923b1190…`）；保存的 `/config/config.boot` 与实验前基线同为 `4b1cd168…`；路由恢复仅 `172.27.32.0/20 dev eth0`，resolv.conf恢复 VyOS autogenerated；VyOS http-api/configd/ssh active；无 vantage/node 进程。截图保存在 `docs/screenshots/live-go*.png`。
+
+## 5. 部署概要
+
+```sh
+# 在开发机构建 Linux 静态二进制（CGO_ENABLED=0）
+sh go/build.sh    # 或工作区 PowerShell: ./go/build.ps1
+# 准备 staging：bin/{vantage-guardd,vantage-ctl,vantage-api}, web/（npm run build 的 dist）, systemd/*.service, env/api.env（从示例填写，仅 root:vantage-api 可读）
+# 在隔离目标机以 root 运行：
+sh install-on-vyos.sh /path/to/staging
+```
+
+安装后：`systemctl status vantage-guardd vantage-api`、`sudo vantage-ctl status`。`api.env` 里 `DASHBOARD_ADMIN_PASSWORD` 至少满足现有强密码规则；`VANTAGE_DATA_KEY` 独立备份。默认 API 回环 `127.0.0.1:8787`，HTTPS 反代参考既有 `docs/ROOTLESS-PODMAN.md`、`deploy/` 模板。
+
+## 6. 明确边界与未冒称完成项
+
+- **MemoryMax 偏差**：为真实 `vbash` 子进程 cgroup 计费，guardd unit最终128M而非32M；常驻 RSS 远低于限制。API soft limit从64M降到32M并加GOGC50以达总RSS红线。数值均来自此1GB隔离VM，不同 VyOS/kernel/负载须复测。
+- **系统自拉起极限**：systemd watchdog 与 OOM 保护已部署；真实硬件 watchdog 不存在于该 Hyper-V VM，因此内核硬挂/固件/根盘损坏仍依赖 Hyper-V 串口/控制台。TUI `--direct` 解决 guardd/API故障，不替代内核级救援。
+- **真实机未覆盖的 Guard 管理动作**：`rescue-allow-mgmt`/`rescue-close` 真实 VyOS 防火墙语法、`adopt-baseline`、在线重启服务、rollback 失败进入 RESCUE_HOLD 的部分极端分支由注入测试覆盖，未全部作为真实故障注入。主回滚、confirm取消、kill9、native timeout重启、离线恢复、重启持久化均真实通过。
+- **真实机业务范围**：Go live 主读取端点与真实接口描述 apply/confirm、真实 Podman pull/Compose、诊断已实测；未逐项对真实 VyOS 改写所有 NAT/DHCP/WireGuard/对象类型，它们由 Go 单元/HTTP 测试与 demo E2E覆盖；live 写路径统一经 guardd。
+- **外部服务**：Tailscale真实 tailnet、真实广播 WoL、真实 OIDC IdP、真实硬件 Passkey 未在本次新增实测；相关解析/失败降级/模拟认证器/后端测试保留既有边界说明。WoL真实发送未向用户局域网发包。
+- **Node 兼容**：现有 Node 源码/测试仍可用作参考，但不会部署到目标机；若有人自行运行旧 Node live 写路径，它不经过新 guardd。生产唯一受支持运行方式是这里的 Go 三二进制。

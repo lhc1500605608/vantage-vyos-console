@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "id": "filebrowser",
+  "name": "File Browser",
+  "version": "1.0.0",
+  "description": "通过浏览器管理路由器旁 NAS 上的文件：上传、下载、分享链接与多用户权限。",
+  "category": "storage",
+  "icon": "folder",
+  "image": "filebrowser/filebrowser:latest",
+  "command": ["-p", "8080"],
+  "website": "https://github.com/filebrowser/filebrowser",
+  "tags": ["NAS", "文件管理", "共享"],
+  "ports": [
+    { "name": "web", "label": "文件管理网页", "containerPort": 8080, "protocol": "tcp", "hostPort": 8082 }
+  ],
+  "volumes": [
+    { "name": "data", "label": "文件存储", "containerPath": "/srv" },
+    { "name": "database", "label": "用户与设置数据库", "containerPath": "/database" }
+  ],
+  "env": [
+    { "key": "TZ", "label": "时区", "type": "text", "default": "Asia/Shanghai" }
+  ],
+  "web": { "port": "web" },
+  "minMemoryMB": 64,
+  "notes": ["上游 File Browser 项目已宣布归档、不再提供安全修复，仅建议在受信内网评估使用；新部署优先考虑仍在维护的文件管理方案。", "镜像以非 root 用户运行，因此模板显式传入容器内 -p 8080 并使用高位主机端口，避免监听 80 被拒绝。", "首次登录默认账号密码由镜像决定，请登录后立即修改。文件存储在命名卷中，卸载时默认保留。"]
+}

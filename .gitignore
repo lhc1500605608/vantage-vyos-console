@@ -1,4 +1,5 @@
 node_modules/
+go/bin/
 dist/
 dist-server/
 .dev-server/

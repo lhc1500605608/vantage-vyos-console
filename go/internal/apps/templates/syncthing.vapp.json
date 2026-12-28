@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "id": "syncthing",
+  "name": "Syncthing",
+  "version": "1.0.0",
+  "description": "点对点加密文件同步，多台设备之间无需中心云盘，适合软路由 + NAS 场景。",
+  "category": "storage",
+  "icon": "refresh-cw",
+  "image": "syncthing/syncthing:latest",
+  "website": "https://syncthing.net/",
+  "tags": ["文件同步", "P2P", "NAS"],
+  "ports": [
+    { "name": "web", "label": "同步管理界面", "containerPort": 8384, "protocol": "tcp", "hostPort": 8384 },
+    { "name": "sync-tcp", "label": "节点同步 TCP", "containerPort": 22000, "protocol": "tcp", "hostPort": 22000 },
+    { "name": "sync-udp", "label": "节点发现与 QUIC", "containerPort": 22000, "protocol": "udp", "hostPort": 22000 }
+  ],
+  "volumes": [
+    { "name": "data", "label": "同步文件", "containerPath": "/var/syncthing" },
+    { "name": "config", "label": "设备身份与配置", "containerPath": "/config" }
+  ],
+  "env": [
+    { "key": "TZ", "label": "时区", "type": "text", "default": "Asia/Shanghai" }
+  ],
+  "web": { "port": "web" },
+  "minMemoryMB": 128,
+  "notes": ["默认高位网页端口 8384；同步端口 22000 需要从 WAN 访问时另行配置端口转发。"]
+}

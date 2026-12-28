@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "id": "tailscale",
+  "name": "Tailscale",
+  "version": "1.0.0",
+  "description": "基于 WireGuard 的零配置安全组网。此模板以 userspace 模式运行官方容器并加入 tailnet，无需特权设备或宿主网络。",
+  "category": "network",
+  "icon": "network",
+  "image": "ghcr.io/tailscale/tailscale:stable",
+  "website": "https://tailscale.com/",
+  "tags": ["Zero Trust", "远程接入", "Mesh VPN"],
+  "ports": [],
+  "volumes": [
+    { "name": "state", "label": "节点身份与状态", "containerPath": "/var/lib/tailscale" }
+  ],
+  "env": [
+    { "key": "TS_AUTHKEY", "label": "认证密钥 Auth Key", "type": "password", "required": true, "description": "建议使用一次性、短有效期、带标签的 auth key；只传给容器，不写入 Vantage 数据库或日志" },
+    { "key": "TS_HOSTNAME", "label": "tailnet 内主机名", "type": "text", "required": true, "default": "vantage-edge" },
+    { "key": "TS_STATE_DIR", "label": "状态目录", "type": "text", "required": true, "default": "/var/lib/tailscale" },
+    { "key": "TS_USERSPACE", "label": "Userspace 网络模式", "type": "boolean", "default": "true", "description": "true 时不需要 /dev/net/tun 或 NET_ADMIN，但不能充当内核级子网路由器或 exit node" },
+    { "key": "TS_ACCEPT_DNS", "label": "接受 tailnet DNS", "type": "boolean", "default": "false" }
+  ],
+  "minMemoryMB": 64,
+  "notes": [
+    "这是加入 tailnet 的 userspace 节点，不是具备内核转发的 subnet router / exit node；需要这些能力时应在 VyOS 宿主机原生部署 Tailscale。",
+    "Auth Key 是敏感凭据：模板不会显示回读值，请使用最小权限、短有效期并定期轮换。",
+    "应用中心显示容器状态；tailnet 实时握手与节点列表由同机安装 Tailscale CLI 的「远程接入」页面读取。"
+  ]
+}

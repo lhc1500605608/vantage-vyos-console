@@ -1,0 +1,113 @@
+// Command vantage-api is the Go HTTP API for Vantage: REST /api, SQLite and static dist hosting.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"strconv"
+	"syscall"
+	"time"
+
+	"vantage/internal/apps"
+	"vantage/internal/config"
+	"vantage/internal/httpapi"
+	"vantage/internal/ops"
+	"vantage/internal/router"
+	"vantage/internal/store"
+)
+
+func main() {
+	showVersion := flag.Bool("version", false, "print version and exit")
+	flag.Parse()
+	if *showVersion {
+		cfg, _ := config.Load()
+		version := "0.1.0"
+		if cfg.Version != "" {
+			version = cfg.Version
+		}
+		fmt.Printf("vantage-api %s\n", version)
+		return
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		log.Fatalf("[vantage] configuration error: %v", err)
+	}
+	srv, err := httpapi.Open(&cfg)
+	if err != nil {
+		log.Fatalf("[vantage] startup failed: %v", err)
+	}
+	defer func() { _ = srv.Close() }()
+
+	// Domain modules share the core store, auth middleware and audit trail.
+	if err := router.Register(srv); err != nil {
+		log.Fatalf("[vantage] router/telemetry registration failed: %v", err)
+	}
+	if err := apps.Register(srv); err != nil {
+		log.Fatalf("[vantage] container/app registration failed: %v", err)
+	}
+	if err := ops.Register(srv); err != nil {
+		log.Fatalf("[vantage] diagnostics/WoL/Tailscale registration failed: %v", err)
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	// Periodic maintenance: bound audit retention, drop expired MFA/WebAuthn state, re-tighten DB files.
+	maintenanceDone := make(chan struct{})
+	go func() {
+		defer close(maintenanceDone)
+		ticker := time.NewTicker(6 * time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				now := time.Now().UnixMilli()
+				_, _ = srv.MFA.CleanupExpired(now)
+				_ = srv.WebAuthn.Cleanup(now)
+				if cfg.AuditRetentionDays > 0 && cfg.AuditMaxRows > 0 {
+					_, _ = store.PruneAuditLog(srv.Store.DB(), cfg.AuditRetentionDays, cfg.AuditMaxRows)
+				}
+				store.SecureDatabaseFiles(cfg.DBPath)
+			}
+		}
+	}()
+
+	addr := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
+	httpServer := &http.Server{
+		Addr:              addr,
+		Handler:           srv,
+		ReadHeaderTimeout: 15 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+	errCh := make(chan error, 1)
+	go func() {
+		log.Printf("[vantage] API listening on http://%s (mode=%s, web=%s)", addr, cfg.Mode, cfg.WebDir)
+		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+	}()
+	select {
+	case <-ctx.Done():
+		log.Printf("[vantage] shutting down")
+	case err := <-errCh:
+		log.Printf("[vantage] server error: %v", err)
+		_ = httpServer.Close()
+		_ = srv.Close()
+		stop()
+		<-maintenanceDone
+		os.Exit(1)
+	}
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = httpServer.Shutdown(shutdownCtx)
+	<-maintenanceDone
+}

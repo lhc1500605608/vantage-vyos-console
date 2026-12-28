@@ -1,0 +1,45 @@
+[Unit]
+Description=Vantage Go API - static WebUI and operations backend
+Documentation=https://github.com/lhc1500605608/vantage-vyos-console
+After=network-online.target vantage-guardd.service
+Wants=network-online.target vantage-guardd.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=vantage-api
+Group=vantage-api
+EnvironmentFile=/config/vantage/env/api.env
+# Measured on VyOS: 64 MiB soft limit kept API RSS near 59 MiB, exceeding the combined RSS gate.
+# A 32 MiB soft limit with GOGC=50 keeps total guardd+API resident memory below 65 MiB.
+Environment=GOMEMLIMIT=32MiB
+Environment=GOGC=50
+Environment=VANTAGE_WEB_DIR=/config/vantage/web
+Environment=VANTAGE_GUARD_SOCKET=/run/vantage/guardd-api.sock
+ExecStart=/config/vantage/bin/vantage-api
+Restart=always
+RestartSec=2
+OOMScoreAdjust=-100
+TimeoutStopSec=15s
+KillMode=control-group
+# Child diagnostic utilities are charged to this cgroup. Keep enough headroom for ping/traceroute.
+MemoryAccounting=true
+MemoryMax=96M
+TasksMax=256
+LimitNOFILE=4096
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/config/vantage/data
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictSUIDSGID=true
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=vantage-api
+
+[Install]
+WantedBy=multi-user.target
