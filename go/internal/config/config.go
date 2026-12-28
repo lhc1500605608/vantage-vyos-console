@@ -61,6 +61,11 @@ type ContainersConfig struct {
 	DefaultBindIP    string
 }
 
+type RegistryConfig struct {
+	APIURL    string
+	TimeoutMs int
+}
+
 type Config struct {
 	Mode                      model.OperatingMode
 	Product                   string
@@ -93,6 +98,7 @@ type Config struct {
 	IngestToken               string
 	Tailscale                 TailscaleConfig
 	Containers                ContainersConfig
+	Registry                  RegistryConfig
 }
 
 func (c *Config) IsDemo() bool { return c.Mode == model.ModeDemo }
@@ -301,6 +307,18 @@ func load(get func(string) (string, bool), getenv func(string) string) (Config, 
 	if err != nil {
 		return Config{}, err
 	}
+	registryURL := strings.TrimRight(strings.TrimSpace(orDefault(env("DOCKER_HUB_API_URL"), "https://hub.docker.com")), "/")
+	registryEndpoint, err := url.Parse(registryURL)
+	if err != nil || registryEndpoint.Host == "" || registryEndpoint.User != nil || registryEndpoint.RawQuery != "" || registryEndpoint.Fragment != "" || (registryEndpoint.Scheme != "https" && registryEndpoint.Scheme != "http") {
+		return Config{}, errors.New("DOCKER_HUB_API_URL 必须是有效的 Docker Hub 兼容 API 根地址（https，或回环测试 HTTP）。")
+	}
+	if registryEndpoint.Scheme == "http" {
+		registryHost := strings.ToLower(registryEndpoint.Hostname())
+		if registryHost != "127.0.0.1" && registryHost != "localhost" && registryHost != "::1" {
+			return Config{}, errors.New("DOCKER_HUB_API_URL 仅允许回环地址使用明文 HTTP。")
+		}
+	}
+	registryTimeout := clampInt(jsInt(env("DOCKER_HUB_TIMEOUT_MS"), 8000), 1000, 30000)
 	rawPolicy := strings.ToLower(strings.TrimSpace(env("MFA_ENFORCEMENT")))
 	if rawPolicy == "" {
 		rawPolicy = "optional"
@@ -364,6 +382,7 @@ func load(get func(string) (string, bool), getenv func(string) string) (Config, 
 			PublicHost:       publicHost,
 			DefaultBindIP:    defaultBindIP,
 		},
+		Registry: RegistryConfig{APIURL: registryURL, TimeoutMs: registryTimeout},
 	}
 	if cfg.Mode != model.ModeLive {
 		cfg.Containers.Host = ""

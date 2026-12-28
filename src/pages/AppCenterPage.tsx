@@ -46,6 +46,7 @@ import { isAdmin as isAdminRole, useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { useDocumentTitle } from '../components/AppShell';
 import { ContainerPullDialog } from '../components/ContainerPullDialog';
+import { RegistryBrowser } from '../components/RegistryBrowser';
 import '../styles/store.css';
 import { useApi } from '../hooks/useApi';
 import { cx, formatBytes, formatCount } from '../lib/format';
@@ -229,7 +230,7 @@ function initialEnvValues(template: AppTemplateStatus): Record<string, string> {
 
 export function AppCenterPage() {
   useDocumentTitle('Docker 商店');
-  const { user } = useAuth();
+  const { user, meta } = useAuth();
   const toast = useToast();
   const admin = isAdminRole(user?.role);
   const canOperate = hasPermission(user, 'containers.managed.operate');
@@ -679,7 +680,7 @@ export function AppCenterPage() {
                           </div>
                           <div className="store-app-sub">
                             <code title={`实例标识 @${app.id}`}>@{app.id}</code>
-                            <span>v{app.version}</span>
+                            <span>{app.templateId.startsWith('registry:') ? app.version : `v${app.version}`}</span>
                             <span className="apps-installed-status" title={app.statusText || meta.label}>{app.statusText || meta.label}</span>
                           </div>
                         </div>
@@ -796,6 +797,15 @@ export function AppCenterPage() {
               </div>
             )}
           </section>
+
+          {meta?.features?.registry === true && (
+            <RegistryBrowser
+              engineReady={engineReady}
+              installedIds={installed.map((app) => app.id)}
+              defaultBindIp={data.defaultBindIp?.trim() || '127.0.0.1'}
+              onInstalled={() => refetch()}
+            />
+          )}
 
           <section className="store-catalog" ref={catalogRef} aria-labelledby="apps-catalog-title">
             <header className="store-section-head">

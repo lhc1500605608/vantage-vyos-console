@@ -38,6 +38,9 @@ func TestDefaults(t *testing.T) {
 	if !cfg.Containers.Enabled || cfg.Containers.DefaultBindIP != "127.0.0.1" || cfg.Containers.Host != "" || cfg.Containers.PublicHost != "" {
 		t.Fatalf("container defaults wrong: %+v", cfg.Containers)
 	}
+	if cfg.Registry.APIURL != "https://hub.docker.com" || cfg.Registry.TimeoutMs != 8000 {
+		t.Fatalf("registry defaults wrong: %+v", cfg.Registry)
+	}
 	if cfg.Netflow.Host != "127.0.0.1" || cfg.Netflow.Port != nil {
 		t.Fatalf("netflow defaults wrong: %+v", cfg.Netflow)
 	}
@@ -116,6 +119,9 @@ func TestLiveValidation(t *testing.T) {
 		{"origin wrong scheme", func(m map[string]string) { m["WEBAUTHN_ORIGINS"] = "ftp://localhost:8787" }, "仅支持 http:// 或 https://"},
 		{"bad public host", func(m map[string]string) { m["CONTAINER_PUBLIC_HOST"] = "https://router" }, "CONTAINER_PUBLIC_HOST"},
 		{"bad bind ip", func(m map[string]string) { m["CONTAINER_DEFAULT_BIND_IP"] = "224.0.0.1" }, "CONTAINER_DEFAULT_BIND_IP"},
+		{"bad registry scheme", func(m map[string]string) { m["DOCKER_HUB_API_URL"] = "ftp://registry.example" }, "DOCKER_HUB_API_URL"},
+		{"plain remote registry", func(m map[string]string) { m["DOCKER_HUB_API_URL"] = "http://registry.example" }, "仅允许回环地址"},
+		{"registry credentials in url", func(m map[string]string) { m["DOCKER_HUB_API_URL"] = "https://user:pass@registry.example" }, "DOCKER_HUB_API_URL"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

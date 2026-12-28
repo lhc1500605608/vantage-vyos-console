@@ -53,6 +53,9 @@ func TestHealthMetaSecurityHeadersAndUnknownRoutes(t *testing.T) {
 	if enabled, ok := features["containers"].(bool); !ok || !enabled {
 		t.Fatalf("demo metadata must advertise its simulated container capability, got %v", m["features"])
 	}
+	if enabled, ok := features["registry"].(bool); !ok || !enabled {
+		t.Fatalf("demo metadata must advertise its registry browser capability, got %v", m["features"])
+	}
 	accounts, _ := m["demoAccounts"].([]any)
 	if len(accounts) != 3 {
 		t.Fatalf("expected 3 built-in demo accounts, got %v", accounts)

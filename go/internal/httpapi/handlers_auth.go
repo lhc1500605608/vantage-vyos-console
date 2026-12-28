@@ -123,7 +123,7 @@ func (s *Server) registerAuthRoutes() {
 	s.mux.HandleFunc("GET /api/meta", s.handle(func(w http.ResponseWriter, r *http.Request) error {
 		meta := model.Meta{
 			Mode: s.Config.Mode, Product: s.Config.Product, Version: s.Config.Version,
-			Features: model.MetaFeatures{Containers: s.Config.Containers.Enabled},
+			Features: model.MetaFeatures{Containers: s.Config.Containers.Enabled, Registry: s.Config.Containers.Enabled},
 		}
 		if s.Config.Mode == model.ModeDemo {
 			accounts := []model.DemoAccount{}

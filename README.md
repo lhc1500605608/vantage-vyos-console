@@ -6,6 +6,8 @@
 
 > **本机 Go 后端（2026-12-28）**：新增独立故障域的静态 Go 三件套 `vantage-guardd` / `vantage-ctl` / `vantage-api`，Go API 已承接现有 API、SQLite、RBAC/MFA/Vault/遥测/Podman/Compose 并直接托管本 README 所用同一份 React `dist/`，完整通过既有18步浏览器 E2E。目标 VyOS 部署不再运行 Node.js；第1GB隔离实验机实测 guardd+API 总常驻 RSS约53–59MiB。Guardd 原生 VyOS commit-confirm、自动回滚、kill -9 自拉起、纯英文ASCII应急TUI/CLI、重启持久化均已完成故障注入并恢复干净基线。**生产轻量配置**：live 模式默认不连接任何容器引擎，Podman 为显式可选能力；API 可非特权绑定管理桥 TCP 80 直接提供全部内置功能，不依赖 nginx、Node、PostgreSQL、Redis 或 rootful Podman；临时救援规则只允许从配置的管理接口进入，不会放行 WAN。部署、证据与边界见 [Go 本机化后端、Guardd 与应急 TUI](docs/GO-NATIVE.md)。
 
+> **Docker 镜像仓库搜索与安装**：启用可选容器能力后，Docker 商店可直接搜索 Docker Hub 公共仓库、查看官方/社区标识、拉取量/星标、镜像标签、大小、架构与 Digest；管理员可从搜索结果选择标签，填写实例名、监听地址、端口映射、环境变量和命名卷，由服务端代理查询并由本机 Podman 拉取安装，随后沿用已有实例启停、重启、卸载与命名卷清理流程。搜索默认只访问服务端配置的 Hub API（有界超时/缓存/响应大小），浏览器不直连外网；生产核心在 Podman 禁用时完全不请求镜像仓库。详见 [GO-NATIVE.md 的镜像仓库章节](docs/GO-NATIVE.md#52-docker-镜像仓库搜索与安装)。
+
 ![Vantage 概览](docs/screenshots/overview-light.png)
 
 ## 目录

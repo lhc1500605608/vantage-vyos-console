@@ -170,6 +170,14 @@ func (c *AppCenter) deriveInstalled(containersList []containers.DockerContainer)
 				}
 				volumes = append(volumes, containers.InstalledAppVolume{Name: name, MountPath: volume.ContainerPath})
 			}
+		} else if count, convErr := strconv.Atoi(container.Labels["vantage.volume.count"]); convErr == nil && count >= 1 && count <= maxRegistryVolumes {
+			for index := 0; index < count; index++ {
+				name := container.Labels["vantage.volume.name."+strconv.Itoa(index)]
+				mountPath := container.Labels["vantage.volume.path."+strconv.Itoa(index)]
+				if name != "" && mountPath != "" {
+					volumes = append(volumes, containers.InstalledAppVolume{Name: name, MountPath: mountPath})
+				}
+			}
 		}
 		mappedPorts := make([]containers.InstalledAppPort, 0, len(container.Ports))
 		for _, port := range container.Ports {
@@ -233,6 +241,13 @@ func (c *AppCenter) deriveInstalled(containersList []containers.DockerContainer)
 			item.Description = manifest.Description
 		} else if display := container.Labels["vantage.displayName"]; display != "" {
 			item.Name = display
+			if strings.HasPrefix(templateID, registryAppPrefix) {
+				tag := container.Labels["vantage.version"]
+				if tag == "" {
+					tag = "unknown"
+				}
+				item.Description = "Docker Hub 公开镜像 · " + strings.TrimPrefix(templateID, registryAppPrefix) + ":" + tag
+			}
 		}
 		if v := container.Labels["vantage.version"]; v != "" {
 			item.Version = v

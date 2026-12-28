@@ -9,12 +9,14 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"vantage/internal/auth"
 	"vantage/internal/compose"
 	"vantage/internal/containers"
 	"vantage/internal/httpapi"
 	"vantage/internal/model"
+	"vantage/internal/registry"
 	"vantage/internal/store"
 )
 
@@ -24,6 +26,8 @@ type Module struct {
 	Pulls   *containers.PullService
 	Center  *AppCenter
 	Stacks  *StacksService
+	// Registry is nil when optional container management is disabled.
+	Registry *registry.Client
 
 	srv *httpapi.Server
 }
@@ -110,7 +114,14 @@ func NewModule(srv *httpapi.Server) (*Module, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Module{Backend: backend, Pulls: pulls, Center: center, Stacks: stacks, srv: srv}, nil
+	var hub *registry.Client
+	if cfg.Containers.Enabled {
+		hub, err = registry.New(cfg.Registry.APIURL, time.Duration(cfg.Registry.TimeoutMs)*time.Millisecond, time.Minute)
+		if err != nil {
+			return nil, fmt.Errorf("apps: registry client: %w", err)
+		}
+	}
+	return &Module{Backend: backend, Pulls: pulls, Center: center, Stacks: stacks, Registry: hub, srv: srv}, nil
 }
 
 // Register builds the container/apps/stacks module and mounts every route on the
@@ -197,6 +208,11 @@ func (m *Module) Mount(srv *httpapi.Server) {
 	mux.Handle("GET /api/apps", m.endpoint(m.handleGetApps))
 	mux.Handle("POST /api/apps/reload", admin(m.endpoint(m.handleReloadApps)))
 	mux.Handle("POST /api/apps/install", admin(m.endpoint(m.handleInstallApp)))
+	if m.Registry != nil {
+		mux.Handle("GET /api/registry/search", m.endpoint(m.handleRegistrySearch))
+		mux.Handle("GET /api/registry/repositories/{namespace}/{name}", m.endpoint(m.handleRegistryRepository))
+		mux.Handle("POST /api/registry/install", admin(m.endpoint(m.handleRegistryInstall)))
+	}
 	for _, action := range []string{"start", "stop", "restart"} {
 		mux.Handle("POST /api/apps/{id}/"+action, httpapi.RequirePermission(model.PermContainersManagedOperate)(m.endpoint(m.appActionHandler(action))))
 	}

@@ -52,6 +52,7 @@ export interface Meta {
   version: string;
   features?: {
     containers: boolean;
+    registry?: boolean;
   };
   demoAccounts?: DemoAccount[];
 }
@@ -1130,6 +1131,54 @@ export interface TailscaleStatus {
   error: string | null;
   fetchedAt: number;
   notes: string[];
+}
+
+export interface RegistryImage {
+  repository: string;
+  name: string;
+  description: string;
+  official: boolean;
+  automated: boolean;
+  stars: number;
+  pulls: number;
+}
+
+export interface RegistrySearchResult {
+  query: string;
+  page: number;
+  pageSize: number;
+  total: number;
+  hasMore: boolean;
+  items: RegistryImage[];
+}
+
+export interface RegistryTag {
+  name: string;
+  sizeBytes: number;
+  lastUpdated?: string;
+  digest?: string;
+  architectures: string[];
+}
+
+export interface RegistryRepository extends RegistryImage {
+  lastUpdated?: string;
+  tags: RegistryTag[];
+}
+
+export interface RegistryInstallPort {
+  hostPort: number;
+  containerPort: number;
+  protocol: 'tcp' | 'udp';
+}
+
+export interface RegistryInstallInput {
+  repository: string;
+  tag: string;
+  instanceName: string;
+  bindIp: string;
+  ports: RegistryInstallPort[];
+  env: { key: string; value: string }[];
+  volumes: { name: string; containerPath: string }[];
 }
 
 export interface ApiErrorShape {

@@ -125,6 +125,16 @@ sh install-on-vyos.sh /path/to/staging
 - **最小运行依赖**：前端静态构建产物直接由 Go API 从 `/config/vantage/web` 托管，认证/会话/MFA/Vault/Compose 状态使用内建 Go 与本地 SQLite；不需要 Node、nginx、PostgreSQL、Redis、Docker daemon或外网。系统层必需仅为 VyOS 自带 `systemd` 与 `/usr/bin/vbash`；可选 NetFlow/HTTP 遥测、Tailscale、OIDC 等未启用时不参与启动。
 - **验证**：后端全量 `go test`/`go vet` 通过；新增 live 禁用容器后端及元数据能力测试；真实 Chrome 对重建前端 + 原生 Windows Go API 的既有18步 E2E 全通过（demo 中模拟容器仍启用）。另用 live 模式、不可达 VyOS API、显式 `PODMAN_HOST=disabled`、无 guardd 的本机临时实例验证：服务启动成功，`features.containers=false`，导航不显示 Docker 商店/Podman，`/containers` 与 `/apps` 返回404页面，`/api/containers` 返回正常的引擎不可用快照，拉取请求503，全程未访问任何 Podman socket。
 
+### 5.2 Docker 镜像仓库搜索与安装
+
+仅在 `features.containers=true`（demo，或 live 显式 opt-in Podman）时启用；生产禁用 Podman 的独立模式不挂载 `/api/registry/*`，不产生任何外网请求。
+
+- **服务端目录代理**：`GET /api/registry/search?q=…&page=…&limit=…` 访问 Docker Hub 公共搜索 API；`GET /api/registry/repositories/{namespace}/{name}` 返回规范化仓库摘要及最近标签（名称、大小、更新时间、Digest、OS/架构）。需要登录；不接收用户提供的 URL、不代理图片/描述 HTML、不处理私有仓库凭据。固定或管理员配置的 `DOCKER_HUB_API_URL`（默认 `https://hub.docker.com`，支持 HTTPS 代理/镜像目录；仅回环测试允许 HTTP），超时 `DOCKER_HUB_TIMEOUT_MS` 默认8秒，响应字节数硬上限，最多缓存128项/60秒，合并上游429/404等错误为结构化消息且不回显上游正文。
+- **安装 API**：`POST /api/registry/install` 仅管理员。`repository` 限规范化 `namespace/name`，`tag` 限 OCI 标签字符；实例名与现有模板一致。可选最多16条端口映射、32个环境变量、8个命名卷。端口校验1–65535、协议TCP/UDP及重复绑定；环境变量键合法/无重复/值上限2048字符，**值不写容器标签、不写审计正文、不在已安装 DTO 回显**；命名卷仅允许 `vantage-<实例>-<短名>` 并挂载至非根绝对路径，拒绝宿主任意路径、冒号、`..`。其余限制沿用现有容器管理器：不提供 privileged/host网络/设备/任意 bind；默认 `unless-stopped`、专用 `vantage-apps` 网络、仅回环监听默认值。
+- **拉取并启动**：后端先验证容器引擎可用、实例/命名卷/主机端口不与任何现有容器冲突，再通过同一个 `containers.Backend.CreateAndStart` 自动 `PullImage` 指定 `docker.io/<repository>:<tag>` 并创建启动容器。写入 `vantage.managed/app/instance/version/registry` 等标签与卷标签，在已安装列表中显示为 Docker Hub 公开镜像；可继续使用已有启停、重启、日志及卸载保留/删除命名卷。
+- **网页体验**：Docker 商店新增“镜像仓库搜索”区，默认展示 `nginx` 热门结果，可搜索任意公开关键词/社区仓库并加载更多；卡片显示官方/自动构建标识、描述、拉取量、星标。管理员选镜像后看到真实标签列表、镜像大小、更新日、支持架构、Digest，并可添加多端口、隐藏输入的环境变量及命名卷，再提交拉取安装。非管理员只能浏览，引擎不可用或无 Podman 能力时按钮禁用/页面隐藏。样式沿用中性纯色、细边框、小圆角 Lucide 图标。
+- **实测（2026-12-28，本机重启的新 Go Demo + Chrome）**：实际访问 Docker Hub，`nginx` 首批返回12个仓库，搜索 `redis` 返回官方 `library/redis`、拉取量/星标等；打开详情返回40个标签，默认 `latest`，展示大小56.2MB及架构/Digest。通过界面为 `library/redis:latest` 填实例 `registry-redis-e2e`、端口 `127.0.0.1:16379→6379/tcp`、环境变量 `REDIS_PASSWORD`（密码框输入）和命名卷 `vantage-registry-redis-e2e-data→/data`，提交成功后已安装列表新增 `redis @registry-redis-e2e`，CPU/内存/端口/卷正确，API返回的 settings 为空且响应无测试密码；页面零错误。该 UI 实测运行在 **Demo 模拟引擎**；真实 Podman 的本机拉取/创建路径复用既有已实测后端与 Compose/模板安装机制，本次未部署生产，也未声称已在上述物理生产机完成真实拉取。脱敏验收截图：[仓库搜索结果](screenshots/registry-search.png)、[标签及安装配置](screenshots/registry-install-form.png)、[安装完成后的实例卡片](screenshots/registry-installed.png)（密码为隐藏输入，无真实凭据）。可选 live 配置下若外网无法直连 Docker Hub，可配置 HTTPS 兼容代理或暂不启用容器功能，核心服务不受影响。
+
 ## 6. 明确边界与未冒称完成项
 
 - **MemoryMax 偏差**：为真实 `vbash` 子进程 cgroup 计费，guardd unit最终128M而非32M；常驻 RSS 远低于限制。API soft limit从64M降到32M并加GOGC50以达总RSS红线。数值均来自此1GB隔离VM，不同 VyOS/kernel/负载须复测。

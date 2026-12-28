@@ -222,6 +222,7 @@ type DemoAccount struct {
 
 type MetaFeatures struct {
 	Containers bool `json:"containers"`
+	Registry   bool `json:"registry"`
 }
 
 type Meta struct {
