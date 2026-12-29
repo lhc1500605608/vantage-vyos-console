@@ -1,0 +1,12 @@
+[
+  {"dst": "::/0", "gateway": "fe80::1", "dev": "eth0", "protocol": "ra", "metric": 1024, "pref": "medium", "expires": 1795, "flags": []},
+  {"dst": "default", "gateway": "240e:3b7:1234:5678::1", "dev": "pppoe0", "protocol": "static", "metric": 100, "flags": []},
+  {"dst": "2400:bbbb::/64", "dev": "br0", "protocol": "kernel", "metric": 256, "pref": "medium", "flags": []},
+  {"dst": "240e:3b7:1234:5600::/56", "dev": "br0", "protocol": "ra", "metric": 1024, "pref": "medium", "expires": 1795, "flags": []},
+  {"dst": "2400:bbbb::/48", "gateway": "2400:bbbb::ffff", "dev": "br0", "protocol": "static", "metric": 512, "flags": []},
+  {"dst": "fe80::/64", "dev": "eth2", "protocol": "kernel", "metric": 256, "pref": "medium", "flags": []},
+  {"type": "local", "dst": "ff00::/8", "dev": "br0", "table": "local", "protocol": "kernel", "metric": 256, "pref": "medium", "flags": []},
+  {"type": "local", "dst": "fe80::/64", "dev": "br0", "table": "local", "protocol": "kernel", "metric": 256, "pref": "medium", "flags": []},
+  {"dst": "fd7a:115c:a1e0::/48", "dev": "tailscale0", "protocol": "static", "metric": 512, "flags": []},
+  {"type": "unreachable", "dst": "fd00:dead::/48", "protocol": "kernel", "metric": 4278198272, "pref": "medium", "flags": []}
+]

@@ -40,6 +40,20 @@ type LiveOptions struct {
 	Backend LiveChangeBackend
 	// DB is the application database used for audit-log counts in /api/system.
 	DB *sql.DB
+	// Facts, when set, supplies read-only host runtime observations
+	// (*hostfacts.Collector in production, fakes in tests). When nil the live
+	// API reports the configuration view only and marks runtime data unknown.
+	Facts FactsProvider
+	// FactsTTL / FactsTimeout bound the hostfacts cache and collection. Zero
+	// selects the defaults (2s cache, 4s hard timeout).
+	FactsTTL     time.Duration
+	FactsTimeout time.Duration
+	// DNSProbe overrides the active resolution probe used for configured DNS
+	// upstreams (tests). The default sends a real query to the upstream.
+	DNSProbe        DNSProbeFunc
+	DNSProbeTimeout time.Duration
+	DNSProbeTTL     time.Duration
+	DNSProbeHost    string
 }
 
 // LiveService reads router state from the VyOS HTTP API and performs changes
@@ -55,6 +69,7 @@ type LiveService struct {
 	client         *VyosClient
 	backend        LiveChangeBackend
 	db             *sql.DB
+	obs            *observability
 
 	mu             sync.RWMutex
 	cachedHostname string
@@ -89,7 +104,8 @@ func NewLiveService(opts LiveOptions) (*LiveService, error) {
 		apiURL: opts.APIURL, site: opts.Site, confirmSeconds: confirmSeconds,
 		netflowPort: opts.NetflowPort, httpIngest: opts.HTTPIngest,
 		telemetry: telemetryOrNoop(opts.Telemetry), now: clock,
-		client: client, db: opts.DB, cachedHostname: "vyos", cachedVersion: opts.Version,
+		client: client, db: opts.DB, obs: newObservability(opts, clock),
+		cachedHostname: "vyos", cachedVersion: opts.Version,
 	}
 	switch {
 	case opts.Backend != nil:
@@ -166,17 +182,13 @@ func (s *LiveService) metaFrom(config configMap, info VyosInfo) (hostname, versi
 	return hostname, version
 }
 
-func (s *LiveService) routerMeta(config configMap, info VyosInfo) RouterMeta {
+func (s *LiveService) routerMeta(config configMap, info VyosInfo, uptimeSeconds *int64) RouterMeta {
 	hostname, version := s.metaFrom(config, info)
 	timezone := "UTC"
 	if tz := asString(asObj(config["system"])["time-zone"]); tz != nil && *tz != "" {
 		timezone = *tz
 	}
-	return RouterMeta{Hostname: hostname, Version: version, Model: "VyOS Router", Site: s.site, Timezone: timezone, UptimeSeconds: nil}
-}
-
-func emptyHealth() changes.HealthData {
-	return changes.HealthData{CPU: nil, Memory: nil, Disk: nil, Temperature: nil, Load: nil}
+	return RouterMeta{Hostname: hostname, Version: version, Model: "VyOS Router", Site: s.site, Timezone: timezone, UptimeSeconds: uptimeSeconds}
 }
 
 // Overview implements GET /api/overview.
@@ -188,6 +200,7 @@ func (s *LiveService) Overview(ctx context.Context, rangeStr string) (*OverviewD
 	if err != nil {
 		return nil, err
 	}
+	snapshot, haveFacts, rates := s.obs.observe(ctx)
 	info := s.client.Info(ctx)
 	now := s.nowMs()
 	traffic, _ := s.telemetry.TrafficSeries(ctx, rangeStr)
@@ -217,41 +230,67 @@ func (s *LiveService) Overview(ctx context.Context, rangeStr string) (*OverviewD
 		topApps = append(topApps, changes.AppUsage{App: app.Name, Category: app.Category, Bytes: float64(app.Bytes), Sessions: app.Sessions})
 	}
 	stats := OverviewStats{ActiveSessions: changes.Ptr(int64(0))}
+	// Online clients come from the real endpoint merge (active Kea leases +
+	// ARP/NDP neighbours) when either source was observed; otherwise the legacy
+	// flow-derived statistic is used only when flow records exist.
+	leaseObs := observeLeases(snapshot, haveFacts)
+	endpointsObserved := haveFacts && (snapshot.Leases.Available || snapshot.Neighbors.Available)
+	if endpointsObserved {
+		stats.OnlineClients = changes.Ptr(int64(len(mergeEndpoints(leaseObs, snapshot, haveFacts))))
+	}
 	if hasFlowData {
-		stats.OnlineClients = changes.Ptr(int64(activity.ActiveClients))
+		if !endpointsObserved {
+			stats.OnlineClients = changes.Ptr(int64(activity.ActiveClients))
+		}
 		stats.ActiveSessions = changes.Ptr(int64(activity.ActiveSessions))
 		stats.BlockedToday = changes.Ptr(insights.Totals.Blocked)
 	}
 	return &OverviewData{
 		Mode: changes.ModeLive, GeneratedAt: now,
-		Router: s.routerMeta(config, info),
+		Router: s.routerMeta(config, info, uptimeFromFacts(snapshot, haveFacts)),
 		Traffic: TrafficData{
 			Range: rangeStr, Down: traffic.Down, Up: traffic.Up, Series: series, PeakDown: peakDown, PeakUp: peakUp,
 		},
-		Stats: stats, Health: emptyHealth(), Interfaces: parseInterfaces(config),
-		TopApps: topApps, RecentEvents: []changes.SecurityEvent{},
+		Stats: stats, Health: healthFromFacts(snapshot, haveFacts),
+		Interfaces: mergeInterfaces(parseInterfaces(config), snapshot, haveFacts, rates),
+		TopApps:    topApps, RecentEvents: []changes.SecurityEvent{},
 		Collector: CollectorInfo{Netflow: s.netflowPort != nil, HTTPIngest: s.httpIngest},
 	}, nil
 }
 
-// Interfaces implements GET /api/interfaces.
-func (s *LiveService) Interfaces(ctx context.Context) ([]changes.InterfaceInfo, error) {
+// Interfaces implements GET /api/interfaces: VyOS configuration merged with
+// the runtime state observed by hostfacts.
+func (s *LiveService) Interfaces(ctx context.Context) ([]InterfaceInfo, error) {
 	config, err := s.readConfig(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return parseInterfaces(config), nil
+	snapshot, haveFacts, rates := s.obs.observe(ctx)
+	return mergeInterfaces(parseInterfaces(config), snapshot, haveFacts, rates), nil
 }
 
-// Routes implements GET /api/routes.
+// Routes implements GET /api/routes: configured static routes (write model)
+// plus the actual kernel routing table (read-only observation).
 func (s *LiveService) Routes(ctx context.Context) (*RouteData, error) {
 	config, err := s.readConfig(ctx)
 	if err != nil {
 		return nil, err
 	}
+	snapshot, haveFacts, _ := s.obs.observe(ctx)
+	kernelRoutes, available, routeErrors := kernelRoutesFromFacts(snapshot, haveFacts)
+	notices := []string{}
+	if available {
+		notices = append(notices, "routes 为运行配置中的静态路由（写模型）；kernelRoutes 来自内核实际路由表（hostfacts 只读采集，含 IPv4/IPv6 默认、直连、静态与动态路由）。")
+		if len(routeErrors) > 0 {
+			notices = append(notices, "部分内核路由表读取失败："+strings.Join(routeErrors, "；"))
+		}
+	} else {
+		notices = append(notices, "routes 为运行配置中的静态路由（写模型）；未采集到内核实际路由表，kernelRoutes 为空且 routeTableAvailable=false。")
+	}
 	return &RouteData{
 		Mode: changes.ModeLive, Routes: parseRoutes(config),
-		Notices: []string{"此处显示运行配置中的静态路由；BGP / OSPF 等动态路由与内核转发表尚未采集。"},
+		KernelRoutes: kernelRoutes, RouteTableAvailable: available, KernelRouteErrors: routeErrors,
+		Notices: notices,
 	}, nil
 }
 
@@ -289,25 +328,63 @@ func (s *LiveService) Nat(ctx context.Context) (*NatData, error) {
 	return &NatData{Mode: changes.ModeLive, Rules: rules, Masquerade: masquerade}, nil
 }
 
-// Clients implements GET /api/clients. Live client inventory is not collected.
+// Clients implements GET /api/clients. Live endpoints are the merge of active
+// Kea leases and usable ARP/NDP neighbour entries; no offline history is
+// fabricated. Quarantined ids come only from enabled rules carrying the V1
+// managed client tag [VP:client:<id>].
 func (s *LiveService) Clients(ctx context.Context) (*ClientData, error) {
-	return &ClientData{
-		Mode: changes.ModeLive, Clients: []changes.ClientDevice{}, QuarantinedIDs: []string{},
-		Notices: []string{"实时模式尚未接入 DHCP 租约 / ARP 终端识别数据源，因此不会展示虚构的终端列表。可先通过流量审计查看已采集到的源地址。"},
-	}, nil
-}
-
-// DHCP implements GET /api/dhcp.
-func (s *LiveService) DHCP(ctx context.Context) (*changes.DhcpData, error) {
 	config, err := s.readConfig(ctx)
 	if err != nil {
 		return nil, err
 	}
+	snapshot, haveFacts, _ := s.obs.observe(ctx)
+	leaseObs := observeLeases(snapshot, haveFacts)
+	endpoints := mergeEndpoints(leaseObs, snapshot, haveFacts)
+	chains, _ := parseFirewall(config)
+	quarantined := quarantinedClientIDs(chains)
+	leaseAvailable := haveFacts && snapshot.Leases.Available
+	neighborAvailable := haveFacts && snapshot.Neighbors.Available
+	notice := "终端由 Kea 活动租约与内核 ARP/邻居表（hostfacts）合并而成；online 表示存在活动租约或邻居表项，不代表可达性探测；厂商、流量与离线历史未采集。"
+	if !leaseAvailable && !neighborAvailable {
+		notice = "实时模式尚未采集到 Kea 租约 / ARP 邻居数据（hostfacts），因此不会展示虚构的终端列表。可先通过流量审计查看已采集到的源地址。"
+	}
+	var collectedAt *int64
+	if haveFacts && !snapshot.CollectedAt.IsZero() {
+		ts := snapshot.CollectedAt.UnixMilli()
+		collectedAt = &ts
+	}
+	return &ClientData{
+		Mode: changes.ModeLive, Clients: endpoints, QuarantinedIDs: quarantined,
+		LeaseDataAvailable: leaseAvailable, NeighborDataAvailable: neighborAvailable,
+		CollectedAt: collectedAt,
+		Notices:     []string{notice},
+	}, nil
+}
+
+// DHCP implements GET /api/dhcp: configured pools/reservations/upstreams plus
+// active Kea leases, bounded lease capacity and active DNS probe results.
+func (s *LiveService) DHCP(ctx context.Context) (*DhcpData, error) {
+	config, err := s.readConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	snapshot, haveFacts, _ := s.obs.observe(ctx)
 	parsed := parseDhcp(config)
-	return &changes.DhcpData{
-		Mode: changes.ModeLive, Pools: parsed.Pools, Leases: []changes.DhcpLease{},
-		Reservations: parsed.Reservations, DNSUpstreams: parsed.DNSUpstreams,
-		Notices: []string{"实时模式从运行配置读取地址池、静态分配与 DNS 上游；活动租约和上游健康度需要额外的遥测接口。"},
+	leaseObs := observeLeases(snapshot, haveFacts)
+	dnsUpstreams := s.obs.enrichDNSUpstreams(ctx, parsed.DNSUpstreams)
+	notice := "实时模式从运行配置读取地址池、静态分配与 DNS 上游；活动租约来自 Kea 租约文件（hostfacts）。DNS 上游状态来自受控解析探测，失败或未探测时状态为 down/unknown 且利用率保持未知。"
+	if !leaseObs.available {
+		notice = "实时模式从运行配置读取地址池、静态分配与 DNS 上游；未采集到 Kea 租约数据，活动租约为空且租约容量利用率未知（null）。"
+	}
+	return &DhcpData{
+		DhcpData: changes.DhcpData{
+			Mode: changes.ModeLive, Pools: parsed.Pools,
+			Leases:       dhcpLeasesFromFacts(leaseObs.active, parsed.Pools, parsed.Reservations),
+			Reservations: parsed.Reservations,
+			Notices:      []string{notice},
+		},
+		DNSUpstreams: dnsUpstreams,
+		LeaseSummary: leaseSummary(leaseObs, parsed.Pools),
 	}, nil
 }
 
@@ -377,15 +454,19 @@ func (s *LiveService) Security(ctx context.Context) (*SecurityData, error) {
 	}, nil
 }
 
-// System implements GET /api/system.
+// System implements GET /api/system: host health/services come from hostfacts
+// observations (or stay unknown), storage from the actual local counters, and
+// DNS service state from the bounded active probe.
 func (s *LiveService) System(ctx context.Context) (*SystemData, error) {
 	config, err := s.readConfig(ctx)
 	if err != nil {
 		return nil, err
 	}
+	snapshot, haveFacts, _ := s.obs.observe(ctx)
 	info := s.client.Info(ctx)
 	settings, _ := s.telemetry.Settings(ctx)
 	dhcp := parseDhcp(config)
+	leaseObs := observeLeases(snapshot, haveFacts)
 	auditLogs := int64(0)
 	if s.db != nil {
 		if counted, cerr := countAuditLogs(ctx, s.db); cerr == nil {
@@ -404,14 +485,10 @@ func (s *LiveService) System(ctx context.Context) (*SystemData, error) {
 	if apiEndpoint != nil {
 		apiDetail = "HTTPS · " + *apiEndpoint
 	}
-	dhcpStatus, dhcpDetail := "unknown", "运行配置中未发现 DHCP 地址池"
-	if len(dhcp.Pools) > 0 {
-		dhcpStatus, dhcpDetail = "running", fmt.Sprintf("%d 个地址池（来自配置）", len(dhcp.Pools))
-	}
-	dnsStatus, dnsDetail := "unknown", "运行配置中未发现 DNS 上游"
-	if len(dhcp.DNSUpstreams) > 0 {
-		dnsStatus, dnsDetail = "running", fmt.Sprintf("%d 个上游（来自配置）", len(dhcp.DNSUpstreams))
-	}
+	sshStatus, sshDetail := sshServiceStatus(snapshot, haveFacts)
+	dhcpStatus, dhcpDetail := dhcpServiceStatusFromFacts(snapshot, haveFacts, len(dhcp.Pools), leaseObs.available)
+	dnsUpstreams := s.obs.enrichDNSUpstreams(ctx, dhcp.DNSUpstreams)
+	dnsStatus, dnsDetail := dnsServiceStatus(dnsUpstreams, len(dhcp.DNSUpstreams))
 	collectorStatus := "stopped"
 	collectorDetail := "未启用 NetFlow 或 HTTP 接入"
 	if s.netflowPort != nil {
@@ -419,12 +496,17 @@ func (s *LiveService) System(ctx context.Context) (*SystemData, error) {
 	} else if s.httpIngest {
 		collectorStatus, collectorDetail = "running", "HTTP 流记录接入已启用"
 	}
+	notice := "系统健康指标来自 hostfacts 对运行主机的只读采集（iproute2/procfs/sysfs/statfs/systemctl）；未采集到的指标保持 null 而不是 0，服务状态基于实际观测或标为 unknown。"
+	if !haveFacts {
+		notice = "实时模式未采集到本机运行态（hostfacts 不可用），相关指标显示为「未采集」而不是模拟值；服务状态未观测时标为 unknown。"
+	}
 	confirmSeconds, _ := changes.ConfirmWindow(changes.ModeLive, s.confirmSeconds)
 	return &SystemData{
-		Mode: changes.ModeLive, Router: s.routerMeta(config, info), Health: emptyHealth(),
+		Mode: changes.ModeLive, Router: s.routerMeta(config, info, uptimeFromFacts(snapshot, haveFacts)),
+		Health: healthFromFacts(snapshot, haveFacts),
 		Services: []ServiceStatus{
 			{Name: "vyos-api", Label: "VyOS HTTP API", Status: "running", Detail: apiDetail},
-			{Name: "ssh", Label: "SSH 管理", Status: "unknown", Detail: "未主动探测"},
+			{Name: "ssh", Label: "SSH 管理", Status: sshStatus, Detail: sshDetail},
 			{Name: "dhcp", Label: "DHCP 服务", Status: dhcpStatus, Detail: dhcpDetail},
 			{Name: "dns", Label: "DNS 转发", Status: dnsStatus, Detail: dnsDetail},
 			{Name: "flow-collector", Label: "流量审计采集", Status: collectorStatus, Detail: collectorDetail},
@@ -434,7 +516,7 @@ func (s *LiveService) System(ctx context.Context) (*SystemData, error) {
 			FlowRecords: flowCount, AuditLogs: auditLogs, RetentionDays: settings.RetentionDays,
 			NetflowPort: s.netflowPort, HTTPIngestEnabled: s.httpIngest, ConfirmSeconds: confirmSeconds, APIEndpoint: apiEndpoint,
 		},
-		Notices: []string{"实时模式不采集 CPU、内存、磁盘、温度与运行时长，相关指标显示为「未采集」而不是模拟值。"},
+		Notices: []string{notice},
 	}, nil
 }
 

@@ -10,6 +10,7 @@ import {
   Modal,
   Notice,
   PageHeader,
+  Segmented,
   Spinner,
   Switch,
 } from '../components/ui';
@@ -20,8 +21,32 @@ import { useToast } from '../context/ToastContext';
 import { useDocumentTitle } from '../components/AppShell';
 import { errorMessage } from '../api';
 import { cx, formatDateTime } from '../lib/format';
-import type { RouteData, StaticRoute } from '../../shared/types';
+import type { KernelRoute, RouteData, StaticRoute } from '../../shared/types';
 import '../styles/secondary.css';
+
+const ORIGIN_META: Record<string, { label: string; tone: string }> = {
+  connected: { label: '直连', tone: 'neutral' },
+  static: { label: '静态', tone: 'info' },
+  dynamic: { label: '动态', tone: 'violet' },
+  kernel: { label: '内核本地', tone: 'neutral' },
+  other: { label: '其他', tone: 'neutral' },
+};
+
+const ORIGIN_ORDER = ['connected', 'static', 'dynamic', 'kernel', 'other'];
+
+/** Local/broadcast/unreachable and local-table entries: real kernel facts, hidden by default to avoid noise. */
+function isAuxiliaryRoute(route: KernelRoute): boolean {
+  const type = route.type || 'unicast';
+  return route.origin === 'kernel' || type !== 'unicast' || route.table === 'local' || route.table === 'default';
+}
+
+function originMetaOf(route: KernelRoute) {
+  return ORIGIN_META[route.origin] ?? ORIGIN_META.other;
+}
+
+function kernelRouteKey(route: KernelRoute, index: number): string {
+  return `${route.family}|${route.table}|${route.destination}|${route.dev}|${route.via}|${route.metric ?? ''}|${index}`;
+}
 
 export function RoutingPage() {
   useDocumentTitle('路由管理');
@@ -40,8 +65,15 @@ export function RoutingPage() {
   const [deleteTarget, setDeleteTarget] = useState<StaticRoute | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [toggling, setToggling] = useState<string | null>(null);
+  const [kernelFamily, setKernelFamily] = useState<'all' | 'ipv4' | 'ipv6'>('all');
+  const [showAuxiliary, setShowAuxiliary] = useState(false);
   const editable = canWrite(user?.role);
   const routes = data?.routes ?? [];
+  const demoMode = data?.mode === 'demo';
+  const kernelRoutes = Array.isArray(data?.kernelRoutes) ? data.kernelRoutes : [];
+  const kernelAvailable = data?.routeTableAvailable === true;
+  const kernelModelKnown = typeof data?.routeTableAvailable === 'boolean';
+  const kernelErrors = Array.isArray(data?.kernelRouteErrors) ? data.kernelRouteErrors : [];
 
   useEffect(() => {
     if (!highlight) return;
@@ -57,6 +89,41 @@ export function RoutingPage() {
     const gateway = enabled.find((route) => route.destination === '0.0.0.0/0');
     return { total: routes.length, enabled: enabled.length, gateway };
   }, [routes]);
+
+  const kernelStats = useMemo(() => {
+    const origins: Record<string, number> = {};
+    let defaults = 0;
+    for (const route of kernelRoutes) {
+      origins[route.origin] = (origins[route.origin] ?? 0) + 1;
+      if (route.default) defaults += 1;
+    }
+    const auxiliary = kernelRoutes.filter(isAuxiliaryRoute).length;
+    return { origins, defaults, auxiliary, primary: kernelRoutes.length - auxiliary };
+  }, [kernelRoutes]);
+
+  const visibleKernelRoutes = useMemo(() => {
+    const byAux = kernelRoutes.filter((route) => showAuxiliary || !isAuxiliaryRoute(route));
+    const byFamily = byAux.filter((route) => kernelFamily === 'all' || route.family === kernelFamily);
+    return [...byFamily].sort((a, b) => {
+      const familyA = a.family === 'ipv6' ? 1 : 0;
+      const familyB = b.family === 'ipv6' ? 1 : 0;
+      if (familyA !== familyB) return familyA - familyB;
+      if (a.default !== b.default) return a.default ? -1 : 1;
+      const originA = ORIGIN_ORDER.indexOf(a.origin);
+      const originB = ORIGIN_ORDER.indexOf(b.origin);
+      if (originA !== originB) return (originA === -1 ? ORIGIN_ORDER.length : originA) - (originB === -1 ? ORIGIN_ORDER.length : originB);
+      return a.destination.localeCompare(b.destination);
+    });
+  }, [kernelRoutes, showAuxiliary, kernelFamily]);
+
+  const kernelFamilyCounts = useMemo(() => {
+    const byAux = kernelRoutes.filter((route) => showAuxiliary || !isAuxiliaryRoute(route));
+    return {
+      all: byAux.length,
+      ipv4: byAux.filter((route) => route.family === 'ipv4').length,
+      ipv6: byAux.filter((route) => route.family === 'ipv6').length,
+    };
+  }, [kernelRoutes, showAuxiliary]);
 
   const openModal = () => {
     setDestination('');
@@ -120,7 +187,7 @@ export function RoutingPage() {
     <div className="page routing-page">
       <PageHeader
         title="路由管理"
-        description="管理静态路由与默认网关。"
+        description="查看内核实际路由，管理静态路由配置。"
         actions={
           <>
             <button type="button" className="btn btn-secondary" onClick={refetch} disabled={refreshing}>
@@ -141,6 +208,7 @@ export function RoutingPage() {
         }
       />
 
+      {data?.notices?.map((notice) => <Notice key={notice} tone="info">{notice}</Notice>)}
       {loading && !data && <LoadingState label="正在读取路由配置…" rows={4} />}
       {error && !data && <ErrorState message={error} onRetry={refetch} />}
 
@@ -148,21 +216,209 @@ export function RoutingPage() {
         <>
           <section className="sec-strip" aria-label="路由汇总">
             <span className="sec-stat">
-              <span>静态路由</span>
+              <span>静态路由（配置）</span>
               <strong>{stats.total}<small> 条</small></strong>
               <em>{stats.enabled} 条已启用</em>
             </span>
             <span className="sec-stat">
-              <span>默认网关</span>
+              <span>配置的默认网关</span>
               <strong className="mono">{stats.gateway ? stats.gateway.nextHop : '未配置'}</strong>
+              <em>仅统计可写静态配置</em>
             </span>
+            <span className="sec-stat">
+              <span>内核实际路由</span>
+              <strong>{demoMode ? '演示不采集' : kernelAvailable ? <>{kernelRoutes.length}<small> 条</small></> : '未采集'}</strong>
+              {kernelAvailable && <em>其中默认路由 {kernelStats.defaults} 条</em>}
+            </span>
+          </section>
+
+          <section className="card table-card kernel-routes-card">
+            <div className="card-head">
+              <div>
+                <div className="card-title"><RouteIcon size={16} />内核实际路由表</div>
+                <div className="card-sub">
+                  {demoMode
+                    ? '演示环境不提供内核路由表；下方静态路由为示例配置。'
+                    : kernelAvailable
+                      ? `来自内核转发表（hostfacts）· IPv4/IPv6 · 全部路由表 · 共 ${kernelRoutes.length} 条`
+                      : '内核路由表未采集（运行态来源不可用）；不代表设备没有路由。'}
+                </div>
+              </div>
+              {kernelAvailable && kernelRoutes.length > 0 && (
+                <div className="kernel-toolbar">
+                  <Segmented
+                    ariaLabel="内核路由地址族"
+                    value={kernelFamily}
+                    onChange={setKernelFamily}
+                    className="segmented-sm"
+                    options={[
+                      { value: 'all', label: '全部', count: kernelFamilyCounts.all },
+                      { value: 'ipv4', label: 'IPv4', count: kernelFamilyCounts.ipv4 },
+                      { value: 'ipv6', label: 'IPv6', count: kernelFamilyCounts.ipv6 },
+                    ]}
+                  />
+                  {kernelStats.auxiliary > 0 && (
+                    <div className="kernel-aux-toggle">
+                      <Switch
+                        checked={showAuxiliary}
+                        onChange={setShowAuxiliary}
+                        label="显示本地/辅助路由表项"
+                        title="显示 local 表、broadcast/local/unreachable 等本地或特殊类型表项"
+                      />
+                      <span>显示本地/辅助表项（{kernelStats.auxiliary}）</span>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {kernelErrors.length > 0 && (
+              <div className="card-pad kernel-route-errors">
+                <Notice tone={kernelAvailable ? 'warning' : 'info'} compact>
+                  内核路由读取提示：{kernelErrors.join('；')}
+                </Notice>
+              </div>
+            )}
+
+            {demoMode ? (
+              <EmptyState
+                compact
+                icon={RouteIcon}
+                title="演示环境不采集内核路由表"
+                description="演示数据仅包含静态路由配置；内核实际路由（默认/直连/动态/静态、IPv4/IPv6）只在 live 模式从主机内核读取。"
+              />
+            ) : !kernelAvailable ? (
+              <EmptyState
+                icon={RouteIcon}
+                title="内核路由表未采集"
+                description={
+                  kernelModelKnown
+                    ? '未能读取内核路由表（hostfacts 未返回可用数据）。这不代表设备没有路由：直连、动态或内核表转发仍然可能存在。下方静态路由配置仍可管理。'
+                    : '当前后端未提供内核路由表（旧版本或运行态来源未接入）。这不代表设备没有路由；下方静态路由配置仍可管理。'
+                }
+              />
+            ) : kernelRoutes.length === 0 ? (
+              <EmptyState
+                icon={RouteIcon}
+                title="内核路由表为空"
+                description="已成功读取内核路由表，但其中没有任何条目。"
+              />
+            ) : (
+              <>
+                <div className="kernel-facts" aria-label="内核路由统计">
+                  <span className="kernel-fact"><em>条目</em><strong>{kernelRoutes.length}</strong></span>
+                  <span className="kernel-fact"><em>默认</em><strong>{kernelStats.defaults}</strong></span>
+                  <span className="kernel-fact"><em>直连</em><strong>{kernelStats.origins.connected ?? 0}</strong></span>
+                  <span className="kernel-fact"><em>静态</em><strong>{kernelStats.origins.static ?? 0}</strong></span>
+                  <span className="kernel-fact"><em>动态</em><strong>{kernelStats.origins.dynamic ?? 0}</strong></span>
+                  {(kernelStats.origins.kernel ?? 0) > 0 && <span className="kernel-fact"><em>内核本地</em><strong>{kernelStats.origins.kernel}</strong></span>}
+                  {(kernelStats.origins.other ?? 0) > 0 && <span className="kernel-fact"><em>其他</em><strong>{kernelStats.origins.other}</strong></span>}
+                  <span className="kernel-fact kernel-fact-shown"><em>当前显示</em><strong>{visibleKernelRoutes.length} / {kernelRoutes.length}</strong></span>
+                </div>
+
+                {visibleKernelRoutes.length === 0 ? (
+                  <EmptyState
+                    compact
+                    icon={RouteIcon}
+                    title="当前筛选下没有内核路由"
+                    description={
+                      kernelStats.auxiliary > 0 && !showAuxiliary
+                        ? `该地址族在当前视图中没有主路由；可能有 ${kernelStats.auxiliary} 条本地/辅助表项被隐藏，可打开「显示本地/辅助表项」查看。`
+                        : '该地址族在当前筛选条件下没有条目；可切换地址族或打开本地/辅助表项。'
+                    }
+                  />
+                ) : (
+                  <div className="table-wrap">
+                    <table className="data-table kernel-routes-table">
+                      <thead>
+                        <tr>
+                          <th style={{ width: 70 }}>地址族</th>
+                          <th>目标</th>
+                          <th>来源 / 协议</th>
+                          <th>出接口</th>
+                          <th>下一跳</th>
+                          <th style={{ width: 72 }}>度量</th>
+                          <th style={{ width: 84 }}>表</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {visibleKernelRoutes.map((route, index) => {
+                          const meta = originMetaOf(route);
+                          const type = route.type || 'unicast';
+                          const nexthops = Array.isArray(route.nexthops) ? route.nexthops : [];
+                          return (
+                            <tr key={kernelRouteKey(route, index)} data-kernel-route={`${route.family}:${route.destination}:${route.dev}`}>
+                              <td>
+                                <span className={`route-family-chip route-family-${route.family === 'ipv6' ? 'ipv6' : 'ipv4'}`}>
+                                  {route.family === 'ipv6' ? 'IPv6' : 'IPv4'}
+                                </span>
+                              </td>
+                              <td>
+                                <div className="route-destination">
+                                  <span className="mono cell-strong">{route.destination || '—'}</span>
+                                  {route.default && <Badge tone="info">默认</Badge>}
+                                  {type !== 'unicast' && <Badge tone="neutral">{type}</Badge>}
+                                </div>
+                              </td>
+                              <td>
+                                <div className="kernel-origin-cell">
+                                  <Badge tone={meta.tone} dot>{meta.label}</Badge>
+                                  <span className="mono kernel-proto">{route.protocol || '未提供'}</span>
+                                </div>
+                              </td>
+                              <td>
+                                <div className="kernel-dev-cell">
+                                  <span className="mono">{route.dev || '—'}</span>
+                                  {route.scope && <em>scope {route.scope}</em>}
+                                </div>
+                              </td>
+                              <td>
+                                {route.via ? (
+                                  <span className="mono next-hop-chip">{route.via}</span>
+                                ) : nexthops.length > 0 ? (
+                                  <div className="kernel-nexthops">
+                                    {nexthops.map((hop, hopIndex) => (
+                                      <span key={`${hop.via}-${hop.dev}-${hopIndex}`} className="mono next-hop-chip">
+                                        {hop.via || '—'}{hop.dev ? ` · ${hop.dev}` : ''}{hop.weight ? ` · 权重 ${hop.weight}` : ''}
+                                      </span>
+                                    ))}
+                                  </div>
+                                ) : (
+                                  <span className="cell-muted">{route.origin === 'connected' ? '直连（无下一跳）' : '无下一跳'}</span>
+                                )}
+                              </td>
+                              <td><span className="mono cell-muted">{route.metric === null || route.metric === undefined ? '—' : route.metric}</span></td>
+                              <td><span className="mono cell-muted">{route.table || 'main'}</span></td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                <div className="table-footnote">
+                  <span>
+                    {showAuxiliary
+                      ? `共 ${kernelRoutes.length} 条内核路由，当前显示 ${visibleKernelRoutes.length} 条。`
+                      : `主路由（main/自定义表）${kernelStats.primary} 条；本地/辅助表项 ${kernelStats.auxiliary} 条${showAuxiliary ? '已显示' : '已隐藏'}。`}
+                  </span>
+                </div>
+              </>
+            )}
           </section>
 
           <section className="card table-card">
             <div className="card-head">
               <div>
-                <div className="card-title"><RouteIcon size={16} />静态路由表</div>
-                <div className="card-sub">{data.mode === 'live' ? '仅展示运行配置中的静态路由' : '停用的路由保留但不参与转发'}</div>
+                <div className="card-title"><RouteIcon size={16} />静态路由配置</div>
+                <div className="card-sub">
+                  {data.mode === 'live'
+                    ? kernelModelKnown
+                      ? '仅展示 VyOS 运行配置中的可写静态路由；实际生效情况以上方内核路由表为准。'
+                      : '仅展示运行配置中的静态路由'
+                    : '停用的路由保留但不参与转发'}
+                </div>
               </div>
               <span className="table-count">{routes.length} 条记录</span>
             </div>
@@ -170,7 +426,11 @@ export function RoutingPage() {
               <EmptyState
                 icon={RouteIcon}
                 title="尚未配置静态路由"
-                description="添加一条目标网段与下一跳，或确认 VyOS 是否通过动态路由协议学习路由。"
+                description={
+                  kernelAvailable && kernelRoutes.length > 0
+                    ? '运行配置中没有静态路由条目。设备的实际路由见上方内核路由表（直连、动态或静态学习）。'
+                    : '运行配置中没有静态路由条目。可添加目标网段与下一跳；设备仍可能通过直连或动态路由协议转发。'
+                }
                 action={editable ? <button type="button" className="btn btn-primary" onClick={openModal}><Plus size={15} />添加第一条路由</button> : undefined}
               />
             ) : (
@@ -302,6 +562,9 @@ export function RoutingPage() {
             <span className="field-hint">可选，最多 60 个字符</span>
           </label>
           {formError && <Notice tone="danger">{formError}</Notice>}
+          <Notice tone="info" compact>
+            此处只写入可管理的静态路由配置；内核实际路由表中的直连、动态与本地表项为只读观测，不在此修改。
+          </Notice>
         </form>
       </Modal>
 

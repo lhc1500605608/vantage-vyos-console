@@ -1,0 +1,7 @@
+IP address       HW type     Flags       HW address            Mask     Device
+192.168.10.101   0x1         0x2         aa:bb:cc:dd:ee:01     *        br0
+192.168.10.103   0x1         0x0         00:00:00:00:00:00     *        br0
+192.168.10.107   0x1         0x6         AA:BB:CC:DD:EE:07     *        br0
+192.168.10.108   0x1         0x2         aa:bb:cc:dd:ee:08     *        eth2
+bad-line
+192.168.10.109   0x1         0x2         zz:zz:zz:zz:zz:zz     *        br0

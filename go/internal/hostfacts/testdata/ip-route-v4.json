@@ -1,0 +1,17 @@
+[
+  {"dst": "default", "gateway": "198.51.100.1", "dev": "pppoe0", "protocol": "static", "metric": 100, "flags": []},
+  {"dst": "default", "gateway": "198.51.100.254", "dev": "eth0", "protocol": "dhcp", "metric": 200, "flags": []},
+  {"dst": "10.10.0.0/24", "gateway": "192.168.10.50", "dev": "br0", "protocol": "static", "metric": 50, "flags": []},
+  {"dst": "192.168.10.0/24", "dev": "br0", "protocol": "kernel", "scope": "link", "prefsrc": "192.168.10.1", "flags": []},
+  {"dst": "198.51.100.0/24", "dev": "pppoe0", "protocol": "kernel", "scope": "link", "prefsrc": "203.0.113.7", "flags": []},
+  {"dst": "default", "protocol": "static", "metric": 300, "flags": [], "nexthops": [{"gateway": "192.168.10.2", "dev": "br0", "weight": 1, "flags": []}, {"gateway": "192.168.10.3", "dev": "br0", "weight": 2, "flags": []}]},
+  {"dst": "10.20.0.0/16", "gateway": "192.168.10.9", "dev": "br0", "protocol": "bgp", "metric": 20, "table": "100", "flags": []},
+  {"dst": "172.16.8.0/24", "dev": "tailscale0", "protocol": "static", "scope": "link", "flags": []},
+  {"dst": "127.0.0.0/8", "dev": "lo", "protocol": "kernel", "scope": "host", "prefsrc": "127.0.0.1", "flags": []},
+  {"type": "local", "dst": "127.0.0.1", "dev": "lo", "table": "local", "protocol": "kernel", "scope": "host", "prefsrc": "127.0.0.1", "flags": []},
+  {"type": "local", "dst": "192.168.10.1", "dev": "br0", "table": "local", "protocol": "kernel", "scope": "host", "prefsrc": "192.168.10.1", "flags": []},
+  {"type": "broadcast", "dst": "192.168.10.255", "dev": "br0", "table": "local", "protocol": "kernel", "scope": "link", "prefsrc": "192.168.10.1", "flags": []},
+  {"type": "local", "dst": "192.168.10.0", "dev": "br0", "table": "local", "protocol": "kernel", "scope": "link", "prefsrc": "192.168.10.1", "flags": []},
+  {"type": "unreachable", "dst": "10.99.0.0/16", "protocol": "kernel", "metric": 4278198272, "flags": []},
+  {"type": "blackhole", "dst": "10.98.0.0/16", "protocol": "static", "metric": 50, "flags": ["linkdown"]}
+]

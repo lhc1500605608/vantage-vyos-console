@@ -13,12 +13,12 @@ type Service interface {
 	Mode() string
 	RouterName() string
 	Overview(ctx context.Context, rangeStr string) (*OverviewData, error)
-	Interfaces(ctx context.Context) ([]changes.InterfaceInfo, error)
+	Interfaces(ctx context.Context) ([]InterfaceInfo, error)
 	Routes(ctx context.Context) (*RouteData, error)
 	Firewall(ctx context.Context) (*FirewallData, error)
 	Nat(ctx context.Context) (*NatData, error)
 	Clients(ctx context.Context) (*ClientData, error)
-	DHCP(ctx context.Context) (*changes.DhcpData, error)
+	DHCP(ctx context.Context) (*DhcpData, error)
 	WireGuard(ctx context.Context) (*WireGuardData, error)
 	Security(ctx context.Context) (*SecurityData, error)
 	System(ctx context.Context) (*SystemData, error)

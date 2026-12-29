@@ -78,21 +78,71 @@ export function DhcpPage() {
 
   const activeLeases = leases.filter((lease) => lease.status === 'active');
   const expiredLeases = leases.filter((lease) => lease.status === 'expired');
-  const healthyDns = upstreams.filter((upstream) => upstream.status === 'healthy').length;
+
+  // Live responses always carry leaseSummary; demo omits it (null) and legacy servers omit the key.
+  const summary = data?.leaseSummary ?? null;
+  // Lease counts are only "known" when a source was actually readable. Legacy live servers with no
+  // leases at all are treated as unknown instead of showing a fabricated 0 / 0.0%.
+  const leaseKnown = summary ? Boolean(summary.available) : Boolean(data && (data.mode !== 'live' || leases.length > 0));
+  const activeCountKnown = summary
+    ? Boolean(summary.available) && summary.active !== null && summary.active !== undefined
+    : leaseKnown;
+  const summaryActive = summary && summary.active !== null && summary.active !== undefined ? summary.active : null;
+
+  // DNS probe semantics: "unknown" is not healthy and is not counted as a failed probe either.
+  const dnsHealthy = upstreams.filter((upstream) => upstream.status === 'healthy').length;
+  const dnsDegraded = upstreams.filter((upstream) => upstream.status === 'degraded').length;
+  const dnsDown = upstreams.filter((upstream) => upstream.status === 'down').length;
+  const dnsUnknown = upstreams.filter((upstream) => upstream.status === 'unknown').length;
+  const dnsProbed = upstreams.length - dnsUnknown;
+  const dnsBadge = upstreams.length === 0
+    ? { label: '未配置', tone: 'info' }
+    : dnsProbed === 0
+      ? { label: '未探测 · 状态未知', tone: 'info' }
+      : dnsHealthy === dnsProbed
+        ? { label: `全部探测通过（${dnsProbed}）`, tone: 'success' }
+        : { label: `${dnsHealthy} / ${dnsProbed} 探测通过`, tone: 'warning' };
+  const dnsSub = data?.mode === 'live'
+    ? '仅纯 IPv4/IPv6 上游执行受控 DNS 解析探测（最近一次结果，失败含缓存）；DoH/DoT 不探测，状态标为未知；24h 查询量未采集。'
+    : '健康度与延迟取最近一次探测结果';
 
   const poolStats = useMemo(() => {
     return pools.map((pool) => {
       const start = ipv4ToNumber(pool.rangeStart);
       const end = ipv4ToNumber(pool.rangeEnd);
       const capacity = start !== null && end !== null && end >= start ? end - start + 1 : 0;
-      const active = activeLeases.filter((lease) => lease.poolId === pool.id).length;
-      return { pool, capacity, active, percent: capacity > 0 ? Math.min(100, (active / capacity) * 100) : 0 };
+      const active = activeCountKnown ? activeLeases.filter((lease) => lease.poolId === pool.id).length : null;
+      const percent = active !== null && capacity > 0 ? Math.min(100, (active / capacity) * 100) : null;
+      return { pool, capacity: capacity > 0 ? capacity : null, active, percent };
     });
-  }, [pools, activeLeases]);
+  }, [pools, activeLeases, activeCountKnown]);
 
-  const totalCapacity = poolStats.reduce((sum, item) => sum + item.capacity, 0);
-  const totalPoolActive = poolStats.reduce((sum, item) => sum + item.active, 0);
-  const utilization = totalCapacity > 0 ? (totalPoolActive / totalCapacity) * 100 : 0;
+  const totalCapacity = poolStats.reduce((sum, item) => sum + (item.capacity ?? 0), 0);
+  const totalPoolActive = poolStats.reduce((sum, item) => sum + (item.active ?? 0), 0);
+  // Prefer the backend's real summary: utilizationPercent is null unless active + capacity are known.
+  const utilizationPercent = summary
+    ? summary.utilizationPercent
+    : leaseKnown && activeCountKnown && totalCapacity > 0
+      ? (totalPoolActive / totalCapacity) * 100
+      : null;
+  const utilizationKnown = utilizationPercent !== null && utilizationPercent !== undefined;
+  const utilizationValue = summary && summary.active !== null && summary.active !== undefined ? summary.active : totalPoolActive;
+  const utilizationCapacity = summary && summary.capacity !== null && summary.capacity !== undefined ? summary.capacity : totalCapacity;
+  const utilizationHint = summary
+    ? !summary.available
+      ? 'Kea 租约数据不可用'
+      : summary.active === null || summary.active === undefined
+        ? '活动租约数未采集'
+        : summary.capacity === null || summary.capacity === undefined || summary.capacity <= 0
+          ? '无可用地址池容量'
+          : undefined
+    : !activeCountKnown
+      ? '未读取到租约数据'
+      : totalCapacity <= 0
+        ? '无可用地址池容量'
+        : undefined;
+  // undefined hides the counter on the filter: an unavailable lease source must not show "0".
+  const expiredFilterCount: number | undefined = summary ? (summary.expired ?? undefined) : expiredLeases.length;
 
   const filteredLeases = useMemo(() => {
     const term = query.trim().toLowerCase();
@@ -192,8 +242,18 @@ export function DhcpPage() {
           <section className="sec-strip" aria-label="DHCP 汇总">
             <span className="sec-stat">
               <span>活动租约</span>
-              <strong>{activeLeases.length}<small> / {leases.length} 条</small></strong>
-              {expiredLeases.length > 0 && <em>{expiredLeases.length} 条已过期</em>}
+              <strong>
+                {activeCountKnown
+                  ? <>{summaryActive !== null ? summaryActive : activeLeases.length}<small>{data.mode === 'live' ? ' 条' : ` / ${leases.length} 条`}</small></>
+                  : '未采集'}
+              </strong>
+              {summary ? (
+                summary.available && (summary.expired !== null || summary.declined !== null) ? (
+                  <em>已过期 {summary.expired ?? '未采集'} · 已拒绝 {summary.declined ?? '未采集'}</em>
+                ) : !summary.available ? (
+                  <em>Kea 租约数据不可用</em>
+                ) : null
+              ) : expiredLeases.length > 0 ? <em>{expiredLeases.length} 条已过期</em> : null}
             </span>
             <span className="sec-stat">
               <span>静态分配</span>
@@ -201,12 +261,24 @@ export function DhcpPage() {
             </span>
             <span className="sec-stat">
               <span>地址池利用率</span>
-              <strong>{totalCapacity > 0 ? `${utilization.toFixed(1)}%` : '—'}</strong>
-              {totalCapacity > 0 && <em>{totalPoolActive} / {totalCapacity} 已租用</em>}
+              <strong>{utilizationKnown ? `${utilizationPercent.toFixed(1)}%` : '未采集'}</strong>
+              {utilizationKnown ? (
+                <em>{utilizationValue} / {utilizationCapacity} 已租用</em>
+              ) : utilizationHint ? (
+                <em>{utilizationHint}</em>
+              ) : null}
             </span>
             <span className="sec-stat">
-              <span>DNS 上游</span>
-              <strong>{upstreams.length > 0 ? <>{healthyDns}<small> / {upstreams.length} 健康</small></> : '未配置'}</strong>
+              <span>DNS 上游解析</span>
+              <strong>
+                {upstreams.length === 0
+                  ? '未配置'
+                  : dnsProbed === 0
+                    ? '未探测'
+                    : <>{dnsHealthy}<small> / {dnsProbed} 探测通过</small></>}
+              </strong>
+              {upstreams.length > 0 && dnsUnknown > 0 && <em>{dnsUnknown} 个状态未知（未主动探测）</em>}
+              {dnsProbed > 0 && dnsDown + dnsDegraded > 0 && <em>{dnsDown + dnsDegraded} 个解析失败/延迟偏高</em>}
             </span>
           </section>
 
@@ -215,7 +287,15 @@ export function DhcpPage() {
               <div className="card-head">
                 <div>
                   <div className="card-title"><Clock3 size={16} />租约列表</div>
-                  <div className="card-sub">{data.mode === 'live' ? '未接入租约数据源' : '当前与历史租约记录'}</div>
+                  <div className="card-sub">
+                    {summary
+                      ? summary.available && summary.source === 'kea'
+                        ? '来自 Kea 当前活动租约（kea-leases4.csv / kea-leases6.csv 只读解析）；过期/拒绝记录仅计数不列明细'
+                        : 'Kea 租约数据源不可用（未读取到 kea-leases4/6.csv）；不显示虚构租约'
+                      : data.mode === 'live'
+                        ? '未接入 DHCP 活动租约数据源'
+                        : '当前与历史租约记录'}
+                  </div>
                 </div>
                 <div className="lease-toolbar">
                   <SearchInput value={query} onChange={setQuery} placeholder="搜索主机、IP 或 MAC" className="lease-search" />
@@ -225,21 +305,42 @@ export function DhcpPage() {
                     onChange={setFilter}
                     className="segmented-sm"
                     options={[
-                      { value: 'all', label: '全部', count: leases.length },
-                      { value: 'active', label: '活动中', count: activeLeases.length },
-                      { value: 'expired', label: '已过期', count: expiredLeases.length },
+                      { value: 'all', label: '全部', count: activeCountKnown ? leases.length : undefined },
+                      { value: 'active', label: '活动中', count: activeCountKnown ? activeLeases.length : undefined },
+                      { value: 'expired', label: '已过期', count: expiredFilterCount },
                     ]}
                   />
                 </div>
               </div>
               {leases.length === 0 ? (
-                <EmptyState
-                  icon={Server}
-                  title="尚无租约记录"
-                  description={data.mode === 'live' ? '尚未接入 DHCP 活动租约数据源。' : '当前没有 DHCP 客户端获取过地址。'}
-                />
+                summary ? (
+                  <EmptyState
+                    icon={Server}
+                    title={summary.available ? '当前没有活动租约' : '未读取到 Kea 租约数据'}
+                    description={
+                      summary.available
+                        ? `Kea 租约数据已读取（状态 source=${summary.source}），当前没有活动租约${summary.expired !== null && summary.expired !== undefined && summary.expired > 0 ? `；另有 ${summary.expired} 条已过期/回收记录未列入` : ''}。`
+                        : '需要 VyOS 上可读的 Kea 租约文件（/run/kea/kea-leases4.csv 或 kea-leases6.csv）。未读取到数据时利用率显示为「未采集」，不会展示虚构租约或计数。'
+                    }
+                  />
+                ) : (
+                  <EmptyState
+                    icon={Server}
+                    title="尚无租约记录"
+                    description={data.mode === 'live' ? '尚未接入 DHCP 活动租约数据源。' : '当前没有 DHCP 客户端获取过地址。'}
+                  />
+                )
               ) : filteredLeases.length === 0 ? (
-                <EmptyState icon={Search} title="没有匹配的租约" description="尝试更换关键字或切换状态筛选条件。" compact />
+                <EmptyState
+                  icon={Search}
+                  title={filter === 'expired' && summary ? '已过期租约不列表明细' : '没有匹配的租约'}
+                  description={
+                    filter === 'expired' && summary
+                      ? `Kea 摘要显示 ${summary.expired ?? '未采集'} 条已过期/回收租约；本表仅展示当前活动租约。`
+                      : '尝试更换关键字或切换状态筛选条件。'
+                  }
+                  compact
+                />
               ) : (
                 <div className="table-wrap leases-scroll">
                   <table className="data-table leases-table">
@@ -256,7 +357,7 @@ export function DhcpPage() {
                     <tbody>
                       {filteredLeases.map((lease) => (
                         <tr key={lease.id} className={cx(lease.status === 'expired' && 'row-muted')}>
-                          <td><strong className="cell-strong">{lease.hostname}</strong></td>
+                          <td>{lease.hostname ? <strong className="cell-strong">{lease.hostname}</strong> : <span className="cell-muted">未提供主机名</span>}</td>
                           <td><span className="mono cell-strong">{lease.ip}</span></td>
                           <td><span className="mono cell-muted">{lease.mac}</span></td>
                           <td>{lease.isStatic ? <Badge tone="violet">静态保留</Badge> : <Badge tone="neutral">动态分配</Badge>}</td>
@@ -269,7 +370,15 @@ export function DhcpPage() {
                 </div>
               )}
               <div className="table-footnote">
-                <span>{query || filter !== 'all' ? `筛选后显示 ${filteredLeases.length} / ${leases.length} 条租约` : `共 ${leases.length} 条租约记录`}</span>
+                <span>
+                  {query || filter !== 'all'
+                    ? `筛选后显示 ${filteredLeases.length} / ${leases.length} 条租约`
+                    : summary
+                      ? summary.available
+                        ? `共 ${leases.length} 条当前活动租约${summary.collectedAt !== null && summary.collectedAt !== undefined ? ` · 采集于 ${formatDateTime(summary.collectedAt, true)}` : ''}`
+                        : '租约数据未读取（未采集），不显示虚构计数'
+                      : `共 ${leases.length} 条租约记录`}
+                </span>
               </div>
             </section>
 
@@ -290,9 +399,9 @@ export function DhcpPage() {
                           <strong>{pool.networkName}</strong>
                           <span className="mono">{pool.subnet}</span>
                         </div>
-                        <span className="pool-count"><strong>{active}</strong> / {capacity || '—'} 已租用</span>
+                        <span className="pool-count"><strong>{active === null ? '未采集' : active}</strong> / {capacity ?? '—'} 已租用</span>
                       </div>
-                      <div className="pool-bar"><span style={{ width: `${Math.max(percent > 0 ? 2 : 0, percent)}%` }} /></div>
+                      <div className="pool-bar"><span style={{ width: `${percent === null ? 0 : Math.max(percent > 0 ? 2 : 0, percent)}%` }} /></div>
                       <div className="pool-meta">
                         <span>地址段 <code>{pool.rangeStart || '—'} – {pool.rangeEnd || '—'}</code></span>
                         <span>网关 <code>{pool.gateway || '—'}</code></span>
@@ -350,16 +459,18 @@ export function DhcpPage() {
             <div className="card-head">
               <div>
                 <div className="card-title"><Globe2 size={16} />DNS 上游解析</div>
-                <div className="card-sub">健康度与延迟取最近一次探测结果</div>
+                <div className="card-sub">{dnsSub}</div>
               </div>
-              <Badge tone={healthyDns === upstreams.length && upstreams.length > 0 ? 'success' : 'info'} dot>
-                {upstreams.length === 0 ? '未配置' : healthyDns === upstreams.length ? '全部健康' : `${healthyDns} 个健康`}
+              <Badge tone={dnsBadge.tone} dot>
+                {dnsBadge.label}
               </Badge>
             </div>
             <div className="card-body dns-grid">
               {upstreams.length === 0 && <EmptyState compact icon={Globe2} title="未发现 DNS 上游" description="运行配置中没有 service dns forwarding name-server 节点。" />}
               {upstreams.map((upstream) => {
                 const meta = dnsStatusMeta(upstream.status);
+                const latencyKnown = upstream.latencyMs !== null && upstream.latencyMs !== undefined;
+                const lastChecked = upstream.lastCheckedAt !== null && upstream.lastCheckedAt !== undefined;
                 return (
                   <div key={upstream.address} className="dns-upstream">
                     <div className="dns-upstream-top">
@@ -370,16 +481,25 @@ export function DhcpPage() {
                     <div className="dns-stats">
                       <div>
                         <span>响应延迟</span>
-                        <strong>{upstream.latencyMs === null ? '未探测' : `${upstream.latencyMs} ms`}</strong>
+                        <strong>{latencyKnown ? `${upstream.latencyMs} ms` : upstream.status === 'unknown' ? '未探测' : '未采集'}</strong>
                       </div>
                       <div>
                         <span>24h 查询量</span>
-                        <strong>{upstream.queries24h === null ? '未采集' : formatNumber(upstream.queries24h)}</strong>
+                        <strong>{upstream.queries24h === null || upstream.queries24h === undefined ? '未采集' : formatNumber(upstream.queries24h)}</strong>
                       </div>
                     </div>
-                    {upstream.latencyMs !== null && (
+                    {latencyKnown && (
                       <div className="dns-latency-track" aria-hidden="true">
-                        <span className={cx(upstream.latencyMs > 120 && 'is-high')} style={{ width: `${Math.min(100, Math.max(4, (upstream.latencyMs / 220) * 100))}%` }} />
+                        <span className={cx(upstream.latencyMs! > 120 && 'is-high')} style={{ width: `${Math.min(100, Math.max(4, (upstream.latencyMs! / 220) * 100))}%` }} />
+                      </div>
+                    )}
+                    {(upstream.detail || lastChecked || upstream.status === 'unknown') && (
+                      <div className="dns-probe-meta">
+                        {upstream.detail && <span>{upstream.detail}</span>}
+                        {!upstream.detail && upstream.status === 'unknown' && (
+                          <span>{upstream.probe === 'none' ? '未主动探测（DoH/DoT 或非纯 IP 上游），状态未知，不计入健康统计' : '探测未执行，状态未知'}</span>
+                        )}
+                        {lastChecked && <em>探测于 {formatDateTime(upstream.lastCheckedAt, true)}</em>}
                       </div>
                     )}
                   </div>

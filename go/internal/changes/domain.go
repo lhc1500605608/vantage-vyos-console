@@ -15,6 +15,15 @@ const (
 	AliasTypeNetwork = "network"
 	AliasTypePort    = "port"
 	AliasTypeMac     = "mac"
+
+	// FirewallFamilyIPv4 marks rules that the write API can rebuild. IPv6 rules
+	// are parsed for read-only visibility and are never written by this console.
+	FirewallFamilyIPv4 = "ipv4"
+	FirewallFamilyIPv6 = "ipv6"
+
+	// ErrorReadOnlyRule is the API error code returned when a caller tries to
+	// edit, toggle or delete a rule that cannot be rebuilt losslessly.
+	ErrorReadOnlyRule = "READ_ONLY_RULE"
 )
 
 // ChainNames lists the firewall chains in their canonical order.
@@ -91,19 +100,55 @@ type FirewallRule struct {
 	DestinationPortGroup *FirewallAliasRef `json:"destinationPortGroup"`
 	Enabled              bool              `json:"enabled"`
 	Log                  bool              `json:"log"`
-	Hits                 *int64            `json:"hits"`
-	Bytes                *float64          `json:"bytes"`
-	LastHitAt            *int64            `json:"lastHitAt"`
-	CreatedAt            *int64            `json:"createdAt"`
-	ManagedBy            *string           `json:"managedBy"`
-	ClientID             *string           `json:"clientId"`
-	GroupID              *string           `json:"groupId"`
+	// InboundInterface / InboundInterfaceGroup mirror the VyOS
+	// inbound-interface { name | group } match. Production input rules use
+	// names such as br0/eth3/pppoe1; interface groups are read-only model data.
+	InboundInterface      *string `json:"inboundInterface"`
+	InboundInterfaceGroup *string `json:"inboundInterfaceGroup"`
+	// ConnectionState lists VyOS state connection-state values (established,
+	// related, ...). Parsed from both new and legacy state node syntax.
+	ConnectionState []string `json:"connectionState"`
+	// Limit mirrors the VyOS limit { rate burst } node.
+	LimitRate  *string `json:"limitRate"`
+	LimitBurst *int    `json:"limitBurst"`
+	// Icmp mirrors the VyOS icmp { type code type-name } node.
+	IcmpType     *string `json:"icmpType"`
+	IcmpCode     *string `json:"icmpCode"`
+	IcmpTypeName *string `json:"icmpTypeName"`
+	// Family is "ipv4" for writable rules and "ipv6" for read-only ones.
+	// Legacy demo records may leave it empty, which callers treat as IPv4.
+	Family string `json:"family"`
+	// ReadOnly marks rules that could not be rebuilt losslessly (unknown
+	// leaves, unsupported action/protocol, IPv6, ...). Unsupported lists the
+	// machine-readable reasons and ReadOnlyReason carries a human explanation.
+	ReadOnly       bool     `json:"readOnly"`
+	ReadOnlyReason *string  `json:"readOnlyReason"`
+	Unsupported    []string `json:"unsupported"`
+	Hits           *int64   `json:"hits"`
+	Bytes          *float64 `json:"bytes"`
+	LastHitAt      *int64   `json:"lastHitAt"`
+	CreatedAt      *int64   `json:"createdAt"`
+	ManagedBy      *string  `json:"managedBy"`
+	ClientID       *string  `json:"clientId"`
+	GroupID        *string  `json:"groupId"`
+}
+
+// FirewallIPv6Chain mirrors one IPv6 filter chain. It is exposed for read-only
+// visibility only: the console never generates firewall ipv6 write operations.
+type FirewallIPv6Chain struct {
+	Configured    bool           `json:"configured"`
+	DefaultAction string         `json:"defaultAction"`
+	Rules         []FirewallRule `json:"rules"`
+	ReadOnly      bool           `json:"readOnly"`
 }
 
 type FirewallChainState struct {
 	Name          string         `json:"name"`
 	DefaultAction string         `json:"defaultAction"`
 	Rules         []FirewallRule `json:"rules"`
+	// IPv6 is the read-only mirror of firewall ipv6 <name> filter. It is nil
+	// for demo/legacy data that carries no IPv6 information.
+	IPv6 *FirewallIPv6Chain `json:"ipv6,omitempty"`
 }
 
 type FirewallSet map[string]*FirewallChainState

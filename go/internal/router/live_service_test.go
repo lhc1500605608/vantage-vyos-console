@@ -247,6 +247,11 @@ func newTestLive(t *testing.T, fake *fakeVyos, opts LiveOptions) *LiveService {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
+	// Never touch the network from unit tests: unless a test injects its own
+	// probe, upstreams report "down" immediately.
+	if opts.DNSProbe == nil {
+		opts.DNSProbe = func(context.Context, string) error { return errors.New("test probe offline") }
+	}
 	svc, err := NewLiveService(opts)
 	if err != nil {
 		t.Fatalf("NewLiveService: %v", err)

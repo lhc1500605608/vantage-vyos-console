@@ -35,6 +35,7 @@ import { useChanges } from '../context/ChangesContext';
 import { useToast } from '../context/ToastContext';
 import { useDocumentTitle } from '../components/AppShell';
 import { cx, formatCount, formatDateTime, formatTime, formatUptime, roleLabel } from '../lib/format';
+import { HostHealthDetails, formatBytePair } from '../components/hostHealth';
 import type { AuditLogEntry, SystemData } from '../../shared/types';
 import '../styles/secondary.css';
 
@@ -75,9 +76,9 @@ const SERVICE_ICONS: Record<string, LucideIcon> = {
 
 const SERVICE_STATUS: Record<SystemData['services'][number]['status'], { label: string; tone: string }> = {
   running: { label: '运行中', tone: 'success' },
-  stopped: { label: '未运行', tone: 'neutral' },
+  stopped: { label: '已停止', tone: 'neutral' },
   degraded: { label: '降级', tone: 'warning' },
-  unknown: { label: '未探测', tone: 'info' },
+  unknown: { label: '未知（未观测）', tone: 'info' },
 };
 
 function actionTone(action: string, result: AuditLogEntry['result']): string {
@@ -136,6 +137,56 @@ export function SystemPage() {
 
   const data = system.data;
 
+  // Resource bars derived from real host facts. Unknown stays "未采集"/"未启用", never a fabricated 0.
+  const resourceRows: { label: string; value: number | null; unit: string; tone: string; detail?: string; display?: string }[] = [];
+  if (data) {
+    const health = data.health;
+    const memoryPair = formatBytePair(health.memoryUsedBytes, health.memoryTotalBytes);
+    resourceRows.push({
+      label: 'CPU 使用率',
+      value: health.cpu ?? null,
+      unit: '%',
+      tone: 'green',
+      detail: health.cpuCores !== null && health.cpuCores !== undefined ? `${health.cpuCores} 核` : undefined,
+    });
+    resourceRows.push({
+      label: '内存使用',
+      value: health.memory ?? null,
+      unit: '%',
+      tone: 'blue',
+      detail: memoryPair !== '未采集' ? memoryPair : undefined,
+    });
+    const swapTotal = health.swapTotalBytes;
+    if (swapTotal === 0) {
+      resourceRows.push({ label: '交换分区', value: null, unit: '%', tone: 'blue', display: '未启用' });
+    } else {
+      const swapPair = formatBytePair(health.swapUsedBytes, swapTotal);
+      resourceRows.push({
+        label: '交换分区',
+        value: health.swapPercent ?? null,
+        unit: '%',
+        tone: 'blue',
+        detail: swapPair !== '未采集' ? swapPair : undefined,
+      });
+    }
+    const disks = Array.isArray(health.disks) ? health.disks : [];
+    if (disks.length > 0) {
+      disks.forEach((disk) => {
+        const pair = formatBytePair(disk.usedBytes, disk.totalBytes);
+        resourceRows.push({
+          label: `存储 ${disk.path || ''}`.trim(),
+          value: disk.usedPercent ?? null,
+          unit: '%',
+          tone: 'amber',
+          detail: pair !== '未采集' ? pair : undefined,
+        });
+      });
+    } else {
+      resourceRows.push({ label: '存储使用', value: health.disk ?? null, unit: '%', tone: 'amber' });
+    }
+    resourceRows.push({ label: '最高温度', value: health.temperature ?? null, unit: '°C', tone: 'orange' });
+  }
+
   return (
     <div className="page system-page">
       <PageHeader
@@ -161,6 +212,7 @@ export function SystemPage() {
 
       {data && (
         <>
+          {data.notices?.map((notice) => <Notice key={notice} tone="info">{notice}</Notice>)}
           <div className="system-top-grid">
             <section className="card device-card">
               <div className="card-head">
@@ -184,19 +236,28 @@ export function SystemPage() {
                   <div><dt>管理接口</dt><dd className="mono">{data.storage.apiEndpoint ?? '未提供'}</dd></div>
                 </dl>
                 <div className="device-health">
-                  <h4>资源使用率</h4>
-                  {[
-                    { label: 'CPU 负载', value: data.health.cpu, unit: '%', tone: 'green' },
-                    { label: '内存使用', value: data.health.memory, unit: '%', tone: 'blue' },
-                    { label: '存储使用', value: data.health.disk, unit: '%', tone: 'amber' },
-                    { label: '核心温度', value: data.health.temperature, unit: '°C', tone: 'orange' },
-                  ].map((metric) => (
+                  <div className="device-health-head">
+                    <h4>资源使用率</h4>
+                    <span className="device-health-time">
+                      {data.health.collectedAt !== null && data.health.collectedAt !== undefined
+                        ? `主机事实采集于 ${formatTime(data.health.collectedAt, true)}`
+                        : data.mode === 'live' ? '实时主机事实未采集' : '演示数据'}
+                    </span>
+                  </div>
+                  {resourceRows.map((metric) => (
                     <div key={metric.label} className="device-health-row">
-                      <span>{metric.label}</span>
+                      <span>
+                        {metric.label}
+                        {metric.detail && <em className="device-health-detail">{metric.detail}</em>}
+                      </span>
                       <div className="device-health-track"><span className={`tone-${metric.tone}`} style={{ width: `${metric.value === null ? 0 : Math.min(100, Math.max(2, metric.value))}%` }} /></div>
-                      <strong>{metric.value === null ? '未采集' : `${metric.value.toFixed(metric.unit === '°C' ? 1 : 0)}${metric.unit}`}</strong>
+                      <strong>{metric.display ?? (metric.value === null ? '未采集' : `${metric.value.toFixed(metric.unit === '°C' ? 1 : 0)}${metric.unit}`)}</strong>
                     </div>
                   ))}
+                  {Array.isArray(data.health.errors) && data.health.errors.length > 0 && (
+                    <p className="device-health-errors">主机事实采集提示：{data.health.errors.join('；')}</p>
+                  )}
+                  <HostHealthDetails health={data.health} />
                 </div>
               </div>
             </section>
@@ -205,9 +266,17 @@ export function SystemPage() {
               <div className="card-head">
                 <div>
                   <div className="card-title"><Activity size={16} />服务状态</div>
-                  <div className="card-sub">可观测的组件与服务</div>
+                  <div className="card-sub">
+                    {data.mode === 'live'
+                      ? '来自 systemd 单元观测与活动解析探测的真实状态；无法确认时标记为「未知」，不推断为运行中'
+                      : '演示数据：服务状态为模拟值'}
+                  </div>
                 </div>
-                <span className="table-count">{data.services.filter((service) => service.status === 'running').length} / {data.services.length} 运行中</span>
+                <span className="table-count">
+                  {data.services.filter((service) => service.status === 'running').length} 运行中
+                  {data.services.some((service) => service.status === 'unknown') && ` · ${data.services.filter((service) => service.status === 'unknown').length} 未知`}
+                  {' '}/ {data.services.length}
+                </span>
               </div>
               <div className="card-body services-body">
                 {data.services.map((service) => {

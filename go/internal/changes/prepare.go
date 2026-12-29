@@ -152,20 +152,41 @@ func validateAliasName(raw string) (string, error) {
 }
 
 type firewallDraft struct {
-	Chain                string            `json:"chain"`
-	Description          string            `json:"description"`
-	Action               string            `json:"action"`
-	Protocol             string            `json:"protocol"`
-	Source               *string           `json:"source"`
-	Destination          *string           `json:"destination"`
-	DestinationPort      flexPort          `json:"destinationPort"`
-	SourcePort           flexPort          `json:"sourcePort"`
-	SourceGroup          *FirewallAliasRef `json:"sourceGroup"`
-	DestinationGroup     *FirewallAliasRef `json:"destinationGroup"`
-	SourcePortGroup      *FirewallAliasRef `json:"sourcePortGroup"`
-	DestinationPortGroup *FirewallAliasRef `json:"destinationPortGroup"`
-	Log                  *bool             `json:"log"`
-	ID                   int               `json:"id"`
+	Chain                 string            `json:"chain"`
+	Description           string            `json:"description"`
+	Action                string            `json:"action"`
+	Protocol              string            `json:"protocol"`
+	Source                *string           `json:"source"`
+	Destination           *string           `json:"destination"`
+	DestinationPort       flexPort          `json:"destinationPort"`
+	SourcePort            flexPort          `json:"sourcePort"`
+	SourceGroup           *FirewallAliasRef `json:"sourceGroup"`
+	DestinationGroup      *FirewallAliasRef `json:"destinationGroup"`
+	SourcePortGroup       *FirewallAliasRef `json:"sourcePortGroup"`
+	DestinationPortGroup  *FirewallAliasRef `json:"destinationPortGroup"`
+	InboundInterface      *string           `json:"inboundInterface"`
+	InboundInterfaceGroup *string           `json:"inboundInterfaceGroup"`
+	ConnectionState       []string          `json:"connectionState"`
+	LimitRate             *string           `json:"limitRate"`
+	LimitBurst            *int              `json:"limitBurst"`
+	IcmpType              *string           `json:"icmpType"`
+	IcmpCode              *string           `json:"icmpCode"`
+	IcmpTypeName          *string           `json:"icmpTypeName"`
+	Log                   *bool             `json:"log"`
+	ID                    int               `json:"id"`
+}
+
+// normalizeOptionalTrimmed trims an optional draft string and maps empty text
+// back to nil so "clear this condition" and "field omitted" are equivalent.
+func normalizeOptionalTrimmed(value *string) *string {
+	if value == nil {
+		return nil
+	}
+	trimmed := strings.TrimSpace(*value)
+	if trimmed == "" {
+		return nil
+	}
+	return &trimmed
 }
 
 func validChain(chain string) bool {
@@ -188,6 +209,61 @@ func validateFirewallDraft(d *firewallDraft) error {
 	case "any", "tcp", "udp", "tcp_udp", "icmp":
 	default:
 		return validationError("输入参数无效：protocol。")
+	}
+	d.InboundInterface = normalizeOptionalTrimmed(d.InboundInterface)
+	if d.InboundInterface != nil && !IsValidFirewallInterfaceName(*d.InboundInterface) {
+		return validationError("输入参数无效：inboundInterface。")
+	}
+	d.InboundInterfaceGroup = normalizeOptionalTrimmed(d.InboundInterfaceGroup)
+	if d.InboundInterfaceGroup != nil && !IsValidFirewallInterfaceGroup(*d.InboundInterfaceGroup) {
+		return validationError("输入参数无效：inboundInterfaceGroup。")
+	}
+	if d.InboundInterface != nil && d.InboundInterfaceGroup != nil {
+		return validationError("入站接口与入站接口组只能填写一项。")
+	}
+	states := make([]string, 0, len(d.ConnectionState))
+	for _, raw := range d.ConnectionState {
+		value := strings.ToLower(strings.TrimSpace(raw))
+		if !IsValidFirewallConnectionState(value) {
+			return validationError("输入参数无效：connectionState。")
+		}
+		if !containsString(states, value) {
+			states = append(states, value)
+		}
+	}
+	d.ConnectionState = states
+	d.LimitRate = normalizeOptionalTrimmed(d.LimitRate)
+	if d.LimitRate != nil && !IsValidFirewallLimitRate(*d.LimitRate) {
+		return validationError("输入参数无效：limitRate（示例：10/second）。")
+	}
+	if d.LimitBurst != nil {
+		if !IsValidFirewallLimitBurst(*d.LimitBurst) {
+			return validationError("输入参数无效：limitBurst（1–1000000）。")
+		}
+		if d.LimitRate == nil {
+			return validationError("设置 limitBurst 时必须同时填写 limitRate。")
+		}
+	}
+	d.IcmpType = normalizeOptionalTrimmed(d.IcmpType)
+	d.IcmpCode = normalizeOptionalTrimmed(d.IcmpCode)
+	d.IcmpTypeName = normalizeOptionalTrimmed(d.IcmpTypeName)
+	hasIcmp := d.IcmpType != nil || d.IcmpCode != nil || d.IcmpTypeName != nil
+	if hasIcmp {
+		if d.Protocol != "icmp" {
+			return validationError("只有 ICMP 规则可以指定 ICMP 类型或代码。")
+		}
+		if d.IcmpType != nil && !IsValidFirewallIcmpNumber(*d.IcmpType) {
+			return validationError("输入参数无效：icmpType（0–255）。")
+		}
+		if d.IcmpCode != nil && !IsValidFirewallIcmpNumber(*d.IcmpCode) {
+			return validationError("输入参数无效：icmpCode（0–255）。")
+		}
+		if d.IcmpCode != nil && d.IcmpType == nil && d.IcmpTypeName == nil {
+			return validationError("设置 icmpCode 时必须同时填写 icmpType 或 icmpTypeName。")
+		}
+		if d.IcmpTypeName != nil && !IsValidFirewallIcmpTypeName(*d.IcmpTypeName) {
+			return validationError("输入参数无效：icmpTypeName（小写字母、数字、连字符）。")
+		}
 	}
 	for _, dir := range []struct {
 		value *string
@@ -629,11 +705,19 @@ func aliasUsageCount(firewall FirewallSet, name string) int {
 		if state == nil {
 			continue
 		}
-		for _, rule := range state.Rules {
-			for _, ref := range []*FirewallAliasRef{rule.SourceGroup, rule.DestinationGroup, rule.SourcePortGroup, rule.DestinationPortGroup} {
-				if ref != nil && ref.Name == name {
-					count++
-					break
+		ruleSets := [][]FirewallRule{state.Rules}
+		// IPv6 rules are read-only but they still reference the shared
+		// firewall groups, so an alias in use there must not be deleted.
+		if state.IPv6 != nil {
+			ruleSets = append(ruleSets, state.IPv6.Rules)
+		}
+		for _, rules := range ruleSets {
+			for _, rule := range rules {
+				for _, ref := range []*FirewallAliasRef{rule.SourceGroup, rule.DestinationGroup, rule.SourcePortGroup, rule.DestinationPortGroup} {
+					if ref != nil && ref.Name == name {
+						count++
+						break
+					}
 				}
 			}
 		}
@@ -758,24 +842,32 @@ func assertNotManaged(rule *FirewallRule, action string) error {
 }
 
 type ruleFields struct {
-	Description          string
-	Action               string
-	Protocol             *string
-	Source               *string
-	SourcePort           *string
-	Destination          *string
-	DestinationPort      *string
-	SourceGroup          *FirewallAliasRef
-	DestinationGroup     *FirewallAliasRef
-	SourcePortGroup      *FirewallAliasRef
-	DestinationPortGroup *FirewallAliasRef
-	Log                  bool
-	Enabled              *bool
-	ManagedBy            *string
-	ClientID             *string
-	GroupID              *string
-	ID                   int
-	Now                  int64
+	Description           string
+	Action                string
+	Protocol              *string
+	Source                *string
+	SourcePort            *string
+	Destination           *string
+	DestinationPort       *string
+	SourceGroup           *FirewallAliasRef
+	DestinationGroup      *FirewallAliasRef
+	SourcePortGroup       *FirewallAliasRef
+	DestinationPortGroup  *FirewallAliasRef
+	InboundInterface      *string
+	InboundInterfaceGroup *string
+	ConnectionState       []string
+	LimitRate             *string
+	LimitBurst            *int
+	IcmpType              *string
+	IcmpCode              *string
+	IcmpTypeName          *string
+	Log                   bool
+	Enabled               *bool
+	ManagedBy             *string
+	ClientID              *string
+	GroupID               *string
+	ID                    int
+	Now                   int64
 }
 
 func makeRule(fields ruleFields) ActionFirewallRule {
@@ -784,30 +876,46 @@ func makeRule(fields ruleFields) ActionFirewallRule {
 		enabled = *fields.Enabled
 	}
 	now := fields.Now
+	states := []string{}
+	if len(fields.ConnectionState) > 0 {
+		states = append(states, fields.ConnectionState...)
+	}
 	return ActionFirewallRule{
 		Chain: "",
 		FirewallRule: FirewallRule{
-			ID:                   fields.ID,
-			Description:          fields.Description,
-			Action:               fields.Action,
-			Protocol:             fields.Protocol,
-			Source:               fields.Source,
-			SourcePort:           fields.SourcePort,
-			Destination:          fields.Destination,
-			DestinationPort:      fields.DestinationPort,
-			SourceGroup:          fields.SourceGroup,
-			DestinationGroup:     fields.DestinationGroup,
-			SourcePortGroup:      fields.SourcePortGroup,
-			DestinationPortGroup: fields.DestinationPortGroup,
-			Enabled:              enabled,
-			Log:                  fields.Log,
-			Hits:                 Ptr(int64(0)),
-			Bytes:                Ptr(float64(0)),
-			LastHitAt:            nil,
-			CreatedAt:            Ptr(now),
-			ManagedBy:            fields.ManagedBy,
-			ClientID:             fields.ClientID,
-			GroupID:              fields.GroupID,
+			ID:                    fields.ID,
+			Description:           fields.Description,
+			Action:                fields.Action,
+			Protocol:              fields.Protocol,
+			Source:                fields.Source,
+			SourcePort:            fields.SourcePort,
+			Destination:           fields.Destination,
+			DestinationPort:       fields.DestinationPort,
+			SourceGroup:           fields.SourceGroup,
+			DestinationGroup:      fields.DestinationGroup,
+			SourcePortGroup:       fields.SourcePortGroup,
+			DestinationPortGroup:  fields.DestinationPortGroup,
+			InboundInterface:      fields.InboundInterface,
+			InboundInterfaceGroup: fields.InboundInterfaceGroup,
+			ConnectionState:       states,
+			LimitRate:             fields.LimitRate,
+			LimitBurst:            fields.LimitBurst,
+			IcmpType:              fields.IcmpType,
+			IcmpCode:              fields.IcmpCode,
+			IcmpTypeName:          fields.IcmpTypeName,
+			Family:                FirewallFamilyIPv4,
+			ReadOnly:              false,
+			ReadOnlyReason:        nil,
+			Unsupported:           []string{},
+			Enabled:               enabled,
+			Log:                   fields.Log,
+			Hits:                  Ptr(int64(0)),
+			Bytes:                 Ptr(float64(0)),
+			LastHitAt:             nil,
+			CreatedAt:             Ptr(now),
+			ManagedBy:             fields.ManagedBy,
+			ClientID:              fields.ClientID,
+			GroupID:               fields.GroupID,
 		},
 	}
 }
@@ -869,21 +977,29 @@ func ruleFromDraft(ctx *PrepareContext, d *firewallDraft, now int64, id int, ena
 		protocol = &v
 	}
 	return makeRule(ruleFields{
-		Description:          d.Description,
-		Action:               d.Action,
-		Protocol:             protocol,
-		Source:               source,
-		SourcePort:           sourcePort,
-		Destination:          destination,
-		DestinationPort:      destinationPort,
-		SourceGroup:          sourceGroup,
-		DestinationGroup:     destinationGroup,
-		SourcePortGroup:      sourcePortGroup,
-		DestinationPortGroup: destinationPortGroup,
-		Log:                  *d.Log,
-		Enabled:              &enabled,
-		ID:                   id,
-		Now:                  now,
+		Description:           d.Description,
+		Action:                d.Action,
+		Protocol:              protocol,
+		Source:                source,
+		SourcePort:            sourcePort,
+		Destination:           destination,
+		DestinationPort:       destinationPort,
+		SourceGroup:           sourceGroup,
+		DestinationGroup:      destinationGroup,
+		SourcePortGroup:       sourcePortGroup,
+		DestinationPortGroup:  destinationPortGroup,
+		InboundInterface:      d.InboundInterface,
+		InboundInterfaceGroup: d.InboundInterfaceGroup,
+		ConnectionState:       d.ConnectionState,
+		LimitRate:             d.LimitRate,
+		LimitBurst:            d.LimitBurst,
+		IcmpType:              d.IcmpType,
+		IcmpCode:              d.IcmpCode,
+		IcmpTypeName:          d.IcmpTypeName,
+		Log:                   *d.Log,
+		Enabled:               &enabled,
+		ID:                    id,
+		Now:                   now,
 	}), nil
 }
 
@@ -970,6 +1086,9 @@ func prepareTypedChange(ctx *PrepareContext, typ string, payload json.RawMessage
 			return nil, err
 		}
 		if err := assertNotManaged(existing, "编辑"); err != nil {
+			return nil, err
+		}
+		if err := assertWritableRule(existing, "编辑"); err != nil {
 			return nil, err
 		}
 		rule, err := ruleFromDraft(ctx, &d, now, d.ID, existing.Enabled)
@@ -1142,6 +1261,9 @@ func prepareTypedChange(ctx *PrepareContext, typ string, payload json.RawMessage
 		if err := assertNotManaged(rule, "启用或禁用"); err != nil {
 			return nil, err
 		}
+		if err := assertWritableRule(rule, "启用或禁用"); err != nil {
+			return nil, err
+		}
 		if rule.Enabled == d.Enabled {
 			state := "禁用"
 			if d.Enabled {
@@ -1169,6 +1291,9 @@ func prepareTypedChange(ctx *PrepareContext, typ string, payload json.RawMessage
 			return nil, err
 		}
 		if err := assertNotManaged(rule, "删除"); err != nil {
+			return nil, err
+		}
+		if err := assertWritableRule(rule, "删除"); err != nil {
 			return nil, err
 		}
 		action := NewAction(ActFirewallRuleDelete, FirewallRuleDeletePayload{Chain: d.Chain, ID: d.ID})

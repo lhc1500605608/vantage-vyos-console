@@ -1255,3 +1255,276 @@
     transform: rotate(90deg);
   }
 }
+
+/* ── Interfaces: runtime vs configured facts ────────────────────────────── */
+.iface-source-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 9px 12px;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+}
+
+.iface-source-note svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--ink-soft);
+}
+
+.addr-chip em {
+  margin-left: 5px;
+  padding-left: 5px;
+  font-style: normal;
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--muted);
+  border-left: 1px solid var(--line);
+}
+
+.addr-chip.is-dynamic em {
+  color: var(--blue);
+}
+
+.addr-chip.is-deprecated {
+  color: var(--muted);
+}
+
+.addr-source-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 25px;
+  padding: 0 8px;
+  border-radius: var(--radius-badge);
+  font-size: 10px;
+  color: var(--muted);
+  border: 1px dashed var(--line);
+}
+
+.iface-counter-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px 10px;
+  margin-top: 12px;
+  padding-top: 11px;
+  border-top: 1px solid var(--line);
+}
+
+.iface-counter-row > span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.iface-counter-row em {
+  font-style: normal;
+  font-size: 9.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.iface-counter-row strong {
+  overflow: hidden;
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--ink-soft);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.iface-counter-note {
+  margin: 8px 0 0;
+  font-size: 10.5px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+
+.iface-operstate {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+@media (max-width: 520px) {
+  .iface-counter-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* ── Routing: kernel routing table ──────────────────────────────────────── */
+.kernel-routes-card {
+  margin-bottom: 16px;
+}
+
+.kernel-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.kernel-aux-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.kernel-route-errors {
+  padding: 0 20px 12px;
+}
+
+.kernel-facts {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  padding: 10px 20px;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-soft);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.kernel-fact {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.kernel-fact em {
+  font-style: normal;
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.kernel-fact strong {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.kernel-fact-shown {
+  margin-left: auto;
+}
+
+.kernel-routes-table {
+  min-width: 920px;
+}
+
+.route-family-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--radius-badge);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 650;
+  color: var(--ink-soft);
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+}
+
+.route-family-ipv6 {
+  background: var(--surface-tint);
+}
+
+.kernel-origin-cell {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.kernel-proto {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.kernel-dev-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.kernel-dev-cell em {
+  font-style: normal;
+  font-size: 9.5px;
+  color: var(--muted);
+}
+
+.kernel-nexthops {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+/* ── DHCP / DNS: probe metadata and "unknown" states ───────────────────── */
+.dns-probe-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  font-size: 10.5px;
+  line-height: 1.55;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.dns-probe-meta em {
+  font-style: normal;
+  font-size: 10px;
+  color: var(--muted);
+}
+
+/* ── Clients: real lease + ARP/neighbour endpoints ─────────────────────── */
+.client-observed {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 12px;
+  padding-top: 11px;
+  border-top: 1px solid var(--line);
+}
+
+.client-source-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.client-source-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: var(--radius-badge);
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--ink-soft);
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+  white-space: nowrap;
+}
+
+.client-observed-meta {
+  font-size: 10.5px;
+  line-height: 1.55;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}

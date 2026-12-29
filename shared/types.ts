@@ -183,6 +183,32 @@ export interface SecretDeleteResult {
 
 export type InterfaceOperStatus = 'up' | 'down' | 'unknown';
 
+/** Where an interface record came from. "demo" is synthetic simulator data; legacy servers omit the field. */
+export type InterfaceOrigin = 'config+runtime' | 'config-only' | 'runtime-only' | 'unknown' | 'demo';
+
+/** What the legacy `addresses` array currently holds: kernel observation, VyOS configuration, or nothing. */
+export type InterfaceAddressesSource = 'runtime' | 'config' | 'none';
+
+/** One kernel-assigned address (IPv4 or IPv6) observed by the read-only hostfacts collector. */
+export interface InterfaceAddress {
+  family: 'ipv4' | 'ipv6' | string;
+  /** Address with prefix length, e.g. "192.168.10.1/24" or "2408:8207::1/64". */
+  cidr: string;
+  local: string;
+  prefixLen: number | null;
+  /** Point-to-point peer (PPPoE / tunnels) when the kernel reports one. */
+  peer: string | null;
+  scope: string;
+  label: string;
+  /** True for addresses learned dynamically (DHCP, PPPoE, SLAAC, privacy extensions). */
+  dynamic: boolean;
+  deprecated: boolean;
+  tentative: boolean;
+  dadFailed: boolean;
+  validLifeTimeSeconds: number | null;
+  preferredLifeTimeSeconds: number | null;
+}
+
 export interface InterfaceInfo {
   name: string;
   type: string;
@@ -199,6 +225,32 @@ export interface InterfaceInfo {
   txBytes: number | null;
   rxErrors: number | null;
   txErrors: number | null;
+  // ── Live-only additions (nullable/optional: absent on legacy servers and synthetic in demo) ──
+  /** True when the interface has a VyOS running-config node. */
+  configured?: boolean;
+  /** True when the kernel reports the interface. */
+  runtimePresent?: boolean;
+  /** True when the kernel interface section was readable; false means "not observed", never "absent". */
+  runtimeAvailable?: boolean;
+  origin?: InterfaceOrigin | string;
+  addressesSource?: InterfaceAddressesSource | string;
+  configuredAddresses?: string[];
+  runtimeAddresses?: InterfaceAddress[];
+  configuredMac?: string | null;
+  /** Lower-case kernel operstate (up/down/unknown/dormant/lowerlayerdown/notpresent/testing) or null when not observed. */
+  operState?: string | null;
+  carrier?: boolean | null;
+  lowerUp?: boolean | null;
+  runtimeMTU?: number | null;
+  /** Bridge/bond this interface is enslaved to (for example pod-hpnet -> br0). */
+  master?: string | null;
+  kind?: string | null;
+  rxPackets?: number | null;
+  txPackets?: number | null;
+  rxDrops?: number | null;
+  txDrops?: number | null;
+  rxOverrun?: number | null;
+  txOverrun?: number | null;
 }
 
 export interface TrafficPoint {
@@ -207,12 +259,59 @@ export interface TrafficPoint {
   up: number;
 }
 
+/** statfs reading for one mount point (live only). Null values mean "not collected", never zero. */
+export interface DiskUsage {
+  path: string;
+  totalBytes: number | null;
+  usedBytes: number | null;
+  availableBytes: number | null;
+  usedPercent: number | null;
+}
+
+/** One thermal/hwmon sensor reading in degrees Celsius. */
+export interface TemperatureReading {
+  source: string;
+  kind: 'thermal' | 'hwmon' | string;
+  label: string;
+  chip: string;
+  celsius: number;
+}
+
+/** One EDAC memory controller's machine-check counters. */
+export interface EdacController {
+  name: string;
+  correctableErrors: number | null;
+  uncorrectableErrors: number | null;
+}
+
+/** Hardware EDAC memory-error report; null overall when EDAC is unavailable. */
+export interface EdacHealth {
+  controllers: EdacController[];
+  correctableErrors: number | null;
+  uncorrectableErrors: number | null;
+}
+
 export interface HealthData {
+  /** CPU utilisation %. Live hostfacts does not sample it, so it stays null there. */
   cpu: number | null;
   memory: number | null;
   disk: number | null;
   temperature: number | null;
   load: number[] | null;
+  // ── Live-only additions; null/absent means "未采集", never 0 ──
+  cpuCores?: number | null;
+  memoryTotalBytes?: number | null;
+  memoryUsedBytes?: number | null;
+  memoryAvailableBytes?: number | null;
+  swapTotalBytes?: number | null;
+  swapUsedBytes?: number | null;
+  swapPercent?: number | null;
+  disks?: DiskUsage[];
+  temperatures?: TemperatureReading[];
+  edac?: EdacHealth | null;
+  collectedAt?: number | null;
+  /** Collector errors; [] when none. Not a health verdict. */
+  errors?: string[];
 }
 
 export interface AppUsage {
@@ -278,6 +377,8 @@ export interface FirewallAlias {
   createdAt: number | null;
 }
 
+export type FirewallFamily = 'ipv4' | 'ipv6';
+
 export interface FirewallRule {
   id: number;
   description: string;
@@ -301,12 +402,43 @@ export interface FirewallRule {
   managedBy: 'client' | 'security' | null;
   clientId: string | null;
   groupId: string | null;
+  // ── Live-only lossless model fields. Legacy/demo records omit them or send "", null, [] ──
+  /** "ipv4" | "ipv6" | "" (legacy demo: treat as ipv4). */
+  family?: FirewallFamily | '' | string | null;
+  /** VyOS inbound-interface name match (br0, eth3, pppoe1, lo...). Mutually exclusive with inboundInterfaceGroup. */
+  inboundInterface?: string | null;
+  /** VyOS inbound-interface group match; read-only model data. */
+  inboundInterfaceGroup?: string | null;
+  /** VyOS state connection-state values (new/established/related/invalid/untracked). */
+  connectionState?: string[] | null;
+  /** VyOS limit rate, e.g. "10/second". */
+  limitRate?: string | null;
+  limitBurst?: number | null;
+  icmpType?: string | null;
+  icmpCode?: string | null;
+  icmpTypeName?: string | null;
+  /** True when the rule cannot be rebuilt losslessly; the UI must lock edit/toggle/delete/copy. */
+  readOnly?: boolean;
+  /** Human-readable reason for readOnly; null/absent when writable. */
+  readOnlyReason?: string | null;
+  /** Machine-readable codes of attributes that cannot be losslessly rebuilt (e.g. "leaf:time"). */
+  unsupported?: string[] | null;
+}
+
+/** Read-only IPv6 filter mirror. Live mode always returns it for all three chains. */
+export interface FirewallIPv6Chain {
+  configured: boolean;
+  defaultAction: string;
+  rules: FirewallRule[];
+  readOnly: true;
 }
 
 export interface FirewallChainState {
   name: string;
   defaultAction: string;
   rules: FirewallRule[];
+  /** Absent on demo/legacy data that carries no IPv6 information. */
+  ipv6?: FirewallIPv6Chain | null;
 }
 
 export interface FirewallData {
@@ -353,9 +485,51 @@ export interface StaticRoute {
   createdAt: number | null;
 }
 
+/** One member of a multipath kernel route. */
+export interface KernelRouteNexthop {
+  via: string;
+  dev: string;
+  weight: number;
+  flags: string[];
+}
+
+export type KernelRouteOrigin = 'connected' | 'static' | 'dynamic' | 'kernel' | 'other';
+
+/** One entry of the actual kernel routing table (IPv4 or IPv6, any table). */
+export interface KernelRoute {
+  family: 'ipv4' | 'ipv6' | string;
+  /** Kernel table: "main" (default), "local", "default" or a name/number. */
+  table: string;
+  /** "default" or a CIDR. */
+  destination: string;
+  /** True for 0.0.0.0/0 and ::/0. */
+  default: boolean;
+  /** Route type: unicast (default), local, broadcast, unreachable, blackhole, ... */
+  type: string;
+  /** Raw kernel protocol: kernel/static/boot/dhcp/ra/zebra/bgp/ospf/... ("" when not reported). */
+  protocol: string;
+  origin: KernelRouteOrigin | string;
+  scope: string;
+  dev: string;
+  via: string;
+  prefSrc: string;
+  metric: number | null;
+  pref: string;
+  expiresSeconds: number | null;
+  mtu: number | null;
+  flags: string[];
+  nexthops: KernelRouteNexthop[];
+}
+
 export interface RouteData {
   mode: OperatingMode;
+  /** Configured static-route write model (VyOS running config). */
   routes: StaticRoute[];
+  /** Actual kernel routing table; empty when not observed. Absent on legacy servers. */
+  kernelRoutes?: KernelRoute[];
+  /** True only when the kernel route table was actually read. */
+  routeTableAvailable?: boolean;
+  kernelRouteErrors?: string[];
   notices?: string[];
 }
 
@@ -374,6 +548,11 @@ export type DeviceType =
   | 'iot'
   | 'other';
 
+/** Evidence source for a live endpoint: a Kea active lease and/or an ARP/NDP neighbour entry. */
+export type ClientSource = 'lease' | 'neighbor';
+export type ClientLastSeenSource = 'neighbor' | 'lease-cltt' | 'collected' | '';
+
+/** Legacy/demo client record (the Node demo backend still stores concrete hostnames and vendors). */
 export interface ClientDevice {
   id: string;
   name: string;
@@ -385,19 +564,51 @@ export interface ClientDevice {
   connection: 'wired' | 'wireless';
   accessPoint: string | null;
   signalDbm: number | null;
+  /** Live: true only means "has an active lease or neighbour entry", not a reachability probe. */
   online: boolean;
+  /** Live: 0 means no offline history was collected. */
   firstSeen: number;
   lastSeen: number;
+  /** Live: 0 = traffic profile not collected (never shown as a measured zero). */
   uploadBytes: number;
   downloadBytes: number;
   os: string | null;
 }
 
-export interface ClientData {
+/**
+ * API client record returned by GET /api/clients. hostname and vendor are nullable because
+ * live endpoints built from Kea leases and ARP/neighbour entries may not know them.
+ * Demo/legacy payloads still return concrete strings, which are assignable here.
+ */
+export interface ClientRecord extends Omit<ClientDevice, 'hostname' | 'vendor'> {
+  /** Null in live mode when the Kea lease did not carry a hostname. */
+  hostname: string | null;
+  /** Null in live mode: vendor lookup is not performed. */
+  vendor: string | null;
+  // ── Live-only additions ──
+  /** Every observed address, primary first. */
+  ips?: string[];
+  /** Evidence sources, subset of ["lease","neighbor"]. Empty for demo/legacy. */
+  sources?: ClientSource[] | string[];
+  /** Neighbour output interface (br0/eth2/tailscale0/...), or null when unknown. */
+  interface?: string | null;
+  lastSeenSource?: ClientLastSeenSource | string;
+}
+
+/**
+ * GET /api/clients payload. The generic defaults to the legacy ClientDevice shape so the
+ * Node demo server still type-checks unchanged; the frontend opts into ClientRecord to get
+ * honest nullable hostname/vendor plus live-only fields.
+ */
+export interface ClientData<T = ClientDevice> {
   mode: OperatingMode;
-  clients: ClientDevice[];
+  clients: T[];
   quarantinedIds: string[];
   notices?: string[];
+  /** Live-only source availability flags; absent on legacy servers. */
+  leaseDataAvailable?: boolean;
+  neighborDataAvailable?: boolean;
+  collectedAt?: number | null;
 }
 
 // ── DHCP / DNS ──────────────────────────────────────────────────────────────
@@ -440,14 +651,37 @@ export interface DnsUpstream {
   latencyMs: number | null;
   status: 'healthy' | 'degraded' | 'down' | 'unknown';
   queries24h: number | null;
+  // ── Live-only probe fields ──
+  /** "dns" when an active resolution probe applies, "none" for DoH/DoT/hostname/legacy. */
+  probe?: 'dns' | 'none' | string;
+  /** Probe failure/not-probed reason; null when healthy or not applicable. */
+  detail?: string | null;
+  /** Epoch ms of the cached probe result; null when never probed. */
+  lastCheckedAt?: number | null;
+}
+
+/** Kea lease counts and configured pool capacity. Null counts mean "not collected", never zero. */
+export interface DhcpLeaseSummary {
+  source: 'kea' | 'none' | string;
+  available: boolean;
+  active: number | null;
+  expired: number | null;
+  declined: number | null;
+  capacity: number | null;
+  /** Only present when both active and a positive capacity are known. */
+  utilizationPercent: number | null;
+  collectedAt: number | null;
 }
 
 export interface DhcpData {
   mode: OperatingMode;
   pools: DhcpPool[];
+  /** Live: only currently active Kea leases (state=active and not expired). */
   leases: DhcpLease[];
   reservations: DhcpReservation[];
   dnsUpstreams: DnsUpstream[];
+  /** Live always returns the object; demo/legacy omit it (absent or null). */
+  leaseSummary?: DhcpLeaseSummary | null;
   notices?: string[];
 }
 
@@ -623,6 +857,18 @@ export interface FirewallRuleDraft {
   sourcePortGroup?: FirewallAliasRef | null;
   destinationPortGroup?: FirewallAliasRef | null;
   log: boolean;
+  // ── Lossless conditions (optional; null/omitted = none). Edit is a full replacement, so the UI sends existing values back. ──
+  /** VyOS inbound-interface name (letter then [A-Za-z0-9_.-], max 64). Cannot be combined with inboundInterfaceGroup. */
+  inboundInterface?: string | null;
+  inboundInterfaceGroup?: string | null;
+  connectionState?: string[];
+  /** "<1-7 digits>/(second|minute|hour|day)". */
+  limitRate?: string | null;
+  /** 1..1000000; requires limitRate. */
+  limitBurst?: number | null;
+  icmpType?: string | null;
+  icmpCode?: string | null;
+  icmpTypeName?: string | null;
 }
 
 export interface FirewallAliasDraft {

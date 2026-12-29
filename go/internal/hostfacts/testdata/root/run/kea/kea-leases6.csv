@@ -1,0 +1,6 @@
+address,duid,valid_lifetime,expire,subnet_id,fqdn_fwd,fqdn_rev,hostname,hwaddr,state,user_context,pool_id,cltt
+2400:bbbb::1001,aabbccddeeff001122334455,3600,1760003600,2,0,0,thinkpad-x1,aa:bb:cc:dd:ee:21,0,,0,1759999990
+2400:BBBB:0:0::1002,aabbccddeeff00112233445566,7200,1760007200,2,0,1,nas-backup,aa:bb:cc:dd:ee:22,0,,0,1759992800
+2400:bbbb::1003,duid-declined,3600,1760000000,2,0,0,,,1,,0,1759996400
+fd7a:115c:a1e0::5001,duid-external,3600,0,2,0,0,ts-node,aa:bb:cc:dd:ee:25,0,,0,1759990000
+2400:zzzz::1,bad-duid,3600,1760003600,2,0,0,bad-v6,,0,,0,1759999990

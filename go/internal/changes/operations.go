@@ -94,6 +94,12 @@ func aliasGroupMeta(ref *FirewallAliasRef) (AliasMeta, bool) {
 }
 
 func firewallRuleOps(chain string, rule FirewallRule) ([]VyosOp, error) {
+	// Never emit operations for a rule that the model cannot rebuild
+	// losslessly. PrepareChange rejects these with 409 READ_ONLY_RULE; this is
+	// the second line of defence for any other caller.
+	if reason := FirewallRuleReadOnlyReason(rule); reason != "" {
+		return nil, fmt.Errorf("rule #%d is read-only and cannot be rebuilt losslessly: %s", rule.ID, reason)
+	}
 	base := []string{"firewall", "ipv4", chain, "filter", "rule", strconv.Itoa(rule.ID)}
 	appendPath := func(prefix []string, suffix ...string) []string {
 		out := make([]string, 0, len(prefix)+len(suffix))
@@ -107,6 +113,12 @@ func firewallRuleOps(chain string, rule FirewallRule) ([]VyosOp, error) {
 	}
 	if v := strDeref(rule.Protocol); v != "" {
 		ops = append(ops, setOp(appendPath(base, "protocol"), v))
+	}
+	if v := strDeref(rule.InboundInterface); v != "" {
+		ops = append(ops, setOp(appendPath(base, "inbound-interface", "name"), v))
+	}
+	if v := strDeref(rule.InboundInterfaceGroup); v != "" {
+		ops = append(ops, setOp(appendPath(base, "inbound-interface", "group"), v))
 	}
 	if v := strDeref(rule.Source); v != "" {
 		ops = append(ops, setOp(appendPath(base, "source", "address"), v))
@@ -140,6 +152,24 @@ func firewallRuleOps(chain string, rule FirewallRule) ([]VyosOp, error) {
 	if rule.DestinationPortGroup != nil {
 		ops = append(ops, setOp(appendPath(base, "destination", "group", "port-group"), rule.DestinationPortGroup.Name))
 	}
+	for _, state := range rule.ConnectionState {
+		ops = append(ops, setOp(appendPath(base, "state", "connection-state"), state))
+	}
+	if v := strDeref(rule.LimitRate); v != "" {
+		ops = append(ops, setOp(appendPath(base, "limit", "rate"), v))
+	}
+	if rule.LimitBurst != nil {
+		ops = append(ops, setOp(appendPath(base, "limit", "burst"), strconv.Itoa(*rule.LimitBurst)))
+	}
+	if v := strDeref(rule.IcmpType); v != "" {
+		ops = append(ops, setOp(appendPath(base, "icmp", "type"), v))
+	}
+	if v := strDeref(rule.IcmpCode); v != "" {
+		ops = append(ops, setOp(appendPath(base, "icmp", "code"), v))
+	}
+	if v := strDeref(rule.IcmpTypeName); v != "" {
+		ops = append(ops, setOp(appendPath(base, "icmp", "type-name"), v))
+	}
 	if rule.Log {
 		ops = append(ops, setOp(appendPath(base, "log")))
 	}
@@ -149,11 +179,19 @@ func firewallRuleOps(chain string, rule FirewallRule) ([]VyosOp, error) {
 	return ops, nil
 }
 
+// firewallRuleDiff mirrors firewallRuleOps line for line. It is only called
+// for writable rules (PrepareChange and firewallRuleOps enforce that).
 func firewallRuleDiff(chain string, rule FirewallRule, prefix string) []string {
 	base := "firewall ipv4 " + chain + " filter rule " + strconv.Itoa(rule.ID)
 	lines := []string{prefix + " " + base + " action " + quoteValue(rule.Action), prefix + " " + base + " description " + quoteValue(rule.Description)}
 	if v := strDeref(rule.Protocol); v != "" {
 		lines = append(lines, prefix+" "+base+" protocol "+quoteValue(v))
+	}
+	if v := strDeref(rule.InboundInterface); v != "" {
+		lines = append(lines, prefix+" "+base+" inbound-interface name "+quoteValue(v))
+	}
+	if v := strDeref(rule.InboundInterfaceGroup); v != "" {
+		lines = append(lines, prefix+" "+base+" inbound-interface group "+quoteValue(v))
 	}
 	if v := strDeref(rule.Source); v != "" {
 		lines = append(lines, prefix+" "+base+" source address "+quoteValue(v))
@@ -182,6 +220,24 @@ func firewallRuleDiff(chain string, rule FirewallRule, prefix string) []string {
 	}
 	if rule.DestinationPortGroup != nil {
 		lines = append(lines, prefix+" "+base+" destination group port-group "+quoteValue(rule.DestinationPortGroup.Name))
+	}
+	for _, state := range rule.ConnectionState {
+		lines = append(lines, prefix+" "+base+" state connection-state "+quoteValue(state))
+	}
+	if v := strDeref(rule.LimitRate); v != "" {
+		lines = append(lines, prefix+" "+base+" limit rate "+quoteValue(v))
+	}
+	if rule.LimitBurst != nil {
+		lines = append(lines, prefix+" "+base+" limit burst "+quoteValue(strconv.Itoa(*rule.LimitBurst)))
+	}
+	if v := strDeref(rule.IcmpType); v != "" {
+		lines = append(lines, prefix+" "+base+" icmp type "+quoteValue(v))
+	}
+	if v := strDeref(rule.IcmpCode); v != "" {
+		lines = append(lines, prefix+" "+base+" icmp code "+quoteValue(v))
+	}
+	if v := strDeref(rule.IcmpTypeName); v != "" {
+		lines = append(lines, prefix+" "+base+" icmp type-name "+quoteValue(v))
 	}
 	if rule.Log {
 		lines = append(lines, prefix+" "+base+" log")
@@ -600,11 +656,17 @@ func DiffForAction(action Action, dialect OperationDialect) (string, error) {
 		if err := action.Decode(&p); err != nil {
 			return "", err
 		}
+		if reason := FirewallRuleReadOnlyReason(p.Rule.FirewallRule); reason != "" {
+			return "", fmt.Errorf("rule #%d is read-only and cannot be rebuilt losslessly: %s", p.Rule.ID, reason)
+		}
 		lines = append(lines, firewallRuleDiff(p.Rule.Chain, p.Rule.FirewallRule, "+ set")...)
 	case ActFirewallRuleEdit:
 		var p FirewallRuleEditPayload
 		if err := action.Decode(&p); err != nil {
 			return "", err
+		}
+		if reason := FirewallRuleReadOnlyReason(p.Rule.FirewallRule); reason != "" {
+			return "", fmt.Errorf("rule #%d is read-only and cannot be rebuilt losslessly: %s", p.Rule.ID, reason)
 		}
 		rule := p.Rule
 		lines = append(lines, fmt.Sprintf("~ 修改防火墙规则 #%d（%s，原地替换全部匹配条件）", rule.ID, ChainLabels[rule.Chain]))

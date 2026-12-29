@@ -398,11 +398,18 @@ func liveAliasUsageCount(chains changes.FirewallSet, name string) int {
 		if cs == nil {
 			continue
 		}
-		for _, rule := range cs.Rules {
-			for _, ref := range []*changes.FirewallAliasRef{rule.SourceGroup, rule.DestinationGroup, rule.SourcePortGroup, rule.DestinationPortGroup} {
-				if ref != nil && ref.Name == name {
-					count++
-					break
+		ruleSets := [][]changes.FirewallRule{cs.Rules}
+		// IPv6 rules are read-only but still reference the shared groups.
+		if cs.IPv6 != nil {
+			ruleSets = append(ruleSets, cs.IPv6.Rules)
+		}
+		for _, rules := range ruleSets {
+			for _, rule := range rules {
+				for _, ref := range []*changes.FirewallAliasRef{rule.SourceGroup, rule.DestinationGroup, rule.SourcePortGroup, rule.DestinationPortGroup} {
+					if ref != nil && ref.Name == name {
+						count++
+						break
+					}
 				}
 			}
 		}
@@ -414,7 +421,419 @@ func emptyLiveChain(name string) *changes.FirewallChainState {
 	return &changes.FirewallChainState{Name: name, DefaultAction: "accept", Rules: []changes.FirewallRule{}}
 }
 
-// parseFirewall mirrors parseFirewall in server/routers/live.ts.
+// firewallAliasTypeByGroup resolves a VyOS group node name to its alias type.
+func firewallAliasTypeByGroup(group string) (string, bool) {
+	for _, aliasType := range aliasTypeOrder {
+		if changes.FirewallAliasVyos[aliasType].Group == group {
+			return aliasType, true
+		}
+	}
+	return "", false
+}
+
+// scalarStrings collects scalar string/number values from a config node,
+// flattening VyOS multi-value arrays while ignoring flag (empty object) nodes.
+func scalarStrings(value any) []string {
+	out := []string{}
+	var walk func(v any)
+	walk = func(v any) {
+		switch x := v.(type) {
+		case nil:
+		case []any:
+			for _, item := range x {
+				walk(item)
+			}
+		case map[string]any:
+		default:
+			if text, ok := numberText(x); ok && text != "" {
+				out = append(out, text)
+			}
+		}
+	}
+	walk(value)
+	return out
+}
+
+func sliceHasString(list []string, needle string) bool {
+	for _, item := range list {
+		if item == needle {
+			return true
+		}
+	}
+	return false
+}
+
+// firewallRuleKnownLeaves lists the rule attributes the writable model can
+// express. Anything else marks the rule read-only instead of being dropped.
+var firewallRuleKnownLeaves = map[string]bool{
+	"action": true, "description": true, "protocol": true, "source": true, "destination": true,
+	"inbound-interface": true, "state": true, "limit": true, "icmp": true, "log": true, "disable": true,
+}
+
+// parseFirewallEndpoint parses a source/destination node. Multiple addresses and
+// multiple groups of the same kind cannot be rebuilt by the draft model, so they
+// are reported through add() while keeping the first values for display.
+func parseFirewallEndpoint(raw any, label string, add func(string)) (address, port *string, hostGroup, portGroup *changes.FirewallAliasRef) {
+	node, ok := raw.(map[string]any)
+	if !ok {
+		if raw != nil {
+			add(label + ":malformed")
+		}
+		return
+	}
+	for _, key := range sortedKeys(node) {
+		value := node[key]
+		switch key {
+		case "address":
+			vals := scalarStrings(value)
+			switch {
+			case len(vals) == 0:
+				add(label + ".address:invalid")
+			case len(vals) == 1:
+				address = changes.Ptr(vals[0])
+			default:
+				add(label + ".address:multiple")
+				address = changes.Ptr(strings.Join(vals, ", "))
+			}
+		case "port":
+			vals := scalarStrings(value)
+			switch {
+			case len(vals) == 0:
+				add(label + ".port:invalid")
+			case len(vals) == 1:
+				port = changes.Ptr(vals[0])
+			default:
+				// VyOS port-multi lists are writable as a comma-separated value.
+				port = changes.Ptr(strings.Join(vals, ","))
+			}
+		case "group":
+			groupNode, ok := value.(map[string]any)
+			if !ok || len(groupNode) == 0 {
+				add(label + ".group:malformed")
+				continue
+			}
+			for _, groupKey := range sortedKeys(groupNode) {
+				aliasType, known := firewallAliasTypeByGroup(groupKey)
+				if !known {
+					add(label + ".group." + groupKey)
+					continue
+				}
+				vals := scalarStrings(groupNode[groupKey])
+				if len(vals) == 0 {
+					add(label + ".group." + groupKey + ":invalid")
+					continue
+				}
+				if len(vals) > 1 {
+					add(label + ".group." + groupKey + ":multiple")
+				}
+				ref := &changes.FirewallAliasRef{Type: aliasType, Name: vals[0]}
+				if aliasType == changes.AliasTypePort {
+					if portGroup != nil {
+						add(label + ".group:multiple-port-group")
+						continue
+					}
+					portGroup = ref
+				} else {
+					if hostGroup != nil {
+						add(label + ".group:multiple-host-group")
+						continue
+					}
+					hostGroup = ref
+				}
+			}
+		default:
+			add(label + "." + key)
+		}
+	}
+	return
+}
+
+// parseFirewallRuleNode converts one VyOS filter rule into the writable model.
+// Attributes outside the model are never silently dropped: the rule is returned
+// with ReadOnly=true, Unsupported codes and a readable reason so it is shown in
+// the UI but cannot be edited, toggled or deleted through the console.
+func parseFirewallRuleNode(family string, id int, raw any) changes.FirewallRule {
+	unsupported := []string{}
+	add := func(code string) {
+		if !sliceHasString(unsupported, code) {
+			unsupported = append(unsupported, code)
+		}
+	}
+	node, isMap := raw.(map[string]any)
+	if !isMap {
+		node = configMap{}
+		if raw != nil {
+			add("rule:malformed")
+		}
+	}
+	rule := changes.FirewallRule{
+		ID: id, Action: "accept", Enabled: !has(node, "disable"), Log: has(node, "log"),
+		Family: family, ConnectionState: []string{}, Unsupported: []string{},
+	}
+	descRaw := "规则 #" + strconv.Itoa(id)
+	if rawDesc, ok := node["description"]; ok {
+		vals := scalarStrings(rawDesc)
+		switch {
+		case len(vals) == 1:
+			descRaw = vals[0]
+		case len(vals) > 1:
+			add("description:multiple")
+			descRaw = vals[0]
+		default:
+			add("description:invalid")
+		}
+	}
+	meta := stripTag(descRaw)
+	rule.Description = meta.Description
+	rule.ManagedBy, rule.ClientID, rule.GroupID = meta.ManagedBy, meta.ClientID, meta.GroupID
+
+	if rawAction, ok := node["action"]; ok {
+		vals := scalarStrings(rawAction)
+		switch len(vals) {
+		case 1:
+			rule.Action = vals[0]
+		case 0:
+			add("action:invalid")
+		default:
+			add("action:multiple")
+		}
+	}
+	if rule.Action != "accept" && rule.Action != "drop" && rule.Action != "reject" {
+		add("action:" + rule.Action)
+	}
+
+	if rawProto, ok := node["protocol"]; ok {
+		vals := scalarStrings(rawProto)
+		switch len(vals) {
+		case 1:
+			rule.Protocol = changes.Ptr(vals[0])
+			if !changes.IsWritableFirewallProtocol(vals[0]) {
+				add("protocol:" + vals[0])
+			}
+		case 0:
+			add("protocol:invalid")
+		default:
+			add("protocol:multiple")
+			rule.Protocol = changes.Ptr(strings.Join(vals, ","))
+		}
+	}
+
+	if rawInbound, ok := node["inbound-interface"]; ok {
+		if inboundNode, isMap := rawInbound.(map[string]any); isMap {
+			for _, key := range sortedKeys(inboundNode) {
+				vals := scalarStrings(inboundNode[key])
+				switch key {
+				case "name":
+					switch len(vals) {
+					case 1:
+						rule.InboundInterface = changes.Ptr(vals[0])
+					case 0:
+						add("inbound-interface.name:invalid")
+					default:
+						add("inbound-interface.name:multiple")
+						rule.InboundInterface = changes.Ptr(strings.Join(vals, ","))
+					}
+				case "group":
+					switch len(vals) {
+					case 1:
+						rule.InboundInterfaceGroup = changes.Ptr(vals[0])
+					case 0:
+						add("inbound-interface.group:invalid")
+					default:
+						add("inbound-interface.group:multiple")
+						rule.InboundInterfaceGroup = changes.Ptr(strings.Join(vals, ","))
+					}
+				default:
+					add("inbound-interface." + key)
+				}
+			}
+		} else {
+			// Tolerate a scalar inbound-interface node the way NAT parsing does.
+			vals := scalarStrings(rawInbound)
+			if len(vals) == 1 {
+				rule.InboundInterface = changes.Ptr(vals[0])
+			} else {
+				add("inbound-interface:malformed")
+			}
+		}
+	}
+
+	rule.Source, rule.SourcePort, rule.SourceGroup, rule.SourcePortGroup = parseFirewallEndpoint(node["source"], "source", add)
+	rule.Destination, rule.DestinationPort, rule.DestinationGroup, rule.DestinationPortGroup = parseFirewallEndpoint(node["destination"], "destination", add)
+
+	addState := func(value string) {
+		if !changes.IsValidFirewallConnectionState(value) {
+			add("state:" + value)
+			return
+		}
+		if !sliceHasString(rule.ConnectionState, value) {
+			rule.ConnectionState = append(rule.ConnectionState, value)
+		}
+	}
+	if rawState, ok := node["state"]; ok {
+		if stateNode, isMap := rawState.(map[string]any); isMap && len(stateNode) > 0 {
+			for _, key := range sortedKeys(stateNode) {
+				switch key {
+				case "connection-state":
+					vals := scalarStrings(stateNode[key])
+					if len(vals) == 0 {
+						add("state.connection-state:invalid")
+					}
+					for _, v := range vals {
+						addState(v)
+					}
+				case "established", "related", "invalid", "new", "untracked":
+					// Legacy VyOS syntax: state { established enable } → flag node.
+					if flag := asObj(stateNode[key]); has(flag, "disable") {
+						continue
+					}
+					addState(key)
+				default:
+					add("state." + key)
+				}
+			}
+		} else {
+			vals := scalarStrings(rawState)
+			if len(vals) == 0 {
+				add("state:malformed")
+			}
+			for _, v := range vals {
+				addState(v)
+			}
+		}
+	}
+
+	if rawLimit, ok := node["limit"]; ok {
+		limitNode, isMap := rawLimit.(map[string]any)
+		if !isMap {
+			add("limit:malformed")
+		} else {
+			for _, key := range sortedKeys(limitNode) {
+				vals := scalarStrings(limitNode[key])
+				switch key {
+				case "rate":
+					switch len(vals) {
+					case 1:
+						if changes.IsValidFirewallLimitRate(vals[0]) {
+							rule.LimitRate = changes.Ptr(vals[0])
+						} else {
+							add("limit.rate:" + truncateRunes(vals[0], 40))
+						}
+					case 0:
+						add("limit.rate:invalid")
+					default:
+						add("limit.rate:multiple")
+					}
+				case "burst":
+					switch len(vals) {
+					case 1:
+						if n, err := strconv.Atoi(vals[0]); err == nil && changes.IsValidFirewallLimitBurst(n) {
+							rule.LimitBurst = &n
+						} else {
+							add("limit.burst:" + truncateRunes(vals[0], 40))
+						}
+					case 0:
+						add("limit.burst:invalid")
+					default:
+						add("limit.burst:multiple")
+					}
+				default:
+					add("limit." + key)
+				}
+			}
+		}
+	}
+
+	if rawIcmp, ok := node["icmp"]; ok {
+		icmpNode, isMap := rawIcmp.(map[string]any)
+		if !isMap {
+			add("icmp:malformed")
+		} else {
+			for _, key := range sortedKeys(icmpNode) {
+				vals := scalarStrings(icmpNode[key])
+				if len(vals) != 1 {
+					if len(vals) > 1 {
+						add("icmp." + key + ":multiple")
+					} else {
+						add("icmp." + key + ":invalid")
+					}
+					continue
+				}
+				switch key {
+				case "type":
+					if changes.IsValidFirewallIcmpNumber(vals[0]) {
+						rule.IcmpType = changes.Ptr(vals[0])
+					} else {
+						add("icmp.type:" + truncateRunes(vals[0], 40))
+					}
+				case "code":
+					if changes.IsValidFirewallIcmpNumber(vals[0]) {
+						rule.IcmpCode = changes.Ptr(vals[0])
+					} else {
+						add("icmp.code:" + truncateRunes(vals[0], 40))
+					}
+				case "type-name":
+					if changes.IsValidFirewallIcmpTypeName(vals[0]) {
+						rule.IcmpTypeName = changes.Ptr(vals[0])
+					} else {
+						add("icmp.type-name:" + truncateRunes(vals[0], 40))
+					}
+				default:
+					add("icmp." + key)
+				}
+			}
+		}
+	}
+
+	// A log node carrying child options is not the valueless `log` flag the
+	// write path emits; treat it as unsupported rather than dropping options.
+	if logNode, isMap := node["log"].(map[string]any); isMap {
+		for _, key := range sortedKeys(logNode) {
+			add("log." + key)
+		}
+	}
+
+	for _, key := range sortedKeys(node) {
+		if !firewallRuleKnownLeaves[key] {
+			add("leaf:" + key)
+		}
+	}
+
+	rule.Unsupported = unsupported
+	if family == changes.FirewallFamilyIPv6 {
+		rule.ReadOnly = true
+		rule.ReadOnlyReason = changes.Ptr(changes.IPv6ReadOnlyReason)
+	} else if len(unsupported) > 0 {
+		rule.ReadOnly = true
+		rule.ReadOnlyReason = changes.Ptr(changes.ReadOnlyReasonForUnsupported(unsupported))
+	}
+	return rule
+}
+
+func parseFirewallRules(chain, family string, filter configMap, notices *[]string) []changes.FirewallRule {
+	rules := []changes.FirewallRule{}
+	nodes := asObj(filter["rule"])
+	for _, key := range sortedNumericKeys(nodes) {
+		raw := nodes[key]
+		id, err := strconv.Atoi(key)
+		if err != nil || id <= 0 {
+			*notices = append(*notices, fmt.Sprintf("规则 %s #%s 的编号无法识别，未在列表中展示（配置保持不变）。", chain, key))
+			continue
+		}
+		rule := parseFirewallRuleNode(family, id, raw)
+		if family == changes.FirewallFamilyIPv4 && rule.ReadOnly {
+			*notices = append(*notices, fmt.Sprintf("规则 %s #%d 含当前控制台无法无损重建的配置（%s），已作为只读规则展示并锁定，不能通过本控制台编辑、启停或删除。", chain, id, strings.Join(rule.Unsupported, "、")))
+		}
+		rules = append(rules, rule)
+	}
+	sort.SliceStable(rules, func(i, j int) bool { return rules[i].ID < rules[j].ID })
+	return rules
+}
+
+// parseFirewall mirrors parseFirewall in server/routers/live.ts, extended to:
+//   - parse production IPv4 conditions (inbound-interface, state, limit, icmp);
+//   - keep unsupported IPv4 rules visible as read-only instead of skipping them;
+//   - mirror firewall ipv6 filter chains as read-only data on each chain.
 func parseFirewall(config configMap) (changes.FirewallSet, []string) {
 	chains := changes.FirewallSet{
 		changes.ChainForward: emptyLiveChain(changes.ChainForward),
@@ -423,81 +842,33 @@ func parseFirewall(config configMap) (changes.FirewallSet, []string) {
 	}
 	notices := []string{}
 	ipv4 := asObj(asObj(config["firewall"])["ipv4"])
+	ipv6 := asObj(asObj(config["firewall"])["ipv6"])
+	ipv6Seen := false
 	for _, chain := range changes.ChainNames {
 		filter := asObj(asObj(ipv4[chain])["filter"])
-		if len(filter) == 0 {
-			continue
+		if len(filter) > 0 {
+			if def := asString(filter["default-action"]); def != nil {
+				chains[chain].DefaultAction = *def
+			}
+			chains[chain].Rules = parseFirewallRules(chain, changes.FirewallFamilyIPv4, filter, &notices)
 		}
-		if def := asString(filter["default-action"]); def != nil {
-			chains[chain].DefaultAction = *def
+		v6filter := asObj(asObj(ipv6[chain])["filter"])
+		v6configured := len(v6filter) > 0
+		v6default := "accept"
+		v6rules := []changes.FirewallRule{}
+		if v6configured {
+			ipv6Seen = true
+			if def := asString(v6filter["default-action"]); def != nil {
+				v6default = *def
+			}
+			v6rules = parseFirewallRules(chain, changes.FirewallFamilyIPv6, v6filter, &notices)
 		}
-		rules := asObj(filter["rule"])
-		for _, key := range sortedNumericKeys(rules) {
-			id, err := strconv.Atoi(key)
-			node := asObj(rules[key])
-			if err != nil || id <= 0 || len(node) == 0 {
-				continue
-			}
-			actionRaw := "accept"
-			if a := asString(node["action"]); a != nil {
-				actionRaw = *a
-			}
-			if actionRaw != "accept" && actionRaw != "drop" && actionRaw != "reject" {
-				notices = append(notices, fmt.Sprintf("规则 %s #%s 使用了本控制台暂不支持的 action（%s），未在列表中展示。", chain, key, actionRaw))
-				continue
-			}
-			descRaw := "规则 #" + key
-			if d := asString(node["description"]); d != nil {
-				descRaw = *d
-			}
-			meta := stripTag(descRaw)
-			sourceNode := asObj(node["source"])
-			destinationNode := asObj(node["destination"])
-			sourceGroupRefs := asAliasRefs(sourceNode["group"])
-			destinationGroupRefs := asAliasRefs(destinationNode["group"])
-			var sourceHostGroup, destinationHostGroup, sourcePortGroup, destinationPortGroup *changes.FirewallAliasRef
-			for i := range sourceGroupRefs {
-				ref := sourceGroupRefs[i]
-				if ref.Type != "port" && sourceHostGroup == nil {
-					copyRef := ref
-					sourceHostGroup = &copyRef
-				}
-				if ref.Type == "port" && sourcePortGroup == nil {
-					copyRef := ref
-					sourcePortGroup = &copyRef
-				}
-			}
-			for i := range destinationGroupRefs {
-				ref := destinationGroupRefs[i]
-				if ref.Type != "port" && destinationHostGroup == nil {
-					copyRef := ref
-					destinationHostGroup = &copyRef
-				}
-				if ref.Type == "port" && destinationPortGroup == nil {
-					copyRef := ref
-					destinationPortGroup = &copyRef
-				}
-			}
-			var sourcePort, destinationPort *string
-			if asString(node["source"]) == nil {
-				sourcePort = asString(sourceNode["port"])
-			}
-			if asString(node["destination"]) == nil {
-				destinationPort = asString(destinationNode["port"])
-			}
-			chains[chain].Rules = append(chains[chain].Rules, changes.FirewallRule{
-				ID: id, Description: meta.Description, Action: actionRaw,
-				Protocol: asString(node["protocol"]),
-				Source:   asAddress(node["source"]), SourcePort: sourcePort,
-				Destination: asAddress(node["destination"]), DestinationPort: destinationPort,
-				SourceGroup: sourceHostGroup, DestinationGroup: destinationHostGroup,
-				SourcePortGroup: sourcePortGroup, DestinationPortGroup: destinationPortGroup,
-				Enabled: !has(node, "disable"), Log: has(node, "log"),
-				Hits: nil, Bytes: nil, LastHitAt: nil, CreatedAt: nil,
-				ManagedBy: meta.ManagedBy, ClientID: meta.ClientID, GroupID: meta.GroupID,
-			})
+		chains[chain].IPv6 = &changes.FirewallIPv6Chain{
+			Configured: v6configured, DefaultAction: v6default, Rules: v6rules, ReadOnly: true,
 		}
-		sort.SliceStable(chains[chain].Rules, func(i, j int) bool { return chains[chain].Rules[i].ID < chains[chain].Rules[j].ID })
+	}
+	if ipv6Seen {
+		notices = append(notices, "IPv6 防火墙过滤规则来自运行配置，仅支持只读查看；本控制台只写入 IPv4 规则。")
 	}
 	return chains, notices
 }

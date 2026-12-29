@@ -156,14 +156,14 @@ func TestParseFirewallAndAliasesLive(t *testing.T) {
 		t.Fatalf("unexpected notices: %v", notices)
 	}
 	fwd := chains[changes.ChainForward]
-	if fwd.DefaultAction != "drop" || len(fwd.Rules) != 5 {
+	if fwd.DefaultAction != "drop" || len(fwd.Rules) != 6 {
 		t.Fatalf("forward chain: default=%s rules=%d", fwd.DefaultAction, len(fwd.Rules))
 	}
 	ids := []int{}
 	for _, rule := range fwd.Rules {
 		ids = append(ids, rule.ID)
 	}
-	if ids[0] != 10 || ids[1] != 20 || ids[2] != 30 || ids[3] != 40 || ids[4] != 50 {
+	if ids[0] != 10 || ids[1] != 20 || ids[2] != 30 || ids[3] != 40 || ids[4] != 50 || ids[5] != 60 {
 		t.Fatalf("rule ids: %v", ids)
 	}
 	r10 := fwd.Rules[0]
@@ -192,6 +192,17 @@ func TestParseFirewallAndAliasesLive(t *testing.T) {
 	r50 := fwd.Rules[4]
 	if r50.SourceGroup == nil || r50.SourceGroup.Type != "mac" || r50.SourceGroup.Name != "PRINTFARM_MACS" || r50.ManagedBy != nil {
 		t.Errorf("rule 50 forged tag handling mismatch: %+v", r50)
+	}
+	// Unsupported actions are no longer dropped: they stay visible but locked.
+	r60 := fwd.Rules[5]
+	if r60.Action != "continue" || !r60.ReadOnly || r60.ReadOnlyReason == nil || !strings.Contains(*r60.ReadOnlyReason, "continue") || !containsStringList(r60.Unsupported, "action:continue") || r60.Family != changes.FirewallFamilyIPv4 {
+		t.Errorf("rule 60 must be shown read-only: %+v", r60)
+	}
+	if r10.ReadOnly || r10.ReadOnlyReason != nil || r10.Family != changes.FirewallFamilyIPv4 || len(r10.Unsupported) != 0 || r10.ConnectionState == nil || len(r10.ConnectionState) != 0 {
+		t.Errorf("writable rule 10 metadata mismatch: %+v", r10)
+	}
+	if fwd.IPv6 == nil || fwd.IPv6.Configured || !fwd.IPv6.ReadOnly || fwd.IPv6.DefaultAction != "accept" || len(fwd.IPv6.Rules) != 0 {
+		t.Errorf("empty ipv6 mirror mismatch: %+v", fwd.IPv6)
 	}
 
 	input := chains[changes.ChainInput]

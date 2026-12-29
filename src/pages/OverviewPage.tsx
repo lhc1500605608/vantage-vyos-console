@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { PageHeader, Badge, EmptyState, ErrorState, Segmented } from '../components/ui';
 import { RadialGauge, TrafficChart } from '../components/charts';
+import { HostHealthDetails, formatBytePair } from '../components/hostHealth';
 import { useApi } from '../hooks/useApi';
 import { useChanges } from '../context/ChangesContext';
 import { useDocumentTitle } from '../components/AppShell';
@@ -64,7 +65,8 @@ function deltaPct(values: number[]): number | null {
 function interfaceStatus(iface: InterfaceInfo) {
   if (iface.operStatus === 'up') return { label: '在线', tone: 'success', dot: true };
   if (iface.operStatus === 'down') return { label: '离线', tone: 'neutral', dot: true };
-  return { label: '已配置', tone: 'info', dot: true };
+  // Unknown runtime state stays explicitly unknown; it is never relabelled as configured/online.
+  return { label: '未知', tone: 'info', dot: true };
 }
 
 function interfaceTypeLabel(type: string): string {
@@ -219,12 +221,25 @@ export function OverviewPage() {
   const upCount = interfaces.filter((iface) => iface.operStatus === 'up').length;
   const downCount = interfaces.filter((iface) => iface.operStatus === 'down').length;
   const unknownCount = interfaces.filter((iface) => iface.operStatus === 'unknown').length;
-  const interfaceSub = unknownCount === interfaces.length
-    ? `${interfaces.length} 个接口来自运行配置`
-    : downCount > 0
-      ? `${upCount} 个在线 · ${downCount} 个离线`
+  const interfaceSub = interfaces.length > 0 && unknownCount === interfaces.length
+    ? `${interfaces.length} 个接口运行态未知`
+    : downCount > 0 || unknownCount > 0
+      ? `${upCount} 个在线${downCount > 0 ? ` · ${downCount} 个离线` : ''}${unknownCount > 0 ? ` · ${unknownCount} 个未知` : ''}`
       : `${upCount} 个在线`;
-  const hasTelemetry = health.cpu !== null || health.memory !== null;
+  const hasTelemetry = health.cpu !== null && health.cpu !== undefined
+    || health.memory !== null && health.memory !== undefined
+    || health.disk !== null && health.disk !== undefined
+    || health.temperature !== null && health.temperature !== undefined
+    || health.collectedAt !== null && health.collectedAt !== undefined;
+  const coreHealthKnown = health.cpu !== null && health.cpu !== undefined
+    && health.memory !== null && health.memory !== undefined
+    && health.disk !== null && health.disk !== undefined
+    && health.temperature !== null && health.temperature !== undefined;
+  const healthBadge = coreHealthKnown
+    ? { label: '运行良好', tone: 'success' }
+    : hasTelemetry
+      ? { label: '部分未采集', tone: 'info' }
+      : { label: '未采集', tone: 'info' };
   const blockedEventTypes = recentEvents.filter((event) => event.action === 'blocked').length;
 
   if (liveEmpty) {
@@ -665,15 +680,18 @@ export function OverviewPage() {
           <div className="card-head">
             <div>
               <div className="card-title"><Cpu size={16} />系统健康</div>
-              <div className="card-sub">{router.model}</div>
+              <div className="card-sub">
+                {router.model}
+                {health.collectedAt !== null && health.collectedAt !== undefined ? ` · 主机事实采集于 ${formatTime(health.collectedAt, true)}` : ''}
+              </div>
             </div>
-            <Badge tone={hasTelemetry ? 'success' : 'info'} dot>{hasTelemetry ? '运行良好' : '部分未采集'}</Badge>
+            <Badge tone={healthBadge.tone} dot>{healthBadge.label}</Badge>
           </div>
           <div className="card-body health-body">
             <div className="health-top">
               <div className="health-main-gauge">
-                <RadialGauge value={health.cpu} color="var(--accent)" size={134} thickness={10} />
-                <span className="gauge-caption">CPU 负载</span>
+                <RadialGauge value={health.cpu ?? null} color="var(--accent)" size={134} thickness={10} />
+                <span className="gauge-caption">CPU 使用率{health.cpu === null || health.cpu === undefined ? '（未采集）' : ''}</span>
               </div>
               <div className="health-facts">
                 <div className="health-fact">
@@ -682,24 +700,33 @@ export function OverviewPage() {
                 </div>
                 <div className="health-fact">
                   <span>1 / 5 / 15 分钟负载</span>
-                  <strong className="mono">{health.load ? health.load.map((value) => value.toFixed(2)).join('  /  ') : '未采集'}</strong>
+                  <strong className="mono">{health.load && health.load.length >= 3 ? health.load.slice(0, 3).map((value) => value.toFixed(2)).join('  /  ') : '未采集'}</strong>
+                </div>
+                <div className="health-fact">
+                  <span>CPU 核心</span>
+                  <strong>{health.cpuCores !== null && health.cpuCores !== undefined ? `${health.cpuCores} 核` : '未采集'}</strong>
+                </div>
+                <div className="health-fact">
+                  <span>内存用量</span>
+                  <strong className="mono">{formatBytePair(health.memoryUsedBytes, health.memoryTotalBytes)}</strong>
                 </div>
               </div>
             </div>
             <div className="health-mini-grid">
               <div className="health-mini">
-                <RadialGauge value={health.memory} color="var(--blue)" size={72} thickness={6} />
+                <RadialGauge value={health.memory ?? null} color="var(--blue)" size={72} thickness={6} />
                 <span><MemoryStick size={13} />内存</span>
               </div>
               <div className="health-mini">
-                <RadialGauge value={health.disk} color="var(--amber)" size={72} thickness={6} />
+                <RadialGauge value={health.disk ?? null} color="var(--amber)" size={72} thickness={6} />
                 <span><Gauge size={13} />存储</span>
               </div>
               <div className="health-mini">
-                <RadialGauge value={health.temperature} color="var(--orange)" size={72} thickness={6} unit="°" />
+                <RadialGauge value={health.temperature ?? null} color="var(--orange)" size={72} thickness={6} unit="°" />
                 <span><Thermometer size={13} />核心温度</span>
               </div>
             </div>
+            <HostHealthDetails health={health} compact />
           </div>
         </article>
       </section>

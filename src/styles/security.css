@@ -1014,3 +1014,191 @@
       "sport";
   }
 }
+
+/* ── Firewall: lossless model, IPv6 read-only mirror, lock markers ───────── */
+.fw-family-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+}
+
+.fw-family-note {
+  flex: 1 1 240px;
+  min-width: 0;
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+
+.fw-lock-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  height: 19px;
+  padding: 0 6px;
+  border-radius: var(--radius-badge);
+  font-size: 9.5px;
+  font-weight: 650;
+  color: var(--ink-soft);
+  background: var(--surface-tint);
+  border: 1px solid var(--line);
+  white-space: nowrap;
+}
+
+.fw-rule-tags .fw-lock-tag {
+  height: 19px;
+  padding: 0 6px;
+}
+
+.fw-lock-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  font-size: 10px;
+  line-height: 1.5;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.fw-lock-note svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--ink-soft);
+}
+
+.fw-unsupported-codes {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: 9.5px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.fw-unsupported-codes code {
+  padding: 1px 5px;
+  border-radius: var(--radius-badge);
+  font-size: 9.5px;
+  color: var(--ink-soft);
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+}
+
+.fw-rule-locked > td {
+  background: var(--surface-soft);
+}
+
+.fw-rule-locked .fw-rule-number {
+  background: var(--surface-tint);
+  color: var(--ink-soft);
+}
+
+.fw-optional {
+  margin-left: 2px;
+  font-style: normal;
+  font-weight: 500;
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.fw-preserved {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-control);
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+
+.fw-preserved svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--ink-soft);
+}
+
+.fw-preserved strong {
+  display: block;
+  margin-bottom: 1px;
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--ink-soft);
+}
+
+.fw-confirm-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin-top: 4px;
+}
+
+.fw-confirm-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.fw-confirm-label {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+
+.fw-confirm-conditions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  margin: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--line);
+}
+
+.fw-confirm-conditions > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 7px 9px;
+  background: var(--surface);
+}
+
+.fw-confirm-conditions > div:nth-child(odd) {
+  background: var(--surface-soft);
+}
+
+.fw-confirm-conditions dt {
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.fw-confirm-conditions dd {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 520px) {
+  .fw-confirm-conditions {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

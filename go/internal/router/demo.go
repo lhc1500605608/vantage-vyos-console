@@ -204,7 +204,56 @@ func healthAt(now int64) changes.HealthData {
 	}
 }
 
-func (s *DemoService) decorateInterfacesLocked(now int64) []changes.InterfaceInfo {
+// demoHealth wraps the simulated legacy health block. The live-only host facts
+// fields stay unknown/empty in demo mode.
+func demoHealth(legacy changes.HealthData) HealthData {
+	return HealthData{
+		HealthData:   legacy,
+		Disks:        []DiskUsage{},
+		Temperatures: []TemperatureReading{},
+		Errors:       []string{},
+	}
+}
+
+// demoInterface wraps a simulated interface record with empty live-only
+// runtime fields (demo state is synthetic, not observed from a kernel).
+func demoInterface(legacy changes.InterfaceInfo) InterfaceInfo {
+	addresses := append([]string{}, legacy.Addresses...)
+	if addresses == nil {
+		addresses = []string{}
+	}
+	return InterfaceInfo{
+		InterfaceInfo:       legacy,
+		Origin:              "demo",
+		AddressesSource:     "config",
+		ConfiguredAddresses: addresses,
+		RuntimeAddresses:    []InterfaceAddress{},
+	}
+}
+
+func demoClient(c changes.ClientDevice) ClientDevice {
+	out := ClientDevice{
+		ClientDevice: c, IPs: []string{}, Sources: []string{},
+	}
+	if c.IP != "" {
+		out.IPs = []string{c.IP}
+	}
+	if c.Hostname != "" {
+		hostname := c.Hostname
+		out.Hostname = &hostname
+	}
+	if c.Vendor != "" {
+		vendor := c.Vendor
+		out.Vendor = &vendor
+	}
+	return out
+}
+
+func demoDNSUpstream(upstream changes.DnsUpstream) DnsUpstream {
+	return DnsUpstream{DnsUpstream: upstream, Probe: "none"}
+}
+
+func (s *DemoService) decorateInterfacesLocked(now int64) []InterfaceInfo {
 	down, up := TrafficAt(now)
 	elapsedSec := math.Max(0, float64(now-s.loadedAt)/1000)
 	rates := map[string][2]float64{
@@ -215,7 +264,7 @@ func (s *DemoService) decorateInterfacesLocked(now int64) []changes.InterfaceInf
 		"eth4": {0, 0},
 		"wg0":  {down*0.018 + 1.2, down*0.025 + 1.8},
 	}
-	out := make([]changes.InterfaceInfo, 0, len(s.state.Interfaces))
+	out := make([]InterfaceInfo, 0, len(s.state.Interfaces))
 	for _, iface := range s.state.Interfaces {
 		copied := iface
 		copied.Addresses = append([]string{}, iface.Addresses...)
@@ -242,7 +291,7 @@ func (s *DemoService) decorateInterfacesLocked(now int64) []changes.InterfaceInf
 			v := *iface.TxBytes + math.Round(elapsedSec*(txBps/8))
 			copied.TxBytes = &v
 		}
-		out = append(out, copied)
+		out = append(out, demoInterface(copied))
 	}
 	return out
 }
@@ -422,23 +471,28 @@ func (s *DemoService) Overview(ctx context.Context, rangeStr string) (*OverviewD
 			ActiveSessions: changes.Ptr(int64(activity.ActiveSessions)),
 			BlockedToday:   changes.Ptr(s.blockedTotalLocked()),
 		},
-		Health: healthAt(now), Interfaces: s.decorateInterfacesLocked(now), TopApps: topApps, RecentEvents: events,
+		Health: demoHealth(healthAt(now)), Interfaces: s.decorateInterfacesLocked(now), TopApps: topApps, RecentEvents: events,
 		Collector: CollectorInfo{Netflow: s.netflowPort != nil, HTTPIngest: s.httpIngest},
 	}, nil
 }
 
 // Interfaces implements GET /api/interfaces.
-func (s *DemoService) Interfaces(ctx context.Context) ([]changes.InterfaceInfo, error) {
+func (s *DemoService) Interfaces(ctx context.Context) ([]InterfaceInfo, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.decorateInterfacesLocked(s.nowMs()), nil
 }
 
-// Routes implements GET /api/routes.
+// Routes implements GET /api/routes. Demo routes are simulated; no kernel
+// routing table exists, so kernelRoutes stays empty and routeTableAvailable is
+// false.
 func (s *DemoService) Routes(ctx context.Context) (*RouteData, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return &RouteData{Mode: changes.ModeDemo, Routes: cloneJSON(s.state.Routes)}, nil
+	return &RouteData{
+		Mode: changes.ModeDemo, Routes: cloneJSON(s.state.Routes),
+		KernelRoutes: []KernelRoute{}, KernelRouteErrors: []string{},
+	}, nil
 }
 
 // Firewall implements GET /api/firewall.
@@ -517,19 +571,31 @@ func (s *DemoService) Clients(ctx context.Context) (*ClientData, error) {
 			}
 		}
 	}
-	return &ClientData{Mode: changes.ModeDemo, Clients: cloneJSON(s.state.Clients), QuarantinedIDs: quarantined}, nil
+	clients := make([]ClientDevice, 0, len(s.state.Clients))
+	for _, client := range cloneJSON(s.state.Clients) {
+		clients = append(clients, demoClient(client))
+	}
+	return &ClientData{Mode: changes.ModeDemo, Clients: clients, QuarantinedIDs: quarantined}, nil
 }
 
-// DHCP implements GET /api/dhcp.
-func (s *DemoService) DHCP(ctx context.Context) (*changes.DhcpData, error) {
+// DHCP implements GET /api/dhcp. Demo data is simulated, so leaseSummary is
+// nil (no real Kea observation exists).
+func (s *DemoService) DHCP(ctx context.Context) (*DhcpData, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return &changes.DhcpData{
-		Mode:         changes.ModeDemo,
-		Pools:        cloneJSON(s.state.Dhcp.Pools),
-		Leases:       cloneJSON(s.state.Dhcp.Leases),
-		Reservations: cloneJSON(s.state.Dhcp.Reservations),
-		DNSUpstreams: cloneJSON(s.state.Dhcp.DNSUpstreams),
+	upstreams := cloneJSON(s.state.Dhcp.DNSUpstreams)
+	converted := make([]DnsUpstream, 0, len(upstreams))
+	for _, upstream := range upstreams {
+		converted = append(converted, demoDNSUpstream(upstream))
+	}
+	return &DhcpData{
+		DhcpData: changes.DhcpData{
+			Mode:         changes.ModeDemo,
+			Pools:        cloneJSON(s.state.Dhcp.Pools),
+			Leases:       cloneJSON(s.state.Dhcp.Leases),
+			Reservations: cloneJSON(s.state.Dhcp.Reservations),
+		},
+		DNSUpstreams: converted,
 	}, nil
 }
 
@@ -628,7 +694,7 @@ func (s *DemoService) System(ctx context.Context) (*SystemData, error) {
 	return &SystemData{
 		Mode:   changes.ModeDemo,
 		Router: s.routerMetaLocked(now),
-		Health: healthAt(now),
+		Health: demoHealth(healthAt(now)),
 		Services: []ServiceStatus{
 			{Name: "vyos-api", Label: "VyOS HTTP API", Status: "running", Detail: "本地演示适配器 · 不连接真实设备"},
 			{Name: "ssh", Label: "SSH 管理", Status: "running", Detail: "tcp/22 · 仅办公网可访问"},

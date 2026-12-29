@@ -1,0 +1,14 @@
+address,hwaddr,client_id,valid_lifetime,expire,subnet_id,fqdn_fwd,fqdn_rev,hostname,state,user_context,pool_id,cltt
+192.168.10.101,aa:bb:cc:dd:ee:01,,3600,1760003600,1,0,0,laptop-chen,0,,0,1759999990
+192.168.10.102,AABBCCDDEE02,"01020304050607",7200,1760007200,1,0,0,"desktop,office",0,"{""group"": ""lab""}",0,1759992800
+192.168.10.103,aa:bb:cc:dd:ee:03,,3600,1759999000,1,0,0,old-phone,0,,0,1759995400
+192.168.10.104,aa:bb:cc:dd:ee:04,,3600,1760005000,1,0,0,conflict-printer,1,,0,1760001400
+192.168.10.105,aabbccddee05,,86400,0,1,0,0,static-camera,0,,0,1759900000
+192.168.10.106,,,3600,1760006000,1,0,0,expired-reclaimed,2,,0,1760002400
+
+# comment line, ignored
+not-an-ip,aa:bb:cc:dd:ee:17,,3600,1760003600,1,0,0,malformed,0,,0,1759999990
+192.168.10.108,aa:bb:cc:dd:ee:08,,abc,xyz,1,0,0,bad-lifetime,0,,0,1759999990
+192.168.10.109,aa:bb:cc:dd:ee:09,,3600,1760003600,1,0,0,bad-state,7,,0,1759999990
+192.168.10.110,aa:bb:cc:dd:ee:10,,3600,1760003600,1,0,0,too-many-cols,0,,0,1759999990,EXTRA
+192.168.10.111,aa:bb:cc:dd:ee:11

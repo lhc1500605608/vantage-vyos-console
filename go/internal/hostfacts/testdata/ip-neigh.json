@@ -1,0 +1,16 @@
+[
+  {"dst": "192.168.10.1", "dev": "br0", "lladdr": "52:54:00:aa:bb:03", "state": ["REACHABLE"]},
+  {"dst": "192.168.10.101", "dev": "br0", "lladdr": "AA:BB:CC:DD:EE:01", "state": ["STALE"], "router": true},
+  {"dst": "192.168.10.102", "dev": "br0", "lladdr": "aa:bb:cc:dd:ee:02", "state": ["REACHABLE"]},
+  {"dst": "192.168.10.102", "dev": "br0", "lladdr": "aa:bb:cc:dd:ee:02", "state": ["STALE"]},
+  {"dst": "192.168.10.103", "dev": "br0", "state": ["FAILED"]},
+  {"dst": "192.168.10.104", "dev": "br0", "state": ["INCOMPLETE"]},
+  {"dst": "192.168.10.105", "dev": "br0", "lladdr": "aa:bb:cc:dd:ee:05", "state": ["DELAY"]},
+  {"dst": "192.168.10.106", "dev": "br0", "lladdr": "aa:bb:cc:dd:ee:06", "state": ["PROBE"]},
+  {"dst": "192.168.10.200", "dev": "br0", "lladdr": "aa:bb:cc:dd:ee:00", "state": ["NOARP"]},
+  {"dst": "2400:BBBB:0:0::1001", "dev": "br0", "lladdr": "aa:bb:cc:dd:ee:11", "state": ["REACHABLE", "ROUTER"]},
+  {"dst": "fe80::1", "dev": "eth2", "lladdr": "02:11:22:33:44:55", "state": ["STALE"]},
+  {"dst": "fd7a:115c:a1e0:ab12:4843:cd96:6258:b240", "dev": "tailscale0", "lladdr": "aa:bb:cc:dd:ee:20", "state": ["PERMANENT"], "proxy": true},
+  {"dst": "not-an-ip", "dev": "br0", "lladdr": "aa:bb:cc:dd:ee:99", "state": ["REACHABLE"]},
+  {"dst": "192.168.10.201", "dev": "br0", "lladdr": "zz:zz", "state": ["STALE"]}
+]

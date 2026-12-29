@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"vantage/internal/changes"
+	"vantage/internal/hostfacts"
 	"vantage/internal/httpapi"
 	"vantage/internal/model"
 	"vantage/internal/store"
@@ -79,6 +80,10 @@ func NewModule(srv *httpapi.Server) (*Module, error) {
 			Version: cfg.Vyos.Version, Site: cfg.Vyos.Site,
 			ConfirmSeconds: cfg.ConfirmSeconds, NetflowPort: cfg.Netflow.Port, HTTPIngest: httpIngest,
 			Telemetry: tel, DB: db, Guard: guardClientFromEnv(),
+			// Read-only local host observation (iproute2/procfs/sysfs/Kea
+			// leases/systemctl) for runtime interfaces, routes, health, leases
+			// and endpoints. Bounded and cached inside LiveService.
+			Facts: hostfacts.New(hostfacts.Options{}),
 		})
 		if err != nil {
 			_ = tel.Close()
