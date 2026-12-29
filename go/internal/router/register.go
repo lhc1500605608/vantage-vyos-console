@@ -83,7 +83,8 @@ func NewModule(srv *httpapi.Server) (*Module, error) {
 			// Read-only local host observation (iproute2/procfs/sysfs/Kea
 			// leases/systemctl) for runtime interfaces, routes, health, leases
 			// and endpoints. Bounded and cached inside LiveService.
-			Facts: hostfacts.New(hostfacts.Options{}),
+			// VyOS normally runs sshd as the templated ssh@default.service instance.
+			Facts: hostfacts.New(hostfacts.Options{ServiceUnits: append(append([]string(nil), hostfacts.DefaultServiceUnits...), "ssh@default.service")}),
 		})
 		if err != nil {
 			_ = tel.Close()

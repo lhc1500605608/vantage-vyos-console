@@ -1273,11 +1273,27 @@ func sshServiceStatus(snap hostfacts.Snapshot, haveFacts bool) (string, string) 
 	if !available {
 		return "unknown", "未观测 systemd 状态"
 	}
-	fact, ok := serviceFactByUnit(items, "ssh.service")
-	if !ok {
-		return "unknown", "systemd 未返回 ssh.service 状态"
+	// VyOS normally runs sshd as ssh@default.service while the plain template is
+	// inactive. Prefer an observed active instance; otherwise report the first
+	// observed unit (or unknown when neither was returned).
+	fallback := ""
+	for _, unit := range []string{"ssh@default.service", "ssh.service"} {
+		fact, ok := serviceFactByUnit(items, unit)
+		if !ok {
+			continue
+		}
+		status, detail := systemdServiceStatus(fact)
+		if status == "running" || status == "degraded" {
+			return status, detail
+		}
+		if fallback == "" {
+			fallback = detail
+		}
 	}
-	return systemdServiceStatus(fact)
+	if fallback != "" {
+		return "stopped", fallback
+	}
+	return "unknown", "systemd 未返回 ssh.service 或 ssh@default.service 状态"
 }
 
 func dhcpServiceStatusFromFacts(snap hostfacts.Snapshot, haveFacts bool, poolCount int, leaseAvailable bool) (string, string) {
