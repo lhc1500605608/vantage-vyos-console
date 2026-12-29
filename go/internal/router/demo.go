@@ -556,7 +556,11 @@ func (s *DemoService) Firewall(ctx context.Context) (*FirewallData, error) {
 func (s *DemoService) Nat(ctx context.Context) (*NatData, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return &NatData{Mode: changes.ModeDemo, Rules: cloneJSON(s.state.Nat.Rules), Masquerade: s.state.Nat.Masquerade}, nil
+	return &NatData{
+		Mode: changes.ModeDemo, Rules: cloneJSON(s.state.Nat.Rules), Masquerade: s.state.Nat.Masquerade,
+		SourceRules: []changes.SourceNatRule{}, SourceReadOnly: false,
+		SourceSummary: summarizeSourceNat(nil),
+	}, nil
 }
 
 // Clients implements GET /api/clients.

@@ -41,7 +41,7 @@
 
 - **主机阈值**：worker 用已交付的只读 hostfacts 采样；内存使用率、根与 `/config` 磁盘使用率、最高温度、EDAC不可纠正错误（>0为critical）。只在跨越阈值后通知，持续期间按冷却/提醒策略避免风暴；恢复正常发recovery（仅当之前实际通知过，且满足最低等级）。读取失败/unknown既不伪造正常也不伪造恢复。
 - **变更/回滚信号**：从现有只读SQLite `audit_log` 中 `change.apply_failed`、`change.reverted(result=failure)` 及 `changes.status=reverted` 推导。`rolled_back` warning，应用失败/回滚失败 critical；首次运行以历史水位为基线，避免旧记录重放。
-- **已知边界**：已确认 guardd 的 API socket 只接受 apply/confirm/rollback，`status`仅管理员socket可见。因此 API 不直接读取 guardd journal，不在本轮修改guardd权限；若 guardd 单独进入 RESCUE_HOLD 且没有任何持久化变更/审计失败记录，可能无法由本模块观察到。这是后续需要 guardd→alerts 事件桥接补齐的明确限制，不能声称任何底层次故障都能外发。
+- **已知边界（已由第三波补齐）**：第二波交付时 guardd 的 API socket 只接受 apply/confirm/rollback，status仅管理员socket可见，因此当时 API 只能间接从DB信号推断。第三波已在API socket加入严格只读status并让告警直接观测RESCUE_HOLD/ROLLED_BACK/COMMITTED及去重，详见 [PRODUCTION-WAVE3.md](PRODUCTION-WAVE3.md)。
 
 ### 管理API与界面
 
@@ -83,7 +83,7 @@ vantage-ctl backup help
 
 ## 5. 仍待后续（不冒称完成）
 
-- guardd journal `ROLLED_BACK/RESCUE_HOLD` 的可靠事件推送/API socket只读状态桥接；当前告警依赖DB审计和主机采样。
+- guardd `ROLLED_BACK/RESCUE_HOLD` 直接事件桥接原为第二波遗留；第三波已实现，见 [PRODUCTION-WAVE3.md](PRODUCTION-WAVE3.md)。
 - 内置邮件/聊天平台适配器与告警静默/维护窗口；目前通用HTTPS Webhook+HMAC，可由接收端转接。
 - 自动定时备份调度/目标上传/保留清理、备份管理界面；当前是安全CLI+管理员外部复制方案。
 - source NAT/双WAN/PPPoE完整管理与IPv6防火墙写入仍为后续产品功能。

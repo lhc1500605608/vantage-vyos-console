@@ -12,6 +12,8 @@
 
 > **生产运维第二波（2026-12-29）**：新增可选 HTTPS Webhook 外发告警（HMAC签名、SQLite持久重试/冷却、主机内存/磁盘/温度/EDAC阈值、变更失败/回滚信号、管理员状态/测试/立即采样与系统页运维卡片）；新增纯ASCII `vantage-ctl backup create/verify/restore`，对原生LKG配置做AES-256-GCM+scrypt可验证加密、防篡改、安全离线恢复与紧急快照。告警默认关闭、通过root env配置；备份离机由管理员用现有文件工具完成，真实VyOS恢复仍待隔离VM演练。详见 [第二波验收记录](docs/PRODUCTION-WAVE2.md) 与 [加密备份手册](docs/ENCRYPTED-BACKUP.md)。
 
+> **生产运维第三波（2026-12-29）**：guardd API socket新增严格只读状态，外发告警现可直接观测`RESCUE_HOLD`、`ROLLED_BACK`、`COMMITTED`并与数据库回退信号去重/降级；`vantage-ctl backup run/list/verify-all/prune`支持批处理、原子manifest、锁与安全保留；NAT页以完整只读表展示全部Source NAT规则、禁用项、MASQUERADE/固定地址转换、未知结构与多WAN配置摘要，明确Source NAT不可写，DNAT仍按原流程可管理。详见 [第三波验收记录](docs/PRODUCTION-WAVE3.md)。
+
 ![Vantage 概览](docs/screenshots/overview-light.png)
 
 ## 目录

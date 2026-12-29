@@ -2,6 +2,8 @@ import { useMemo, useState, type FormEvent } from 'react';
 import {
   ArrowLeftRight,
   ArrowRight,
+  Lock,
+  Network,
   Plus,
   RefreshCw,
   Trash2,
@@ -25,8 +27,54 @@ import { useToast } from '../context/ToastContext';
 import { useDocumentTitle } from '../components/AppShell';
 import { errorMessage } from '../api';
 import { cx, formatBytes, formatCount, formatDateTime } from '../lib/format';
-import type { InterfaceInfo, NatData, NatRule } from '../../shared/types';
+import type { InterfaceInfo, NatData, NatRule, SourceNatGroupRef, SourceNatRule, SourceNatSummary } from '../../shared/types';
 import '../styles/secondary.css';
+
+/** Read-only match chips for a source NAT rule; empty conditions read "任意…", never guessed. */
+function SourceNatMatchChips({
+  addresses,
+  ports,
+  groups,
+  emptyLabel,
+}: {
+  addresses?: string[];
+  ports?: string[];
+  groups?: SourceNatGroupRef[];
+  emptyLabel: string;
+}) {
+  const chips: { label: string; value: string }[] = [];
+  (Array.isArray(addresses) ? addresses : []).forEach((value) => chips.push({ label: '地址', value }));
+  (Array.isArray(ports) ? ports : []).forEach((value) => chips.push({ label: '端口', value }));
+  (Array.isArray(groups) ? groups : []).forEach((group) => chips.push({ label: '对象', value: `@${group.kind}:${group.name}` }));
+  if (chips.length === 0) return <span className="cell-muted">{emptyLabel}</span>;
+  return (
+    <div className="match-list nat-match-list">
+      {chips.map((chip, index) => (
+        <span key={`${chip.label}-${chip.value}-${index}`} className="match-chip" title={`${chip.label}：${chip.value}`}>
+          <span>{chip.label}</span>
+          <code className="mono">{chip.value}</code>
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/** Fallback summary derived from the rules when a backend sends sourceRules but omits sourceSummary. */
+function deriveSourceSummary(rules: SourceNatRule[], summary: SourceNatSummary | undefined): SourceNatSummary {
+  if (summary) return summary;
+  const enabledRules = rules.filter((rule) => rule.enabled);
+  const unique = (values: (string | null)[]) => Array.from(new Set(values.filter((value): value is string => Boolean(value))));
+  return {
+    total: rules.length,
+    enabled: enabledRules.length,
+    disabled: rules.length - enabledRules.length,
+    masquerade: rules.filter((rule) => rule.translationAddress === 'masquerade').length,
+    withUnsupported: rules.filter((rule) => Array.isArray(rule.unsupported) && rule.unsupported.length > 0).length,
+    enabledOutboundInterfaces: unique(enabledRules.filter((rule) => rule.outboundInterfaceKind === 'name').map((rule) => rule.outboundInterface)),
+    enabledOutboundGroups: unique(enabledRules.filter((rule) => rule.outboundInterfaceKind === 'group').map((rule) => rule.outboundInterface)),
+    rules: [],
+  };
+}
 
 export function NatPage() {
   useDocumentTitle('NAT 转发');
@@ -52,6 +100,12 @@ export function NatPage() {
   });
   const editable = canWrite(user?.role);
   const rules = data?.rules ?? [];
+  // Source NAT observation is live-only: demo (sourceReadOnly=false) and legacy Node backends (no
+  // sourceRules/sourceReadOnly fields) keep the original destination-NAT-only page.
+  const sourceModelKnown = typeof data?.sourceReadOnly === 'boolean' && Array.isArray(data?.sourceRules);
+  const showSourceNat = Boolean(data && data.mode === 'live' && sourceModelKnown && data.sourceReadOnly === true);
+  const sourceRules: SourceNatRule[] = data && Array.isArray(data.sourceRules) ? data.sourceRules : [];
+  const sourceStats = deriveSourceSummary(sourceRules, data?.sourceSummary);
 
   const stats = useMemo(() => {
     const enabled = rules.filter((rule) => rule.enabled);
@@ -147,7 +201,7 @@ export function NatPage() {
     <div className="page nat-page">
       <PageHeader
         title="NAT 与端口转发"
-        description="管理端口映射、来源限制与出站地址转换。"
+        description="管理端口转发，只读查看源 NAT 与多 WAN 摘要。"
         actions={
           <>
             <button type="button" className="btn btn-secondary" onClick={refetch} disabled={refreshing}>
@@ -162,6 +216,8 @@ export function NatPage() {
         }
       />
 
+      {data?.notices?.map((notice) => <Notice key={notice} tone="info">{notice}</Notice>)}
+      {showSourceNat && data?.sourceNotice && <Notice tone="info" compact>{data.sourceNotice}</Notice>}
       {loading && !data && <LoadingState label="正在读取 NAT 配置…" rows={4} />}
       {error && !data && <ErrorState message={error} onRetry={refetch} />}
 
@@ -177,11 +233,19 @@ export function NatPage() {
               <span>入站命中</span>
               <strong>{stats.hits === null ? '未采集' : formatCount(stats.hits)}</strong>
             </span>
-            <span className="sec-stat">
-              <span>出站 SNAT</span>
-              <strong>{data.masquerade.enabled ? 'MASQUERADE' : '未启用'}</strong>
-              {data.masquerade.enabled && data.masquerade.interfaceName && <em>{data.masquerade.interfaceName}</em>}
-            </span>
+            {showSourceNat ? (
+              <span className="sec-stat">
+                <span>源 NAT 规则（只读）</span>
+                <strong>{sourceStats.total}<small> 条</small></strong>
+                <em>启用 {sourceStats.enabled} · 禁用 {sourceStats.disabled} · MASQUERADE {sourceStats.masquerade}</em>
+              </span>
+            ) : (
+              <span className="sec-stat">
+                <span>MASQUERADE 摘要</span>
+                <strong>{data.masquerade.enabled ? 'MASQUERADE' : '未启用'}</strong>
+                {data.masquerade.enabled && data.masquerade.interfaceName && <em>{data.masquerade.interfaceName} · 兼容只读摘要</em>}
+              </span>
+            )}
             <span className="sec-stat">
               <span>来源受限</span>
               <strong>{stats.restricted}<small> 条</small></strong>
@@ -294,6 +358,155 @@ export function NatPage() {
               <span>修改前请确认内部服务已监听目标端口，且防火墙已放行入站。</span>
             </div>
           </section>
+
+          {showSourceNat && (
+            <section className="card table-card nat-source-card" aria-label="Source NAT 规则（只读）">
+              <div className="card-head">
+                <div>
+                  <div className="card-title"><Lock size={16} />Source NAT 规则（只读观测）</div>
+                  <div className="card-sub">完整列出运行配置中的 nat source rule（含禁用规则）；只读观测，不提供新增/启停/删除，不进入变更队列。</div>
+                </div>
+                <div className="nat-source-head-meta">
+                  <Badge tone="neutral"><Lock size={12} /> 只读</Badge>
+                  <span className="table-count">{sourceRules.length} 条规则</span>
+                </div>
+              </div>
+
+              {(sourceStats.enabledOutboundInterfaces.length > 0 || sourceStats.enabledOutboundGroups.length > 0) && (
+                <div className="nat-wan-summary" aria-label="多 WAN 摘要">
+                  <div className="nat-wan-title"><Network size={14} aria-hidden="true" />多 WAN 摘要</div>
+                  <div className="nat-wan-list">
+                    {sourceStats.enabledOutboundInterfaces.map((name) => (
+                      <span key={`wan-name-${name}`} className="nat-wan-item">
+                        <em>出站接口</em>
+                        <code className="mono">{name}</code>
+                      </span>
+                    ))}
+                    {sourceStats.enabledOutboundGroups.map((name) => (
+                      <span key={`wan-group-${name}`} className="nat-wan-item">
+                        <em>出站接口组</em>
+                        <code className="mono">{name}</code>
+                      </span>
+                    ))}
+                  </div>
+                  <span className="nat-wan-note">仅由已启用的源 NAT 规则汇总（禁用规则不计入）；不代表 WAN 链路或内核路由可用性，实际路由见「路由管理」的内核路由表。</span>
+                </div>
+              )}
+
+              {sourceRules.length === 0 ? (
+                <EmptyState
+                  compact
+                  icon={Lock}
+                  title="未发现 Source NAT 规则"
+                  description={data.sourceNotice || '运行配置中没有 nat source rule 条目；源 NAT 只读观测不会虚构规则，也不代表没有其他出站转换方式。'}
+                />
+              ) : (
+                <>
+                  <div className="nat-source-facts" aria-label="源 NAT 统计">
+                    <span className="nat-source-fact"><em>总数</em><strong>{sourceStats.total}</strong></span>
+                    <span className="nat-source-fact"><em>启用</em><strong>{sourceStats.enabled}</strong></span>
+                    <span className="nat-source-fact"><em>禁用（仍列出）</em><strong>{sourceStats.disabled}</strong></span>
+                    <span className="nat-source-fact"><em>MASQUERADE</em><strong>{sourceStats.masquerade}</strong></span>
+                    <span className={sourceStats.withUnsupported > 0 ? 'nat-source-fact is-warning' : 'nat-source-fact'}>
+                      <em>含未结构化属性</em><strong>{sourceStats.withUnsupported}</strong>
+                    </span>
+                  </div>
+                  <div className="table-wrap">
+                    <table className="data-table nat-source-table">
+                      <thead>
+                        <tr>
+                          <th style={{ width: 188 }}>规则</th>
+                          <th style={{ width: 160 }}>出站 / 入口条件</th>
+                          <th>源匹配</th>
+                          <th>目的匹配</th>
+                          <th style={{ width: 86 }}>协议</th>
+                          <th style={{ width: 168 }}>转换（TNAT）</th>
+                          <th style={{ width: 196 }}>只读与未结构化项</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {sourceRules.map((rule) => {
+                          const unsupported = Array.isArray(rule.unsupported) ? rule.unsupported : [];
+                          const outboundText = rule.outboundInterface
+                            ? `${rule.outboundInterfaceKind === 'group' ? '@' : ''}${rule.outboundInterface}`
+                            : '未结构化/未提供';
+                          return (
+                            <tr key={rule.id} data-source-rule={rule.id} className={cx(!rule.enabled && 'row-muted')}>
+                              <td>
+                                <div className="nat-source-rule-cell">
+                                  <span className="rule-number">#{rule.id}</span>
+                                  <div>
+                                    <strong>{rule.description || `源 NAT 规则 #${rule.id}`}</strong>
+                                    <span className="nat-source-tags">
+                                      <Badge tone={rule.enabled ? 'success' : 'neutral'} dot>{rule.enabled ? '启用' : '禁用（仍列出）'}</Badge>
+                                      {rule.log && <Badge tone="neutral">记录日志</Badge>}
+                                      {rule.translationAddress === 'masquerade' && <Badge tone="info">MASQUERADE</Badge>}
+                                    </span>
+                                  </div>
+                                </div>
+                              </td>
+                              <td>
+                                <div className="nat-source-cond">
+                                  <span className="mono nat-source-outbound">{outboundText}</span>
+                                  {rule.outboundInterface && rule.outboundInterfaceKind === 'group' && <em>出站接口组</em>}
+                                  {rule.inboundInterface && (
+                                    <span className="nat-source-inbound">
+                                      入口条件 <code className="mono">{rule.inboundInterfaceKind === 'group' ? '@' : ''}{rule.inboundInterface}</code>
+                                      {rule.inboundInterfaceKind === 'group' ? '（接口组）' : ''}
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+                              <td>
+                                <SourceNatMatchChips addresses={rule.sourceAddresses} ports={rule.sourcePorts} groups={rule.sourceGroups} emptyLabel="任意来源" />
+                              </td>
+                              <td>
+                                <SourceNatMatchChips addresses={rule.destinationAddresses} ports={rule.destinationPorts} groups={rule.destinationGroups} emptyLabel="任意目的" />
+                              </td>
+                              <td>
+                                {rule.protocol
+                                  ? <Badge tone={rule.protocol === 'tcp' ? 'info' : rule.protocol === 'udp' ? 'violet' : 'neutral'}>{rule.protocol.toUpperCase()}</Badge>
+                                  : <span className="cell-muted">任意</span>}
+                              </td>
+                              <td>
+                                <div className="nat-source-translation">
+                                  {rule.translationAddress === 'masquerade' ? (
+                                    <Badge tone="info">MASQUERADE</Badge>
+                                  ) : rule.translationAddress ? (
+                                    <code className="mono cell-strong">{rule.translationAddress}</code>
+                                  ) : (
+                                    <span className="cell-muted">未结构化（见右侧）</span>
+                                  )}
+                                  {rule.translationPort && <span className="mono nat-source-port">:{rule.translationPort}</span>}
+                                </div>
+                              </td>
+                              <td>
+                                <div className="nat-source-limits">
+                                  <span className="nat-readonly-tag" title={rule.readOnlyReason || '源 NAT 只读：本控制台不写入 source NAT'}>
+                                    <Lock size={11} aria-hidden="true" /> 只读
+                                  </span>
+                                  {unsupported.length === 0 ? (
+                                    <span className="cell-muted nat-source-note">无未结构化项</span>
+                                  ) : (
+                                    <span className="nat-source-unsupported">
+                                      {unsupported.map((code) => <code key={code} className="mono">{code}</code>)}
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                  <div className="table-footnote">
+                    <span>只读观测：源 NAT 规则（含禁用）全部来自 VyOS 运行配置，本控制台不会生成任何 nat source 写操作；存在未结构化项时不会猜测其转换或匹配条件，请以 VyOS 配置为准。</span>
+                  </div>
+                </>
+              )}
+            </section>
+          )}
         </>
       )}
 

@@ -83,7 +83,14 @@ type AlertsConfig struct {
 	RetryMaxSeconds  int
 	MaxAttempts      int
 	Instance         string
+	// GuardSocket is the guardd API socket used ONLY for the read-only `status`
+	// operation. Empty disables direct guard status sampling; the admin socket
+	// is never used. Resolved from ALERT_GUARD_SOCKET, then VANTAGE_GUARD_SOCKET,
+	// then the default /run/vantage/guardd-api.sock.
+	GuardSocket string
 }
+
+const defaultAlertGuardSocket = "/run/vantage/guardd-api.sock"
 
 // DefaultAlertsConfig returns the documented alert defaults: disabled webhook,
 // warning minimum severity, 90% memory/disk, 80C temperature, 15 minute cooldown.
@@ -99,6 +106,7 @@ func DefaultAlertsConfig() AlertsConfig {
 		RetryBaseSeconds: 5,
 		RetryMaxSeconds:  300,
 		MaxAttempts:      8,
+		GuardSocket:      defaultAlertGuardSocket,
 	}
 }
 
@@ -140,6 +148,21 @@ func (c AlertsConfig) Validate() error {
 	if c.MaxAttempts < 1 || c.MaxAttempts > 50 {
 		return errors.New("ALERT_MAX_ATTEMPTS 必须在 1–50 之间。")
 	}
+	if socket := c.GuardSocket; socket != "" {
+		if len(socket) > 200 || strings.TrimSpace(socket) != socket || strings.Contains(socket, "..") {
+			return errors.New("ALERT_GUARD_SOCKET 不是有效的 Unix socket 路径。")
+		}
+		for _, r := range socket {
+			if r < 0x20 || r == 0x7f {
+				return errors.New("ALERT_GUARD_SOCKET 不是有效的 Unix socket 路径。")
+			}
+		}
+		unixAbs := strings.HasPrefix(socket, "/")
+		winAbs := len(socket) >= 3 && ((socket[0] >= 'A' && socket[0] <= 'Z') || (socket[0] >= 'a' && socket[0] <= 'z')) && socket[1] == ':' && (socket[2] == '\\' || socket[2] == '/')
+		if !unixAbs && !winAbs {
+			return errors.New("ALERT_GUARD_SOCKET 必须是绝对路径（或 off 禁用）。")
+		}
+	}
 	rawURL := strings.TrimSpace(c.WebhookURL)
 	if rawURL == "" {
 		return nil
@@ -166,11 +189,39 @@ func (c AlertsConfig) Validate() error {
 	return nil
 }
 
+// resolveAlertGuardSocket picks the read-only guardd API socket: explicit
+// ALERT_GUARD_SOCKET wins, then VANTAGE_GUARD_SOCKET when it names a socket,
+// then the default. ALERT_GUARD_SOCKET=off/disabled/none (or VANTAGE_GUARD_SOCKET
+// =direct/off) disables direct guard status sampling.
+func resolveAlertGuardSocket(env func(string) string) string {
+	disabled := func(raw string) bool {
+		switch strings.ToLower(strings.TrimSpace(raw)) {
+		case "off", "disabled", "none", "direct":
+			return true
+		}
+		return false
+	}
+	if raw := strings.TrimSpace(env("ALERT_GUARD_SOCKET")); raw != "" {
+		if disabled(raw) {
+			return ""
+		}
+		return raw
+	}
+	if raw := strings.TrimSpace(env("VANTAGE_GUARD_SOCKET")); raw != "" {
+		if disabled(raw) {
+			return ""
+		}
+		return raw
+	}
+	return defaultAlertGuardSocket
+}
+
 func parseAlertsConfig(env func(string) string) (AlertsConfig, error) {
 	cfg := DefaultAlertsConfig()
 	cfg.WebhookURL = strings.TrimSpace(env("ALERT_WEBHOOK_URL"))
 	cfg.WebhookSecret = strings.TrimSpace(env("ALERT_WEBHOOK_SECRET"))
 	cfg.Instance = strings.TrimSpace(env("ALERT_INSTANCE"))
+	cfg.GuardSocket = resolveAlertGuardSocket(env)
 	if raw := strings.ToLower(strings.TrimSpace(env("ALERT_MIN_SEVERITY"))); raw != "" {
 		cfg.MinSeverity = raw
 	}

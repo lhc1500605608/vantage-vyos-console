@@ -226,11 +226,50 @@ type FirewallData struct {
 	Notices      []string                `json:"notices,omitempty"`
 }
 
+// SourceNatRuleBrief is the compact per-rule overview shown in the multi-WAN
+// source NAT summary. It projects the read-only observation model; full
+// conditions are in NatData.SourceRules.
+type SourceNatRuleBrief struct {
+	ID                    int     `json:"id"`
+	Description           string  `json:"description"`
+	Enabled               bool    `json:"enabled"`
+	OutboundInterface     *string `json:"outboundInterface"`
+	OutboundInterfaceKind string  `json:"outboundInterfaceKind"`
+	TranslationAddress    *string `json:"translationAddress"`
+	Masquerade            bool    `json:"masquerade"`
+	ReadOnly              bool    `json:"readOnly"`
+	UnsupportedCount      int     `json:"unsupportedCount"`
+}
+
+// SourceNatSummary is a small, read-only overview of every source NAT rule for
+// the multi-WAN section: counts, the outbound interfaces/groups of enabled
+// rules (in rule order, deduplicated) and one brief per rule. It is derived
+// from the configured source rules only; kernel routes are not probed here.
+type SourceNatSummary struct {
+	Total                     int                  `json:"total"`
+	Enabled                   int                  `json:"enabled"`
+	Disabled                  int                  `json:"disabled"`
+	Masquerade                int                  `json:"masquerade"`
+	WithUnsupported           int                  `json:"withUnsupported"`
+	EnabledOutboundInterfaces []string             `json:"enabledOutboundInterfaces"`
+	EnabledOutboundGroups     []string             `json:"enabledOutboundGroups"`
+	Rules                     []SourceNatRuleBrief `json:"rules"`
+}
+
+// NatData is GET /api/nat. Rules/Masquerade keep the destination-NAT write
+// model and the legacy first-enabled-masquerade summary. SourceRules is the
+// complete read-only observation of every `nat source rule <N>`;
+// SourceReadOnly is true in live mode (source NAT writes are never generated)
+// and false for demo data, where SourceRules is empty. All arrays are non-nil.
 type NatData struct {
-	Mode       string             `json:"mode"`
-	Rules      []changes.NatRule  `json:"rules"`
-	Masquerade changes.Masquerade `json:"masquerade"`
-	Notices    []string           `json:"notices,omitempty"`
+	Mode           string                  `json:"mode"`
+	Rules          []changes.NatRule       `json:"rules"`
+	Masquerade     changes.Masquerade      `json:"masquerade"`
+	SourceRules    []changes.SourceNatRule `json:"sourceRules"`
+	SourceReadOnly bool                    `json:"sourceReadOnly"`
+	SourceSummary  SourceNatSummary        `json:"sourceSummary"`
+	SourceNotice   string                  `json:"sourceNotice,omitempty"`
+	Notices        []string                `json:"notices,omitempty"`
 }
 
 // ClientDevice is the API shape of a client/endpoint. It embeds the legacy

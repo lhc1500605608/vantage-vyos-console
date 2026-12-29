@@ -29,8 +29,12 @@ type cliOptions struct {
 	iface          string
 	ports          string
 	output         string
+	outputDir      string
 	snapshot       string
 	passphraseFile string
+	prefix         string
+	keep           int
+	prune          bool
 	positional     []string
 }
 
@@ -91,7 +95,7 @@ func parseCLI(args []string) (cliOptions, error) {
 			return args[i], nil
 		}
 		switch name {
-		case "--direct", "--no-color", "--yes", "--force", "--version", "--help":
+		case "--direct", "--no-color", "--yes", "--force", "--prune", "--version", "--help":
 			enabled := true
 			if hasValue {
 				parsed, err := parseBoolFlag(name, value)
@@ -109,6 +113,8 @@ func parseCLI(args []string) (cliOptions, error) {
 				opts.yes = enabled
 			case "--force":
 				opts.force = enabled
+			case "--prune":
+				opts.prune = enabled
 			case "--version":
 				opts.version = enabled
 			case "--help":
@@ -122,6 +128,28 @@ func parseCLI(args []string) (cliOptions, error) {
 				return opts, err
 			}
 			opts.output = v
+		case "--output-dir":
+			v, err := nextValue()
+			if err != nil {
+				return opts, err
+			}
+			opts.outputDir = v
+		case "--prefix":
+			v, err := nextValue()
+			if err != nil {
+				return opts, err
+			}
+			opts.prefix = v
+		case "--keep":
+			v, err := nextValue()
+			if err != nil {
+				return opts, err
+			}
+			n, convErr := strconv.Atoi(strings.TrimSpace(v))
+			if convErr != nil || n < 1 || n > 1000 {
+				return opts, fmt.Errorf("--keep expects an integer between 1 and 1000")
+			}
+			opts.keep = n
 		case "--snapshot":
 			v, err := nextValue()
 			if err != nil {
@@ -207,6 +235,10 @@ func usageText() string {
 		"  vantage-ctl backup create --output FILE [--snapshot NAME] [--passphrase-file PATH] [--state-dir DIR] [--force]",
 		"  vantage-ctl backup verify FILE [--passphrase-file PATH]",
 		"  vantage-ctl backup restore FILE --yes [--passphrase-file PATH] [--state-dir DIR] [--socket PATH]",
+		"  vantage-ctl backup run --output-dir DIR --keep N [--prune] [--prefix NAME] [--snapshot NAME] [--passphrase-file PATH] [--state-dir DIR]",
+		"  vantage-ctl backup list --output-dir DIR",
+		"  vantage-ctl backup verify-all --output-dir DIR [--passphrase-file PATH]",
+		"  vantage-ctl backup prune --output-dir DIR --keep N",
 		"  vantage-ctl backup help",
 		"",
 		"  --version       print version and exit",
@@ -224,11 +256,20 @@ func usageText() string {
 		"                  variable is used when the flag is absent; on a terminal the CLI prompts",
 		"                  without echo. Plaintext passphrase arguments are rejected.",
 		"  --force         backup create: overwrite an existing output file",
+		"  --output-dir DIR backup run/list/verify-all/prune: managed backup directory",
+		"  --keep N        backup run/prune: keep the newest N tracked backups (1..1000)",
+		"  --prune         backup run: delete older tracked backups beyond --keep after the new backup succeeds",
+		"  --prefix NAME   backup run: file name prefix (default vantage-backup)",
 		"",
 		"  backup create   encrypts a native VyOS config snapshot; the passphrase is separate from the file.",
 		"  backup verify   decrypts/authenticates in memory only; writes nothing, changes nothing.",
 		"  backup restore  root + offline guardd only; keeps a native emergency snapshot, then",
 		"                  LoadCommit -> live fingerprint check -> confirm -> save.",
+		"  backup run      create a managed encrypted backup for cron/systemd timers; optional",
+		"                  --prune rotates only manifest-tracked backups after success.",
+		"  backup list     list managed backup headers without a passphrase (unauthenticated).",
+		"  backup verify-all  decrypt and authenticate every managed backup; exit 0 only if all pass.",
+		"  backup prune    delete tracked backups beyond --keep (never foreign files or symlinks).",
 		"                  Run 'vantage-ctl backup help' for details and offsite copy guidance.",
 		"",
 		"TUI VIEWS: 1 Status & Fallback, 2 Snapshots, 3 Rescue, 4 Diagnostics, q Quit",

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"regexp"
 	"strings"
 	"time"
 
@@ -10,6 +11,65 @@ import (
 	"vantage/internal/ipc"
 	"vantage/internal/rescue"
 )
+
+// guardStatusPathPattern matches absolute Unix or Windows paths in free-form
+// status text so the restricted API view can never leak snapshot/config paths.
+var guardStatusPathPattern = regexp.MustCompile(`(^|[\s"'(\[=:])((?:/[A-Za-z0-9._-]+){2,}/?|[A-Za-z]:\\[^\s"']+)`)
+
+// sanitizeGuardLabel trims, redacts path-like tokens and bounds free-form text
+// returned on the API socket.
+func sanitizeGuardLabel(value string, max int) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return ""
+	}
+	value = guardStatusPathPattern.ReplaceAllString(value, "${1}[redacted-path]")
+	value = strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\r' || r == '\t' || r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, value)
+	value = strings.Join(strings.Fields(value), " ")
+	runes := []rune(value)
+	if len(runes) > max {
+		if max <= 1 {
+			return string(runes[:max])
+		}
+		value = string(runes[:max-1]) + "…"
+	}
+	return value
+}
+
+// apiStatusResponse builds the read-only status view for the restricted API
+// socket. It never includes fingerprints, snapshot names/paths, probe
+// baselines, boot ids or configuration content.
+func (s *service) apiStatusResponse() ipc.Response {
+	status := s.engine.Status()
+	journal := s.engine.Journal()
+	view := &ipc.GuardStatusView{
+		State:            string(status.State),
+		TxID:             sanitizeGuardLabel(status.TxID, 80),
+		Origin:           sanitizeGuardLabel(journal.Origin, 40),
+		Active:           status.Active,
+		OperationSummary: sanitizeGuardLabel(status.OperationSummary, 160),
+		Error:            sanitizeGuardLabel(status.Error, 240),
+		Reason:           sanitizeGuardLabel(status.Reason, 240),
+		Retries:          status.Retries,
+		Deadline:         deadlinePointer(status.Deadline),
+		RemainingSeconds: status.RemainingSeconds,
+		ConfirmMinutes:   status.ConfirmMinutes,
+	}
+	if !status.CreatedAt.IsZero() {
+		created := status.CreatedAt
+		view.CreatedAt = &created
+	}
+	if status.AppliedAt != nil && !status.AppliedAt.IsZero() {
+		applied := *status.AppliedAt
+		view.AppliedAt = &applied
+	}
+	return ipc.Response{OK: true, TxID: view.TxID, State: status.State, GuardStatus: view}
+}
 
 type service struct {
 	engine  *guard.Engine
@@ -136,6 +196,13 @@ func (s *service) handleAdmin(ctx context.Context, _ ipc.Peer, req ipc.Request) 
 
 func (s *service) handleAPI(ctx context.Context, _ ipc.Peer, req ipc.Request) ipc.Response {
 	switch req.Op {
+	case "status":
+		// Strictly read-only: reject any parameter that could look like a
+		// mutation request instead of silently ignoring it.
+		if len(req.Changes) > 0 || req.Summary != "" || req.TxID != "" || req.Snapshot != "" || req.Service != "" {
+			return ipc.ErrorResponse("INVALID_REQUEST", "status is read-only and accepts no parameters")
+		}
+		return s.apiStatusResponse()
 	case "apply":
 		journal, err := s.engine.Apply(ctx, req.Summary, req.Changes)
 		if err != nil {
@@ -160,6 +227,6 @@ func (s *service) handleAPI(ctx context.Context, _ ipc.Peer, req ipc.Request) ip
 		}
 		return journalResponse(journal, "configuration rolled back")
 	default:
-		return ipc.ErrorResponse("FORBIDDEN", "API socket only accepts apply, confirm and rollback")
+		return ipc.ErrorResponse("FORBIDDEN", "API socket only accepts status, apply, confirm and rollback")
 	}
 }

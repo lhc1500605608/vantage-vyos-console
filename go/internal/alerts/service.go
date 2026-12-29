@@ -32,6 +32,9 @@ type Options struct {
 	Health   func(context.Context) hostfacts.Health
 	Hostname string
 	Instance string
+	// GuardStatus injects the read-only guardd status sampler. When nil the
+	// service uses cfg.GuardSocket (disabled when empty).
+	GuardStatus func(context.Context) (*GuardStatus, error)
 }
 
 // Service owns the persistent alert queue, condition state and webhook client.
@@ -44,6 +47,10 @@ type Service struct {
 	hostname string
 	instance string
 	health   func(context.Context) hostfacts.Health
+
+	guardStatus func(context.Context) (*GuardStatus, error)
+	guardMu     sync.RWMutex
+	guard       guardRuntimeState
 
 	opMu          sync.Mutex
 	lastCheckAt   atomic.Int64
@@ -85,14 +92,30 @@ func NewService(cfg config.AlertsConfig, db *sql.DB, opts Options) (*Service, er
 		collector := hostfacts.New(hostfacts.Options{})
 		healthFn = collector.Health
 	}
+	guardFn := opts.GuardStatus
+	guardDisabled := false
+	if guardFn == nil {
+		if strings.TrimSpace(cfg.GuardSocket) == "" {
+			guardFn = func(context.Context) (*GuardStatus, error) { return nil, ErrGuardDisabled }
+			guardDisabled = true
+		} else {
+			guardFn = newSocketGuardStatusClient(cfg.GuardSocket).Status
+		}
+	}
 	s := &Service{
-		cfg:      cfg,
-		db:       db,
-		client:   newHTTPClient(cfg),
-		now:      now,
-		hostname: hostname,
-		instance: instance,
-		health:   healthFn,
+		cfg:         cfg,
+		db:          db,
+		client:      newHTTPClient(cfg),
+		now:         now,
+		hostname:    hostname,
+		instance:    instance,
+		health:      healthFn,
+		guardStatus: guardFn,
+	}
+	if guardDisabled {
+		supported := false
+		s.guard.supported = &supported
+		s.guard.lastError = "disabled"
 	}
 	return s, nil
 }
@@ -155,14 +178,22 @@ type DeliveryView struct {
 	NextAttemptAt *int64  `json:"nextAttemptAt"`
 }
 
-// SignalsView documents which read-only sources feed change/rollback alerts.
-// guardd's API socket does not expose journal status (only the admin socket
-// does), so direct RESCUE_HOLD/ROLLED_BACK journal reads are not available
-// without changing guardd.
+// SignalsView reports which read-only sources feed change/rollback alerts and
+// the last guardd status sampling result. guarddStatusReadable is true only
+// when the most recent sample succeeded; guarddSupported records protocol
+// support (nil = not yet known, false = old guardd/disabled); guarddLastError is
+// a sanitized category (never a socket path or raw response). observedState is
+// the last successfully observed transaction status persisted across restarts.
 type SignalsView struct {
-	GuarddStatusReadable bool     `json:"guarddStatusReadable"`
-	Sources              []string `json:"sources"`
-	Note                 string   `json:"note"`
+	GuarddStatusReadable bool                `json:"guarddStatusReadable"`
+	GuarddSupported      *bool               `json:"guarddSupported"`
+	GuarddLastError      *string             `json:"guarddLastError"`
+	GuarddSource         string              `json:"guarddSource"`
+	LastGuardCheckAt     *int64              `json:"lastGuardCheckAt"`
+	LastGuardSuccessAt   *int64              `json:"lastGuardSuccessAt"`
+	ObservedState        *GuardObservedState `json:"observedState"`
+	Sources              []string            `json:"sources"`
+	Note                 string              `json:"note"`
 }
 
 type StatusView struct {
@@ -197,18 +228,6 @@ type TestResult struct {
 	LastError  *string `json:"lastError"`
 	HTTPStatus *int    `json:"httpStatus"`
 	CreatedAt  int64   `json:"createdAt"`
-}
-
-func signalsInfo() SignalsView {
-	return SignalsView{
-		GuarddStatusReadable: false,
-		Sources: []string{
-			"changes.status=reverted",
-			"audit_log.change.apply_failed",
-			"audit_log.change.reverted(result=failure)",
-		},
-		Note: "guardd 的 API socket 仅接受 apply/confirm/rollback，不提供状态查询（状态只在 admin socket）；控制台经 changes.status=reverted 与 audit_log 的 change.apply_failed / change.reverted(failure) 只读推导回滚与失败告警，不修改 guardd。",
-	}
 }
 
 func (s *Service) channelView() ChannelView {
@@ -246,8 +265,12 @@ func (s *Service) Status(ctx context.Context) (*StatusView, error) {
 		Hostname:         s.hostname,
 		ActiveConditions: []ActiveConditionView{},
 		RecentDeliveries: []DeliveryView{},
-		Signals:          signalsInfo(),
 	}
+	signals, err := s.buildSignalsView(ctx)
+	if err != nil {
+		return nil, err
+	}
+	view.Signals = signals
 	if at := s.lastCheckAt.Load(); at > 0 {
 		view.LastCheckAt = &at
 	}

@@ -1,6 +1,6 @@
 # 可验证加密备份（vantage-ctl backup）
 
-日期：2026-12-29。第二轮运维闭环 B1。备份对象是 guardd 保存的**原生 VyOS 配置快照**（`lkg-*.boot`，即 `save /dev/stdout` 的原生 config.boot 语法），不是 `show configuration commands` 文本，也不包含 Vantage 的 SQLite 数据库、`VANTAGE_DATA_KEY`、租约或前端产物。备份文件是自包含密文，可用 `scp` / `rsync` / `rclone` / 对象存储客户端直接复制到 NAS 或异地；不集成任何云 SDK。
+日期：2026-12-29。第二轮运维闭环 B1（create/verify/restore），第三轮 B2 增加批量保留与定时执行（`backup run/list/verify-all/prune`，见第 7 节）。备份对象是 guardd 保存的**原生 VyOS 配置快照**（`lkg-*.boot`，即 `save /dev/stdout` 的原生 config.boot 语法），不是 `show configuration commands` 文本，也不包含 Vantage 的 SQLite 数据库、`VANTAGE_DATA_KEY`、租约或前端产物。备份文件是自包含密文，可用 `scp` / `rsync` / `rclone` / 对象存储客户端直接复制到 NAS 或异地；不集成任何云 SDK。
 
 ## 1. 命令语法
 
@@ -8,12 +8,17 @@
 vantage-ctl backup create  --output FILE [--snapshot NAME] [--passphrase-file PATH] [--state-dir DIR] [--force]
 vantage-ctl backup verify  FILE [--passphrase-file PATH]
 vantage-ctl backup restore FILE --yes [--passphrase-file PATH] [--state-dir DIR] [--socket PATH]
+vantage-ctl backup run    --output-dir DIR --keep N [--prune] [--prefix NAME] [--snapshot NAME] [--passphrase-file PATH] [--state-dir DIR]
+vantage-ctl backup list   --output-dir DIR
+vantage-ctl backup verify-all --output-dir DIR [--passphrase-file PATH]
+vantage-ctl backup prune  --output-dir DIR --keep N
 vantage-ctl backup help
 ```
 
 - `create`：读取 guardd 状态目录（默认 `/config/vantage/guardd`）中最新的 LKG；`--snapshot NAME` 选择 `snapshots/manifest.json` 保留列表中的指定 `lkg-*.boot`。源快照必须带有合法 fingerprint；快照名、fingerprint、当前运行配置均只来自 guardd 清单，不读 VyOS 配置。输出文件以 `0600` 权限原子写入（临时文件 + fsync + rename + 目录 fsync），已存在时必须加 `--force` 才覆盖。**创建过程只把明文配置放在内存中，不产生任何明文临时文件。**
 - `verify`：只在内存中读取密文并解密、校验 MAC、头部/载荷一致性、内嵌 fingerprint 与配置校验和；不需要 root，不写任何文件，不改变配置或 guardd 状态，不打印配置明文。
 - `restore`：必须显式 `--yes`，必须在 Linux 以 root 运行，且必须确认 guardd 未运行（见第 4 节）。从目标快照的 guardd 状态目录查找当前配置紧急备份（优先写 Store），再加载备份、校验、确认、保存。
+- `run` / `list` / `verify-all` / `prune`：面向 cron/systemd timer 与离机校验的托管备份目录能力（命名、manifest、锁、保留规则、退出码见第 7 节）。`create --output FILE` 仍是**不受托管**的单文件导出，不被 `prune` 管理。
 - `--state-dir DIR` 对所有 backup 子命令生效；`--socket PATH` 用于 `restore` 的 guardd 活跃探测（默认 `/run/vantage/guardd-admin.sock`）。
 - 主帮助 `vantage-ctl --help` 列出以上语法；全部帮助与结果均为纯 ASCII 英文，适合串口与 80×24 终端。
 
@@ -21,7 +26,7 @@ vantage-ctl backup help
 
 1. `--passphrase-file PATH`（推荐）：必须是调用者拥有的普通文件，不能是符号链接/目录/设备；Unix 上权限不得对组或其他用户开放（如 `root:root 0600`）。文件末尾的 CR/LF 会被去掉，其余字节（包括空格）都属于口令。`--passphrase-file -` 从标准输入读取一行（最多 4096 字节），用于管道/自动化。
 2. 环境变量 `VANTAGE_BACKUP_PASSPHRASE`（未给出 `--passphrase-file` 时）。
-3. 交互终端：不带以上两项且 stdin 是终端时，提示输入且**不回显**；`create` 询问两次，`verify`/`restore` 询问一次。错误/输出不包含口令。
+3. 交互终端：不带以上两项且 stdin 是终端时，提示输入且**不回显**；`create`/`run` 询问两次，`verify`/`restore`/`verify-all` 询问一次。错误/输出不包含口令。
 
 **不提供也不接受任何命令行明文口令参数**（`--passphrase` / `--password` / `--pass` / `--backup-passphrase` 均被直接拒绝）。口令至少 12 个字符（按 Unicode 码点），最多 1024 字节，合法 UTF-8、单行且不能只有空白。口令与备份文件必须分开保存：备份文件里不含口令、密钥或可推导密钥的材料。
 
@@ -131,3 +136,132 @@ systemctl start vantage-guardd
 - `go/internal/guard`：`ReadSnapshot` 选择最新/指定快照、保留 fingerprint、拒绝非法名称、只读不修改 LKG。
 - `go/cmd/vantage-ctl`：backup 帮助纯 ASCII、命令参数守卫、明文口令参数拒绝、经 `run()` 的 create/verify（口令文件、环境变量、stdin `-`、优先级、错误口令、无口令拒绝、`--force`）、fake 依赖下的 restore 成功/确认失败/未 `--yes`/非 root/guardd 运行/缺口令/环境口令守卫。
 - Windows 单元测试不依赖真实 `vbash`、真实 root、真实 guardd socket、生产或实验机；Linux 交叉编译并在 WSL 执行同一测试二进制。**真实 VyOS 上的 `backup restore`（vbash load/commit/confirm/save）未在本轮真实路由器上执行**，属隔离实验环境恢复演练与生产前验证项；本次不访问生产/Lab。
+
+## 7. 批量保留与定时执行（B2：backup run / list / verify-all / prune）
+
+### 7.1 命令与输出
+
+```text
+vantage-ctl backup run --output-dir DIR --keep N [--prune] [--prefix NAME] [--snapshot NAME] [--passphrase-file PATH] [--state-dir DIR]
+vantage-ctl backup list --output-dir DIR
+vantage-ctl backup verify-all --output-dir DIR [--passphrase-file PATH]
+vantage-ctl backup prune --output-dir DIR --keep N
+```
+
+- **run**：在 `DIR` 中调用与 `create` 完全相同的加密创建路径（AES-256-GCM + scrypt、`0600` 临时文件+fsync+原子 rename，明文仅内存），生成 `<prefix>-<UTC YYYYMMDDTHHMMSSZ>-<12 hex>.vngbak`；默认 prefix 为 `vantage-backup`（1..48 位字母/数字/`.`/`_`/`-`，以字母或数字开头）。目录不存在时创建为 `0700`；目录本身若为符号链接/非目录或路径含 `..` 段则拒绝。成功创建后才把条目写入 manifest；`--prune` 只在本次创建成功之后删除 manifest 跟踪且满足安全条件的旧备份，保留最新 `--keep` 个；**未给 `--prune` 时即使超出 `--keep` 也不删除任何文件**。`--snapshot NAME` 透传给现有 create 选择保留快照；`--state-dir` 选择 guardd 状态目录；口令来源与 `create` 相同（file → env → TTY 两次无回显），仍拒绝明文口令参数。成功 stdout 示例：`Backup run complete: DIR/vantage-backup-....vngbak`、`snapshot:`、`fingerprint:`、`hostname:`、`created:`、`bytes:`、`manifest:`、`retention: keep=N tracked=M pruned=K skipped=S` 以及 `pruned:`/`skipped (not deleted):` 行；不打印明文/密文/口令。
+- **list**：不需要口令、不写任何内容。只把 `DIR` 中直接子项、名称严格匹配 `<prefix>-YYYYMMDDTHHMMSSZ-<12 hex>.vngbak` 的普通文件作为候选；**文件名只用于候选筛选，元数据全部读取自每个文件自身的头部**（magic/version/header 校验），而不是从文件名推导或依赖 manifest。输出每项 `OK <name> size=<bytes> created=<RFC3339> fingerprint=<sha256> snapshot=<lkg> hostname=<...> format=1`（新→旧），损坏候选输出 `INVALID <name>: <原因>`；末尾 `backup list: valid=N invalid=M skipped=K dir=...` 提示头部元数据未经认证（需 `verify`/`verify-all` 认证）。外来文件（非托管命名）完全忽略；符号链接/非普通文件不跟随，只计入 skipped。空目录输出 `No managed backups found.` 成功退出；存在 INVALID 候选或目录不可用退出 1。
+- **verify-all**：对每个托管命名候选（普通文件、非符号链接）调用现有 `VerifyFile`（完整 AES-GCM 认证/解密/头部与载荷一致性/内嵌 fingerprint/配置校验和）于内存中，不写文件、不改配置/guardd 状态、不需要 root。逐项输出 `OK <name>` 或 `FAILED <name>: <泛化原因>`，末行 `verify-all: ok=N failed=M skipped=K dir=...`。**退出码**：`0` = 至少一个备份且全部通过（`ok>=1 && failed==0`）；`1` = 任一失败（密文/头部篡改、截断、错误口令、托管命名但非备份内容）或目录中没有任何可验证备份（`ok==0 && failed==0`，同时 stderr 提示 no managed backups were found）或操作错误（目录缺失/不可读）；`2` = 用法错误/缺少或无效口令。错误口令与篡改在所有条目上均返回同一泛化 `decryption failed` 文本，不含口令/明文/密文。空目录本身不报错但退出 1，适合告警系统发现「备份消失/未生成」。
+- **prune**：独立保留清理，要求 `DIR` 中存在合法 manifest；缺失/损坏 manifest 时拒绝并退出 1，不会退化为扫描删除。删除后剩余条目继续保留在 manifest；成功输出 `Prune complete: removed=N kept=M skipped=K`、`manifest:` 及 `removed:`/`skipped (not deleted):` 行。
+
+### 7.2 命名、manifest 与锁
+
+- 托管文件名：`<prefix>-YYYYMMDDTHHMMSSZ-<12 hex>.vngbak`；时间戳取 UTC，12 hex 来自 `crypto/rand`（6 字节），创建前以 `Lstat` 确认目标名不存在（最多重试 5 次）。文件名中的 prefix 可自定义；`list`/`verify-all`/`prune` 管理目录内所有符合严格命名规则的托管文件，而不区分 prefix。
+- 目录 manifest：`DIR/.vantage-backup-manifest.json`，`0600`，通过临时文件+fsync+原子 rename+目录 fsync 更新（`writeFileAtomic`）。内容仅非敏感元数据：
+
+```json
+{
+  "version": 1,
+  "updatedAt": "2026-12-29T12:00:00Z",
+  "entries": [
+    {
+      "name": "vantage-backup-20261229T120000Z-0123456789ab.vngbak",
+      "size": 12345,
+      "createdAt": "2026-12-29T12:00:00Z",
+      "snapshot": "lkg-20261229T120000.000000000Z-abc12345.boot",
+      "fingerprint": "<64 hex sha256>",
+      "hostname": "vyos",
+      "formatVersion": 1
+    }
+  ]
+}
+```
+
+  manifest **不含**口令、密钥、明文配置、密文或恢复材料；只记录成功创建的备份（写 manifest 失败时 `run` 返回非零并给出已创建文件路径）。读取时严格校验：常规文件非符号链接、大小 ≤1 MiB、JSON 合法、version=1、entries ≤10000、名称必须严格匹配托管命名且无路径分隔符/`..`、无重复项、size 在 `0..MaxBackupBytes`、createdAt 非零、snapshot/fingerprint/hostname/format 合法、updatedAt 非零；任何一项失败视为 manifest 损坏并中止 `run`/`prune`（不会猜删）。`backup.ReadManifest(dir)` 作为只读纯函数导出，供未来上层只读展示托管备份元数据（本次未新增 API/前端）。
+- 保留规则：以 manifest 的 `CreatedAt`（创建成功时的时钟，UTC）降序（同时间按名称降序）取最新 `--keep`（1..1000）项；超出的项只有同时满足 **manifest 已记录 + 名称严格匹配 + 磁盘上是普通文件非符号链接 + 文件内容以 `VNGBKUP1` magic 开头** 才删除。外来文件、未入 manifest 的文件（包括看起来像备份/复制改名但未被记录的 `.vngbak`）、命名匹配但 magic 不匹配的损坏文件、符号链接、目录/设备等一律不删除，符号链接/非普通文件或 magic 不匹配的已跟踪项计入 `skipped` 并保留 manifest 条目。已被手工删除的 manifest 条目在下一次成功 `run`/`prune` 时被对账移除。本次新建的备份即使在时钟回拨下也不会被同一轮 prune 删除。若删除某文件失败，其余项继续处理，manifest 反映实际保留项，命令返回非零提示保留不完整。
+- 失败语义：`run` 在创建备份失败（源读取失败、无 fingerprint、口令无效、写盘失败等）时立即返回错误，**不 prune、不修改 manifest**，已存在的备份原样保留，锁文件释放；创建成功但 manifest 更新失败时返回非零并报告新备份路径（不会删除任何旧备份）。`prune` 缺失/损坏 manifest 时不做任何删除。所有删除都先校验再执行，绝不基于文件名模式直接 `ReadDir→Remove`。
+- 并发锁：`run` 与 `prune` 在 `DIR/.vantage-backup.lock` 上用 `O_CREATE|O_EXCL`（`0600`）获取排他锁，写入 `pid=<pid>`；同一目录已有活跃操作时第二个命令失败并提示 `another backup operation is already running`。锁在命令成功/失败后由 defer 删除；Unix 上若锁记录的 PID 已不存在（`ESRCH`）视为陈旧锁并替换一次，无法解析的锁或 PID 仍存活的锁按活动锁处理（fail closed）；锁路径若为符号链接/非普通文件则拒绝且不删除它。Windows 上不自动判定陈旧锁，需管理员确认无并发进程后手工删除。`list`/`verify-all` 只读，不取锁。
+
+### 7.3 自动化示例（仅文档示例，本次未安装任何 timer/cron）
+
+以下示例假定 root 的 0600 口令文件位于 `/root/vantage-backup.pass`，托管目录为 `/config/vantage/backups`（与安装脚本的 `BASE=/config/vantage` 一致，持久化在 root 盘；`backup run` 会在缺失时以 `0700` 创建；guardd 状态目录为 `/config/vantage/guardd`）。`backup run` 不需要 root 特权本身，但读取 guardd 状态目录通常需要 root 或相应读权限，因此 timer 以 root 运行是常见做法。
+
+systemd timer（示例文件路径：`/etc/systemd/system/vantage-backup.service` 与 `.timer`，**仅示例，未写入系统**）：
+
+```ini
+# /etc/systemd/system/vantage-backup.service
+[Unit]
+Description=Vantage encrypted native-config backup
+After=network-online.target
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/config/vantage/bin/vantage-ctl backup run \
+  --output-dir /config/vantage/backups \
+  --keep 14 --prune \
+  --passphrase-file /root/vantage-backup.pass \
+  --state-dir /config/vantage/guardd
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/config/vantage/backups
+ProtectHome=read-only
+```
+
+```ini
+# /etc/systemd/system/vantage-backup.timer
+[Unit]
+Description=Run Vantage encrypted backup after boot and daily
+
+[Timer]
+OnBootSec=10min
+OnCalendar=*-*-* 03:20:00 UTC
+RandomizedDelaySec=5min
+Persistent=true
+Unit=vantage-backup.service
+
+[Install]
+WantedBy=timers.target
+```
+
+使用上面带 `ProtectSystem=strict`/`ReadWritePaths` 的 unit 前，先创建目录：`install -d -o root -g root -m 0700 /config/vantage/backups`（`ReadWritePaths` 指向不存在的路径会导致 unit 启动失败）；二进制路径与 `deploy/go/install-on-vyos.sh` 的 `BASE=/config/vantage`、`$BASE/bin/vantage-ctl` 一致。若口令文件位于 `/root` 且 unit 设置了 `ProtectHome=read-only`，请确认 root 服务仍可读取（read-only 通常可读）或在实验主机调整并验证该加固项。
+
+启用示例（管理员自行审阅并执行，本次未执行）：`systemctl daemon-reload && systemctl enable --now vantage-backup.timer`；查看：`systemctl list-timers vantage-backup.timer`、`journalctl -u vantage-backup.service`。`ProtectHome=read-only` 与 `/root/vantage-backup.pass` 组合可能限制读取，应把口令文件放到服务可读且仍为 0600 的受保护路径，或按主机情况调整该加固项；先用 `systemd-analyze verify` 或在实验主机验证 unit。可另建 `vantage-backup-verify.service/.timer` 运行 `vantage-ctl backup verify-all --output-dir ... --passphrase-file ...` 并把非零退出码交给告警。
+
+cron 示例（`/etc/cron.d/vantage-backup`，仅示例）：
+
+```cron
+# m h dom mon dow user command
+20 3 * * * root /config/vantage/bin/vantage-ctl backup run --output-dir /config/vantage/backups --keep 14 --prune --passphrase-file /root/vantage-backup.pass --state-dir /config/vantage/guardd >>/var/log/vantage-backup.log 2>&1
+50 4 * * * root /config/vantage/bin/vantage-ctl backup verify-all --output-dir /config/vantage/backups --passphrase-file /root/vantage-backup.pass >>/var/log/vantage-backup.log 2>&1
+```
+
+注意不要把口令写进 cron 行或命令行参数（仅使用 `--passphrase-file`）；日志仅含工具输出（不含口令/明文/密文），但请限制日志文件权限。cron 与 timer 二选一，避免两套调度同时运行；虽然目录锁可防并发破坏，第二个任务会失败并产生告警噪声。
+
+### 7.4 离机复制与校验示例
+
+```sh
+# 复制到已挂载的 NAS 目录（保留模拟的时间戳/大小；目标端目录权限自行收紧）
+rsync -a --delete-after --include='*.vngbak' --exclude='*' /config/vantage/backups/ nas:/volume1/vantage-backup/router-a/
+
+# rclone 到对象存储/S3 兼容远端（只上传 .vngbak，拷完在目标端或通过临时挂载运行 verify-all）
+rclone copy /config/vantage/backups/ remote:vantage-backup/router-a/ --include '*.vngbak' --checksum
+
+# scp 到另一台主机（不需带 manifest；manifest 只是本地保留跟踪）
+scp /config/vantage/backups/*.vngbak backup@offsite.example:/srv/backup/router-a/
+
+# 在离机副本上验证：需要对应口令文件，逐文件解密认证，不写任何文件
+vantage-ctl backup verify-all --output-dir /mnt/offsite/vantage-backup/router-a --passphrase-file /etc/vantage/offsite-backup.pass
+echo "verify-all exit=$?"   # 0=全部通过；1=有失败/没有任何备份；2=用法或口令缺失/无效
+```
+
+- 建议目标端保留比路由器上更多代（例如路由器 keep=14，离机保留 30–90 天/版本化对象存储并开启 object lock/不可变保留以防勒索删除）。`--delete-after` 仅在确认远端目录专用于该备份且 rsync 过滤正确时使用；本次工具不负责跨主机复制。
+- `backup list` 只要求本地 `.vngbak` 文件，不需 manifest；离机目录可只放密文文件；`verify-all` 同样只扫描托管命名的普通 `.vngbak` 文件，忽略 manifest 与其他文件。离机目录若混入其他文件不受影响。
+- **告警集成建议**：`verify-all` 退出码 0/1/2 可直接作为 systemd unit 成功/失败或 cron 告警条件；`run` 非零退出码表示备份或保留失败。不要仅依赖文件名/修改时间或 `list` 的未认证头部元数据判断备份可用性。`run` 失败不会清理旧备份，因此告警同时建议检查目录剩余 `.vngbak` 数量与最老备份年龄（例如通过 `ls`/监控或未来上层 API）。
+- 不在本工具中实现：systemd/cron 安装、rclone/S3 SDK、跨主机复制重试、远端 manifest 对账、计划任务自愈、口令轮换重加密；这些由管理员/现有监控与运维系统编排。
+
+### 7.5 B2 测试与边界
+
+- `go/internal/backup` 新增：`Run` 4 轮创建 N=3 轮转（第 4 次仅删最旧、manifest/文件 0600、无锁与临时残留、保留项可 verify、manifest 无口令/明文）、`--snapshot` 透传、无 `--prune` 不删除但 manifest 跟踪、独立 `Prune`（含缺失条目对账与幂等）、失败不 prune 不改 manifest（源错误/无效 fingerprint/取消/损坏 manifest、锁释放）、外来文件/未入 manifest 的合法命名文件/坏 magic 文件/符号链接不被删除、被跟踪文件变符号链接时跳过不跟随、manifest 严格校验（损坏 JSON、版本、重复、路径穿越、缺失 updatedAt、符号链接、超大、非法字段）、并发锁（文件锁、活 PID 锁、不可解析锁 fail closed、非 Windows 死 PID 陈旧锁清理、符号链接锁拒绝）、`ListBackups`/`VerifyAll`（正确计数、篡改/错口令/托管命名垃圾、外来文件忽略、符号链接 skipped、空/缺目录、只读不改 manifest 与文件）。
+- `go/cmd/vantage-ctl` 新增：B2 帮助纯 ASCII、新参数解析与 `--keep` 边界、缺必需参数退出 2、缺口令不创建目录、经 `run()` 的 `backup run`（`--prune` 轮转、无 `--prune` 不删除、自定义 `--prefix`、无口令/明文泄漏）、`list`（无需口令、`INVALID` 计数与退出码 1）、`verify-all`（正确 0、篡改/错口令/垃圾候选 1 与计数）、`prune`（删除跟踪旧备份、保留外来文件、无 manifest 拒绝）、缺/空目录行为。
+- 仍为 fake/注入时钟与临时目录单测，不执行真实 vbash、systemd、cron、rclone、生产或 Lab 操作。真实路由器上的定时任务与离机链路需管理员在实验环境演练后自行部署；本次未安装任何 timer/cron。

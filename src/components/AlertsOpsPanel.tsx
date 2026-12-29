@@ -68,6 +68,84 @@ function deliveryTiming(delivery: AlertDelivery): string {
   return '—';
 }
 
+interface GuarddSummary {
+  tone: 'success' | 'warning' | 'neutral' | 'danger';
+  badge: string;
+  detail: string;
+  /** True only when the most recent guardd status sample succeeded. */
+  live: boolean;
+}
+
+/** Map the E1 signals fields to truthful status copy; older backends without the new keys degrade cleanly. */
+function guarddSummary(signals: AlertStatusView['signals']): GuarddSummary {
+  const readable = signals.guarddStatusReadable === true;
+  const hasNewFields = signals.guarddSupported !== undefined
+    || signals.guarddSource !== undefined
+    || signals.lastGuardCheckAt !== undefined
+    || signals.lastGuardSuccessAt !== undefined
+    || signals.guarddLastError !== undefined
+    || signals.observedState !== undefined;
+  if (readable) {
+    return {
+      tone: 'success',
+      live: true,
+      badge: 'guardd 只读状态直连（guardd_direct）',
+      detail: '最新 guardd 事务状态来自 API socket 的只读查询；不修改 guardd，不发送 apply/confirm/rollback。',
+    };
+  }
+  if (!hasNewFields) {
+    return {
+      tone: 'warning',
+      live: false,
+      badge: 'guardd 直接状态不可读（旧版后端）',
+      detail: '当前后端未提供 guardd 直连状态字段，已回退为变更/审计信号（数据库回退）。',
+    };
+  }
+  if (signals.guarddLastError === 'disabled') {
+    return {
+      tone: 'neutral',
+      live: false,
+      badge: 'guardd 直连状态未启用',
+      detail: '未启用 guardd 直连状态（ALERT_GUARD_SOCKET=off 或未配置）：使用变更/审计信号（数据库回退）。',
+    };
+  }
+  if (signals.guarddLastError === 'unsupported_status' || signals.guarddSupported === false) {
+    return {
+      tone: 'neutral',
+      live: false,
+      badge: '旧版 guardd 暂不支持只读状态',
+      detail: '已降级为变更/审计信号（数据库回退）；不会把无法确认的 guardd 状态显示为正常或已恢复。',
+    };
+  }
+  return {
+    tone: 'warning',
+    live: false,
+    badge: 'guardd 状态暂不可读（降级）',
+    detail: `本次未能直连 guardd 状态（${signals.guarddLastError || 'unreachable'}）：使用变更/审计信号（数据库回退）；最近一次观测不代表实时状态，也不视为已恢复。`,
+  };
+}
+
+function guardStateTone(state: string): string {
+  switch ((state || '').toUpperCase()) {
+    case 'RESCUE_HOLD':
+      return 'critical';
+    case 'ROLLED_BACK':
+      return 'warning';
+    case 'COMMITTED':
+      return 'success';
+    case 'PREPARED':
+    case 'APPLIED':
+    case 'PROBATION':
+      return 'info';
+    default:
+      return 'neutral';
+  }
+}
+
+function timeOrDash(ts: number | null | undefined): string {
+  return ts !== null && ts !== undefined ? formatDateTime(ts, true) : '—';
+}
+
 function describeTestResult(result: AlertTestResult): { notice: ActionNotice; toast: { kind: 'success' | 'warning' | 'error'; message: string; title: string } } {
   if (result.delivered) {
     const message = `测试告警已送达${result.httpStatus !== null && result.httpStatus !== undefined ? `（HTTP ${result.httpStatus}）` : ''}，共尝试 ${result.attempts} 次。`;
@@ -258,6 +336,8 @@ export function AlertsOpsPanel({
 
   const enabled = Boolean(status?.enabled && status?.configured);
   const busy = testBusy || checkBusy;
+  const guarddInfo = status ? guarddSummary(status.signals) : null;
+  const observedState = status?.signals.observedState ?? null;
 
   return (
     <section className="card alerts-ops-card" aria-label="生产运维告警" data-alerts-state={status ? (enabled ? 'enabled' : 'disabled') : shouldFetch && errorStatus === 404 ? 'unavailable' : 'unknown'}>
@@ -469,20 +549,71 @@ export function AlertsOpsPanel({
                 )}
               </section>
 
-              <section className="alerts-panel" aria-label="变更告警信号来源与 guardd 限制">
+              <section className="alerts-panel alerts-signal-panel" aria-label="guardd 状态与变更告警信号">
                 <div className="alerts-panel-head">
-                  <h4><ShieldAlert size={14} aria-hidden="true" />变更/回滚信号与 guardd 边界</h4>
+                  <h4><ShieldAlert size={14} aria-hidden="true" />guardd 状态与变更/回滚信号</h4>
                 </div>
+                <div className="alerts-guardd-head">
+                  <Badge tone={guarddInfo?.tone ?? 'neutral'} dot>{guarddInfo?.badge ?? 'guardd 状态未知'}</Badge>
+                  {status.signals.guarddSource && (
+                    <code className="mono alerts-guardd-source" title="guardd_direct = 直连只读查询；database_fallback = 变更/审计信号回退">{status.signals.guarddSource}</code>
+                  )}
+                </div>
+                <p className="alerts-guardd-detail">{guarddInfo?.detail}</p>
+
+                {(status.signals.lastGuardCheckAt !== undefined || status.signals.lastGuardSuccessAt !== undefined) && (
+                  <div className="alerts-guardd-times">
+                    <span>最近采样尝试 <strong className="mono">{timeOrDash(status.signals.lastGuardCheckAt)}</strong></span>
+                    <span>最近成功观测 <strong className="mono">{timeOrDash(status.signals.lastGuardSuccessAt)}</strong></span>
+                  </div>
+                )}
+
+                {observedState ? (
+                  <div className="alerts-guard-state" data-guardd-live={guarddInfo?.live ? 'true' : 'false'}>
+                    <div className="alerts-guard-state-head">
+                      <span>{guarddInfo?.live ? 'guardd 当前事务状态（直连只读）' : '最近一次观测（非实时）'}</span>
+                      <Badge tone={guardStateTone(observedState.state)} dot>
+                        <span className="mono">{observedState.state || '未知状态'}</span>
+                      </Badge>
+                    </div>
+                    <dl className="alerts-guard-fields">
+                      <div><dt>活动事务</dt><dd>{observedState.active ? <Badge tone="warning">active</Badge> : <span>无活动事务</span>}</dd></div>
+                      <div><dt>事务 ID</dt><dd className="mono">{observedState.txId || '—'}</dd></div>
+                      <div><dt>发起来源</dt><dd className="mono">{observedState.origin || '—'}</dd></div>
+                      <div><dt>重试次数</dt><dd className="mono">{observedState.retries}</dd></div>
+                      <div><dt>观测时间</dt><dd className="mono">{timeOrDash(observedState.observedAt)}</dd></div>
+                      {observedState.confirmMinutes > 0 && <div><dt>确认窗口</dt><dd className="mono">{observedState.confirmMinutes} 分钟</dd></div>}
+                      {observedState.remainingSeconds > 0 && <div><dt>剩余确认时间</dt><dd className="mono">{observedState.remainingSeconds} 秒</dd></div>}
+                      {observedState.deadline !== null && observedState.deadline !== undefined && <div><dt>截止时间</dt><dd className="mono">{formatDateTime(observedState.deadline, true)}</dd></div>}
+                      {observedState.createdAt !== null && observedState.createdAt !== undefined && <div><dt>创建时间</dt><dd className="mono">{formatDateTime(observedState.createdAt, true)}</dd></div>}
+                      {observedState.appliedAt !== null && observedState.appliedAt !== undefined && <div><dt>应用时间</dt><dd className="mono">{formatDateTime(observedState.appliedAt, true)}</dd></div>}
+                    </dl>
+                    {observedState.operationSummary && (
+                      <p className="alerts-guard-line"><span>操作摘要</span>{observedState.operationSummary}</p>
+                    )}
+                    {observedState.reason && (
+                      <p className="alerts-guard-line"><span>原因</span>{observedState.reason}</p>
+                    )}
+                    {observedState.error && (
+                      <p className="alerts-guard-line is-error"><span>错误</span>{observedState.error}</p>
+                    )}
+                    {!guarddInfo?.live && (
+                      <p className="alerts-guard-stale">
+                        当前无法直连 guardd：以上为最近一次成功观测（{timeOrDash(observedState.observedAt)}），不代表当前实时状态，也不视为已恢复正常。
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <p className="alerts-guard-nostate">
+                    {guarddInfo?.live ? 'guardd 直连正常，但尚未返回事务状态。' : '尚无 guardd 事务状态可展示；不会推断为正常或已恢复。'}
+                  </p>
+                )}
+
                 <p className="alerts-signal-note">
                   {status.signals.note || '变更告警只读推导自持久化变更记录与审计日志，不修改 guardd。'}
                 </p>
-                <div className="alerts-signal-meta">
-                  <Badge tone={status.signals.guarddStatusReadable ? 'success' : 'warning'} dot>
-                    guardd 直接状态：{status.signals.guarddStatusReadable ? '可读' : '不可读（仅管理员 socket 持有）'}
-                  </Badge>
-                </div>
                 <div className="alerts-signal-sources">
-                  <span>只读通知来源</span>
+                  <span>{guarddInfo?.live ? '只读通知来源（guardd 直连 + 数据库回退）' : '只读通知来源（数据库回退）'}</span>
                   {status.signals.sources.length === 0 ? (
                     <em>未提供</em>
                   ) : (
@@ -490,7 +621,7 @@ export function AlertsOpsPanel({
                   )}
                 </div>
                 <p className="alerts-signal-foot">
-                  本卡片只读展示告警配置、条件与投递结果：不修改 guardd、不执行 VyOS 命令、不向未配置的地址投递；通知只来自上面的只读来源与主机阈值采样。
+                  guardd 直连与数据库回滚信号在去重窗口内会合并重复回滚告警；guardd 状态回到 IDLE 不发送恢复告警。本卡片只读展示告警配置、条件与投递结果：不修改 guardd、不执行 VyOS 命令、不向未配置的地址投递；通知只来自上面的只读来源、guardd 状态与主机阈值采样。
                 </p>
               </section>
             </div>

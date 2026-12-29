@@ -325,7 +325,17 @@ func (s *LiveService) Nat(ctx context.Context) (*NatData, error) {
 		return nil, err
 	}
 	rules, masquerade := parseNat(config)
-	return &NatData{Mode: changes.ModeLive, Rules: rules, Masquerade: masquerade}, nil
+	sourceRules := parseSourceNatRules(config)
+	sourceNotice := "源 NAT 规则仅支持只读查看：本控制台只写入目的 NAT（端口转发），不会生成或修改任何 source NAT 规则；unsupported 列出未在模型中呈现的复杂属性（仅字段名）。"
+	if len(sourceRules) == 0 {
+		sourceNotice = "运行配置中未发现 source NAT 规则（仅支持只读查看）。"
+	}
+	return &NatData{
+		Mode: changes.ModeLive, Rules: rules, Masquerade: masquerade,
+		SourceRules: sourceRules, SourceReadOnly: true,
+		SourceSummary: summarizeSourceNat(sourceRules),
+		SourceNotice:  sourceNotice,
+	}, nil
 }
 
 // Clients implements GET /api/clients. Live endpoints are the merge of active

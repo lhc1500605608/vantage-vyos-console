@@ -33,10 +33,14 @@ func truncateRunes(value string, max int) string {
 // not replay old history, and deterministic event ids deduplicate repeated
 // scans. The first run establishes baselines and emits nothing for old rows.
 func (s *Service) checkChangeSignalsLocked(ctx context.Context) error {
-	if err := s.checkAuditSignalsLocked(ctx); err != nil {
+	suppressUntil, err := s.guardRollbackSuppressUntil(ctx)
+	if err != nil {
 		return err
 	}
-	return s.checkChangesTableSignalsLocked(ctx)
+	if err := s.checkAuditSignalsLocked(ctx, suppressUntil); err != nil {
+		return err
+	}
+	return s.checkChangesTableSignalsLocked(ctx, suppressUntil)
 }
 
 type auditSignalRow struct {
@@ -46,7 +50,7 @@ type auditSignalRow struct {
 	result, detail        string
 }
 
-func (s *Service) checkAuditSignalsLocked(ctx context.Context) error {
+func (s *Service) checkAuditSignalsLocked(ctx context.Context, suppressUntil int64) error {
 	raw, ok, err := getState(ctx, s.db, auditWatermarkKey)
 	if err != nil {
 		return err
@@ -83,6 +87,7 @@ func (s *Service) checkAuditSignalsLocked(ctx context.Context) error {
 	rows.Close()
 
 	now := s.now()
+	nowMs := now.UnixMilli()
 	maxID := lastID
 	for _, row := range batch {
 		if row.id > maxID {
@@ -101,10 +106,21 @@ func (s *Service) checkAuditSignalsLocked(ctx context.Context) error {
 				return err
 			}
 		case row.action == "change.reverted" && row.result == "failure":
+			// A fresh direct guardd ROLLED_BACK/RESCUE_HOLD alert already covers
+			// this rollback; advance the watermark but do not duplicate it.
+			if suppressUntil > 0 && nowMs <= suppressUntil {
+				continue
+			}
 			event := s.buildEvent(now, eventID, "change.rollback_failed", SeverityCritical, "配置变更回滚异常",
 				fmt.Sprintf("变更「%s」在回滚或恢复时出现异常：%s", truncateRunes(row.target, 120), truncateRunes(row.detail, 300)), metadata)
-			if _, err := s.enqueueLocked(ctx, event, false); err != nil {
+			inserted, err := s.enqueueLocked(ctx, event, false)
+			if err != nil {
 				return err
+			}
+			if inserted {
+				if err := s.noteDBRollbackEmitted(ctx, nowMs); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -144,7 +160,7 @@ type changeSignalRow struct {
 	resolvedAt      int64
 }
 
-func (s *Service) checkChangesTableSignalsLocked(ctx context.Context) error {
+func (s *Service) checkChangesTableSignalsLocked(ctx context.Context, suppressUntil int64) error {
 	raw, ok, err := getState(ctx, s.db, changesWatermarkKey)
 	if err != nil {
 		return err
@@ -191,10 +207,16 @@ func (s *Service) checkChangesTableSignalsLocked(ctx context.Context) error {
 	rows.Close()
 
 	now := s.now()
+	nowMs := now.UnixMilli()
 	for _, row := range batch {
 		lastResolved, lastID = row.resolvedAt, row.id
 		if changeNoteIndicatesFailure(row.note) {
 			// Covered by the critical audit_log change.reverted(failure) alert.
+			continue
+		}
+		if suppressUntil > 0 && nowMs <= suppressUntil {
+			// A fresh direct guardd ROLLED_BACK/RESCUE_HOLD alert already covers
+			// this rollback. The watermark still advances so it is never replayed.
 			continue
 		}
 		eventID := fmt.Sprintf("change:%s:reverted", row.id)
@@ -204,8 +226,14 @@ func (s *Service) checkChangesTableSignalsLocked(ctx context.Context) error {
 		}
 		event := s.buildEvent(now, eventID, "change.rolled_back", SeverityWarning, "配置变更已自动回滚",
 			fmt.Sprintf("变更「%s」未确认或已回滚：%s", truncateRunes(row.title, 120), truncateRunes(row.note, 300)), metadata)
-		if _, err := s.enqueueLocked(ctx, event, false); err != nil {
+		inserted, err := s.enqueueLocked(ctx, event, false)
+		if err != nil {
 			return err
+		}
+		if inserted {
+			if err := s.noteDBRollbackEmitted(ctx, nowMs); err != nil {
+				return err
+			}
 		}
 	}
 	if len(batch) > 0 {

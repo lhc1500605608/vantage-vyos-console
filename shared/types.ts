@@ -468,10 +468,82 @@ export interface NatRule {
   createdAt: number | null;
 }
 
+/** Reference to a VyOS source-NAT group node, e.g. { kind: "network-group", name: "LAN_NETS" }. */
+export interface SourceNatGroupRef {
+  kind: string;
+  name: string;
+}
+
+/**
+ * Read-only observation of one VyOS `nat source rule <N>`. Source NAT is never written by
+ * this console, so readOnly is always true and readOnlyReason explains why. `unsupported`
+ * lists field names / structural codes only (never configuration values).
+ */
+export interface SourceNatRule {
+  id: number;
+  description: string;
+  enabled: boolean;
+  log: boolean;
+  outboundInterface: string | null;
+  /** "name" = interface name, "group" = interface-group name, "" = unknown/absent. */
+  outboundInterfaceKind: 'name' | 'group' | '' | string;
+  inboundInterface: string | null;
+  inboundInterfaceKind: 'name' | 'group' | '' | string;
+  sourceAddresses: string[];
+  sourcePorts: string[];
+  sourceGroups: SourceNatGroupRef[];
+  destinationAddresses: string[];
+  destinationPorts: string[];
+  destinationGroups: SourceNatGroupRef[];
+  protocol: string | null;
+  /** "masquerade", a translated address, or null when the shape is complex/unsupported. */
+  translationAddress: string | null;
+  translationPort: string | null;
+  readOnly: true;
+  readOnlyReason: string | null;
+  unsupported: string[];
+}
+
+export interface SourceNatRuleBrief {
+  id: number;
+  description: string;
+  enabled: boolean;
+  outboundInterface: string | null;
+  outboundInterfaceKind: string;
+  translationAddress: string | null;
+  masquerade: boolean;
+  readOnly: boolean;
+  unsupportedCount: number;
+}
+
+/** Overview derived from configured source NAT rules only; kernel routes are not probed here. */
+export interface SourceNatSummary {
+  total: number;
+  enabled: number;
+  disabled: number;
+  masquerade: number;
+  withUnsupported: number;
+  /** Enabled rules' outbound interface names, rule order, deduplicated. Disabled rules excluded. */
+  enabledOutboundInterfaces: string[];
+  /** Enabled rules' outbound interface groups, rule order, deduplicated. Disabled rules excluded. */
+  enabledOutboundGroups: string[];
+  rules: SourceNatRuleBrief[];
+}
+
 export interface NatData {
   mode: OperatingMode;
+  /** Destination NAT (port forwarding) write model. */
   rules: NatRule[];
+  /** Legacy summary: the first enabled masquerade rule. */
   masquerade: { enabled: boolean; interfaceName: string | null };
+  // ── Live-only read-only source NAT observation (absent on legacy Node backends) ──
+  /** All numeric `nat source rule N` entries, ID ascending, disabled rules included. Empty for demo. */
+  sourceRules?: SourceNatRule[];
+  /** True in live mode (source NAT is read-only; no write operations exist). False for demo. */
+  sourceReadOnly?: boolean;
+  sourceSummary?: SourceNatSummary;
+  /** Live-only explanation, including when no source NAT rules were found. */
+  sourceNotice?: string;
   notices?: string[];
 }
 
@@ -868,6 +940,44 @@ export interface AlertDelivery {
 }
 
 /** GET /api/alerts/status and POST /api/alerts/check response. */
+/** guardd transaction status observed through the read-only API socket (E1). */
+export interface AlertGuardObservedState {
+  state: string;
+  txId: string;
+  origin: string;
+  active: boolean;
+  operationSummary: string;
+  error: string;
+  reason: string;
+  retries: number;
+  deadline: number | null;
+  createdAt: number | null;
+  appliedAt: number | null;
+  remainingSeconds: number;
+  confirmMinutes: number;
+  observedAt: number;
+}
+
+/** Where the change/rollback notifications come from and how guardd status was observed. */
+export interface AlertSignalsView {
+  /** True only when the most recent guardd status sample succeeded. */
+  guarddStatusReadable: boolean;
+  /** null/absent = not yet known or unreachable; false = disabled by config or old guardd rejected status; true = direct status works. */
+  guarddSupported?: boolean | null;
+  /** Error category only: disabled | unsupported_status | unreachable | timeout | oversized_response | malformed_response | remote_error | unavailable. */
+  guarddLastError?: string | null;
+  /** "guardd_direct" iff guarddStatusReadable; otherwise "database_fallback". Absent on older backends. */
+  guarddSource?: 'guardd_direct' | 'database_fallback' | string;
+  /** Epoch ms of the last sample attempt (null when disabled / never sampled). */
+  lastGuardCheckAt?: number | null;
+  /** Epoch ms of the last successful sample in this process. */
+  lastGuardSuccessAt?: number | null;
+  /** Last successful observation, persisted across restarts; null when never observed. */
+  observedState?: AlertGuardObservedState | null;
+  sources: string[];
+  note: string;
+}
+
 export interface AlertStatusView {
   enabled: boolean;
   configured: boolean;
@@ -885,11 +995,7 @@ export interface AlertStatusView {
   queue: { pending: number; failed: number };
   lastCheckAt: number | null;
   workerRunning: boolean;
-  signals: {
-    guarddStatusReadable: boolean;
-    sources: string[];
-    note: string;
-  };
+  signals: AlertSignalsView;
 }
 
 /** POST /api/alerts/test response (HTTP 200 even when delivery failed; 503 when not configured). */

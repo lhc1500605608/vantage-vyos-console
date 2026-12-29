@@ -43,23 +43,46 @@ type DaemonInfo struct {
 	Mode          string    `json:"mode"`
 }
 
+// GuardStatusView is the minimal read-only transaction status that guardd may
+// expose on the restricted API socket. It deliberately excludes fingerprints,
+// snapshot names/paths, probe baselines, boot ids and all configuration text.
+type GuardStatusView struct {
+	State            string     `json:"state"`
+	TxID             string     `json:"txId"`
+	Origin           string     `json:"origin,omitempty"`
+	Active           bool       `json:"active"`
+	OperationSummary string     `json:"operationSummary,omitempty"`
+	Error            string     `json:"error,omitempty"`
+	Reason           string     `json:"reason,omitempty"`
+	Retries          int        `json:"retries"`
+	Deadline         *time.Time `json:"deadline,omitempty"`
+	CreatedAt        *time.Time `json:"createdAt,omitempty"`
+	AppliedAt        *time.Time `json:"appliedAt,omitempty"`
+	RemainingSeconds int64      `json:"remainingSeconds"`
+	ConfirmMinutes   int        `json:"confirmMinutes,omitempty"`
+}
+
 type Response struct {
-	OK        bool                 `json:"ok"`
-	Code      string               `json:"code,omitempty"`
-	Error     string               `json:"error,omitempty"`
-	Message   string               `json:"message,omitempty"`
-	TxID      string               `json:"txId,omitempty"`
-	State     guard.State          `json:"state,omitempty"`
-	Deadline  *time.Time           `json:"deadline,omitempty"`
-	Status    *guard.Status        `json:"status,omitempty"`
-	Journal   *guard.Journal       `json:"journal,omitempty"`
-	Snapshots []guard.SnapshotInfo `json:"snapshots,omitempty"`
-	Diff      *guard.DiffResult    `json:"diff,omitempty"`
-	Restore   *guard.RestoreResult `json:"restore,omitempty"`
-	Baseline  *guard.SnapshotInfo  `json:"baseline,omitempty"`
-	Rescue    *guard.RescueResult  `json:"rescue,omitempty"`
-	Restart   *RestartInfo         `json:"restart,omitempty"`
-	Daemon    *DaemonInfo          `json:"daemon,omitempty"`
+	OK       bool          `json:"ok"`
+	Code     string        `json:"code,omitempty"`
+	Error    string        `json:"error,omitempty"`
+	Message  string        `json:"message,omitempty"`
+	TxID     string        `json:"txId,omitempty"`
+	State    guard.State   `json:"state,omitempty"`
+	Deadline *time.Time    `json:"deadline,omitempty"`
+	Status   *guard.Status `json:"status,omitempty"`
+	// GuardStatus is the safe read-only view returned by the API socket's
+	// `status` operation. Older guardd versions omit it (and reject status), so
+	// clients must treat a missing field as unsupported rather than as empty.
+	GuardStatus *GuardStatusView     `json:"guardStatus,omitempty"`
+	Journal     *guard.Journal       `json:"journal,omitempty"`
+	Snapshots   []guard.SnapshotInfo `json:"snapshots,omitempty"`
+	Diff        *guard.DiffResult    `json:"diff,omitempty"`
+	Restore     *guard.RestoreResult `json:"restore,omitempty"`
+	Baseline    *guard.SnapshotInfo  `json:"baseline,omitempty"`
+	Rescue      *guard.RescueResult  `json:"rescue,omitempty"`
+	Restart     *RestartInfo         `json:"restart,omitempty"`
+	Daemon      *DaemonInfo          `json:"daemon,omitempty"`
 }
 
 func ErrorResponse(code, message string) Response {

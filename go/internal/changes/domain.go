@@ -179,6 +179,48 @@ type Masquerade struct {
 	InterfaceName *string `json:"interfaceName"`
 }
 
+// SourceNatReadOnlyReason explains why source NAT rules are observation-only.
+const SourceNatReadOnlyReason = "源 NAT 规则当前仅支持只读查看：本控制台只写入目的 NAT（端口转发），不会生成或修改任何 source NAT 规则。"
+
+// SourceNatGroupRef references a VyOS group used as a source NAT rule
+// condition. Kind is the VyOS group node name (network-group, address-group,
+// port-group, mac-group, ...); Name is the referenced group name.
+type SourceNatGroupRef struct {
+	Kind string `json:"kind"`
+	Name string `json:"name"`
+}
+
+// SourceNatRule is the read-only observation model of one VyOS
+// `nat source rule <N>` entry. Source NAT is never written by this console, so
+// ReadOnly is always true and ReadOnlyReason is always set.
+//
+// Only conditions that can be represented losslessly are exposed. Any other
+// rule attribute is reported by dotted field path in Unsupported (field names
+// and structural codes only, never configuration values), and the rule itself
+// is always returned — nothing is silently hidden. All slices are non-nil.
+type SourceNatRule struct {
+	ID                    int                 `json:"id"`
+	Description           string              `json:"description"`
+	Enabled               bool                `json:"enabled"`
+	Log                   bool                `json:"log"`
+	OutboundInterface     *string             `json:"outboundInterface"`
+	OutboundInterfaceKind string              `json:"outboundInterfaceKind"`
+	InboundInterface      *string             `json:"inboundInterface"`
+	InboundInterfaceKind  string              `json:"inboundInterfaceKind"`
+	SourceAddresses       []string            `json:"sourceAddresses"`
+	SourcePorts           []string            `json:"sourcePorts"`
+	SourceGroups          []SourceNatGroupRef `json:"sourceGroups"`
+	DestinationAddresses  []string            `json:"destinationAddresses"`
+	DestinationPorts      []string            `json:"destinationPorts"`
+	DestinationGroups     []SourceNatGroupRef `json:"destinationGroups"`
+	Protocol              *string             `json:"protocol"`
+	TranslationAddress    *string             `json:"translationAddress"`
+	TranslationPort       *string             `json:"translationPort"`
+	ReadOnly              bool                `json:"readOnly"`
+	ReadOnlyReason        *string             `json:"readOnlyReason"`
+	Unsupported           []string            `json:"unsupported"`
+}
+
 type StaticRoute struct {
 	Destination string `json:"destination"`
 	NextHop     string `json:"nextHop"`

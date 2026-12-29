@@ -114,6 +114,12 @@ func (s *Service) CheckNow(ctx context.Context) (*StatusView, error) {
 	if err := s.checkHostConditionsLocked(ctx, health); err != nil {
 		return nil, err
 	}
+	// Sample guardd before the DB signals so a fresh direct ROLLED_BACK /
+	// RESCUE_HOLD observation can suppress duplicate rollback alerts from the
+	// changes/audit fallback in the same pass. Read errors never fail the check.
+	if err := s.checkGuardStatusLocked(ctx); err != nil {
+		return nil, err
+	}
 	if err := s.checkChangeSignalsLocked(ctx); err != nil {
 		return nil, err
 	}

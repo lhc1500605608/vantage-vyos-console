@@ -26,10 +26,11 @@ type alertsApp struct {
 func startAlertsApp(t *testing.T, env map[string]string) *alertsApp {
 	t.Helper()
 	values := map[string]string{
-		"VYOS_MODE":       "demo",
-		"DATA_DIR":        t.TempDir(),
-		"HOST":            "127.0.0.1",
-		"DEMO_SEED_FLOWS": "false",
+		"VYOS_MODE":          "demo",
+		"DATA_DIR":           t.TempDir(),
+		"HOST":               "127.0.0.1",
+		"DEMO_SEED_FLOWS":    "false",
+		"ALERT_GUARD_SOCKET": "off",
 	}
 	for k, v := range env {
 		values[k] = v
@@ -178,8 +179,13 @@ func TestAlertsHTTPAdminRBACAndDelivery(t *testing.T) {
 			t.Errorf("status response leaked %q: %s", secret, raw)
 		}
 	}
-	if view.Signals.GuarddStatusReadable || len(view.Signals.Sources) == 0 || view.Signals.Note == "" {
+	if view.Signals.GuarddStatusReadable || view.Signals.GuarddSupported == nil || *view.Signals.GuarddSupported ||
+		view.Signals.GuarddLastError == nil || *view.Signals.GuarddLastError != "disabled" || view.Signals.GuarddSource != "database_fallback" ||
+		view.Signals.ObservedState != nil || len(view.Signals.Sources) != 3 || view.Signals.Note == "" {
 		t.Errorf("signals info mismatch: %+v", view.Signals)
+	}
+	if strings.Contains(string(raw), "/run/vantage") || strings.Contains(string(raw), "guardd-api.sock") {
+		t.Errorf("status leaked internal guardd socket path: %s", raw)
 	}
 
 	// POST /api/alerts/test performs the real delivery and returns its result.
@@ -263,6 +269,7 @@ func TestModuleLifecycleStopsWorkerWithoutLeaks(t *testing.T) {
 		"DEMO_SEED_FLOWS":        "false",
 		"ALERT_WEBHOOK_URL":      webhook.URL,
 		"ALERT_INTERVAL_SECONDS": "5",
+		"ALERT_GUARD_SOCKET":     "off",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -306,7 +313,7 @@ func TestModuleLifecycleStopsWorkerWithoutLeaks(t *testing.T) {
 
 	// Disabled module: the worker exits immediately and Close is safe.
 	disabledCfg, err := config.LoadMap(map[string]string{
-		"VYOS_MODE": "demo", "DATA_DIR": t.TempDir(), "HOST": "127.0.0.1", "DEMO_SEED_FLOWS": "false",
+		"VYOS_MODE": "demo", "DATA_DIR": t.TempDir(), "HOST": "127.0.0.1", "DEMO_SEED_FLOWS": "false", "ALERT_GUARD_SOCKET": "off",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -340,6 +347,7 @@ func TestWorkerDeliversPendingRowOnStart(t *testing.T) {
 		"DEMO_SEED_FLOWS":          "false",
 		"ALERT_WEBHOOK_URL":        webhook.URL,
 		"ALERT_RETRY_BASE_SECONDS": "1",
+		"ALERT_GUARD_SOCKET":       "off",
 	})
 	if err != nil {
 		t.Fatal(err)

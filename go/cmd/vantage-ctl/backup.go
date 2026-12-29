@@ -119,7 +119,39 @@ func backupUsageText() string {
 		"  vantage-ctl backup create --output FILE [--snapshot NAME] [--passphrase-file PATH] [--state-dir DIR] [--force]",
 		"  vantage-ctl backup verify FILE [--passphrase-file PATH]",
 		"  vantage-ctl backup restore FILE --yes [--passphrase-file PATH] [--state-dir DIR] [--socket PATH]",
+		"  vantage-ctl backup run --output-dir DIR --keep N [--prune] [--prefix NAME] [--snapshot NAME] [--passphrase-file PATH] [--state-dir DIR]",
+		"  vantage-ctl backup list --output-dir DIR",
+		"  vantage-ctl backup verify-all --output-dir DIR [--passphrase-file PATH]",
+		"  vantage-ctl backup prune --output-dir DIR --keep N",
 		"  vantage-ctl backup help",
+		"",
+		"RUN (for cron / systemd timers)",
+		"  Creates one encrypted backup in DIR using the same Create path and default format as",
+		"  'backup create', named <prefix>-YYYYMMDDTHHMMSSZ-<12 hex>.vngbak (UTC, mode 0600, atomic).",
+		"  The successful backup is recorded in .vantage-backup-manifest.json (mode 0600, atomic,",
+		"  no secrets/plaintext). With --prune, after the new backup has succeeded, only",
+		"  manifest-tracked, strictly named regular files whose content has the backup magic",
+		"  beyond the newest --keep are deleted. Without --prune nothing is deleted. A failed",
+		"  creation never prunes and never changes the manifest. A directory lock",
+		"  (.vantage-backup.lock) prevents concurrent run/prune operations. The existing",
+		"  'backup create --output FILE' remains an unmanaged single-file export.",
+		"",
+		"LIST",
+		"  Scans DIR for <prefix>-<UTC>-<hex>.vngbak candidates and reads each file's own header",
+		"(filename is not trusted for metadata). Needs no passphrase, writes nothing. Metadata is",
+		"unauthenticated until 'backup verify'/'verify-all' succeeds. Foreign files are ignored;",
+		"symlinks/non-regular entries are skipped, never followed. Exit 1 if a candidate is corrupt.",
+		"",
+		"VERIFY-ALL",
+		"  Decrypts and authenticates every managed candidate in memory (no writes, no config or",
+		"  state changes). Prints one OK/FAILED line per file plus 'verify-all: ok=N failed=M",
+		"  skipped=K'. Exit 0 only when at least one backup verified and failed=0; exit 1 when any",
+		"  failed, when no backups were found, or on an operational error; exit 2 on usage or",
+		"  missing-passphrase errors. Use it on offsite copies and feed the exit code into alerting.",
+		"",
+		"PRUNE",
+		"  Deletes manifest-tracked managed backups in DIR beyond the newest --keep. Requires the",
+		"manifest; never deletes untracked files, foreign files, symlinks or non-regular entries.",
 		"",
 		"CREATE",
 		"  Encrypts the latest guardd LKG snapshot (or a retained lkg-*.boot snapshot named by",
@@ -154,7 +186,10 @@ func backupUsageText() string {
 		"OFFSITE",
 		"  The backup file is self-contained ciphertext. Copy it with standard tools (scp, rsync,",
 		"  rclone or an object-store client) and keep several generations off the router. Verify",
-		"  a copy periodically with 'backup verify'. No cloud SDK is built in.",
+		"  a copy periodically with 'backup verify' or 'backup verify-all'. No cloud SDK is built in.",
+		"  The manifest is local tracking metadata only; offsite copies need only the .vngbak files.",
+		"  See docs/ENCRYPTED-BACKUP.md for systemd timer/cron samples, rclone/scp examples and",
+		"  alert integration advice (samples are documentation only and are not installed).",
 	}, "\n")
 }
 
@@ -177,6 +212,14 @@ func runBackupCLI(ctx context.Context, cfg guard.Config, opts cliOptions, args [
 		return runBackupVerify(ctx, opts, args[1:], deps, stdout, stderr)
 	case "restore":
 		return runBackupRestore(ctx, cfg, opts, args[1:], deps, stdout, stderr)
+	case "run":
+		return runBackupRun(ctx, cfg, opts, args[1:], deps, stdout, stderr)
+	case "list":
+		return runBackupList(ctx, opts, args[1:], stdout, stderr)
+	case "verify-all":
+		return runBackupVerifyAll(ctx, opts, args[1:], deps, stdout, stderr)
+	case "prune":
+		return runBackupPrune(ctx, opts, args[1:], deps, stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "ERROR: unknown backup subcommand %q\n", asciiCLI(args[0]))
 		fmt.Fprintln(stderr, backupUsageText())
@@ -448,5 +491,190 @@ func runBackupRestore(ctx context.Context, cfg guard.Config, opts cliOptions, ar
 	fmt.Fprintf(stdout, "  previous config emergency snapshot: %s (%s)\n", asciiCLI(result.Emergency.Path), asciiCLI(result.Emergency.Location))
 	fmt.Fprintf(stdout, "  previous fingerprint: %s\n", result.Emergency.Fingerprint)
 	fmt.Fprintln(stdout, "  outcome: RESTORED (the guardd LKG store and WAL were not modified; start guardd when ready)")
+	return 0
+}
+
+func runBackupRun(ctx context.Context, cfg guard.Config, opts cliOptions, args []string, deps *backupCLIDeps, stdout, stderr io.Writer) int {
+	if len(args) != 0 {
+		fmt.Fprintln(stderr, "ERROR: backup run takes no positional arguments")
+		return 2
+	}
+	if strings.TrimSpace(opts.outputDir) == "" {
+		fmt.Fprintln(stderr, "ERROR: backup run requires --output-dir DIR")
+		return 2
+	}
+	if opts.keep < 1 || opts.keep > backup.MaxRetention {
+		fmt.Fprintf(stderr, "ERROR: backup run requires --keep N between 1 and %d\n", backup.MaxRetention)
+		return 2
+	}
+	if opts.prefix != "" && !backup.ValidBackupPrefix(opts.prefix) {
+		fmt.Fprintln(stderr, "ERROR: invalid --prefix: use 1..48 letters, digits, '.', '_' or '-' and start with a letter or digit")
+		return 2
+	}
+	passphrase, err := resolveBackupPassphrase(opts, true, deps)
+	if err != nil {
+		fmt.Fprintf(stderr, "ERROR: %s\n", asciiCLI(err.Error()))
+		return 2
+	}
+	defer zeroBytesLocal(passphrase)
+	openStore := deps.openStore
+	if openStore == nil {
+		openStore = guard.OpenStoreExisting
+	}
+	store, err := openStore(cfg.StateDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "ERROR: cannot open guardd state directory: %s\n", asciiCLI(err.Error()))
+		return 1
+	}
+	result, err := backup.Run(ctx, backup.RunOptions{
+		Store:      store,
+		Snapshot:   opts.snapshot,
+		OutputDir:  opts.outputDir,
+		Keep:       opts.keep,
+		Prefix:     opts.prefix,
+		Passphrase: passphrase,
+		Prune:      opts.prune,
+		Now:        deps.now,
+		Rand:       deps.rand,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "ERROR: %s\n", asciiCLI(err.Error()))
+		return 1
+	}
+	fmt.Fprintf(stdout, "Backup run complete: %s\n", asciiCLI(result.File))
+	fmt.Fprintf(stdout, "  snapshot: %s\n", asciiCLI(result.Backup.Snapshot))
+	fmt.Fprintf(stdout, "  fingerprint: %s\n", result.Backup.Fingerprint)
+	fmt.Fprintf(stdout, "  hostname: %s\n", asciiCLI(result.Backup.Hostname))
+	fmt.Fprintf(stdout, "  created: %s\n", result.Backup.CreatedAt.UTC().Format(time.RFC3339))
+	fmt.Fprintf(stdout, "  bytes: %d\n", result.Backup.FileBytes)
+	fmt.Fprintf(stdout, "  manifest: %s\n", asciiCLI(result.ManifestPath))
+	if result.PruneRequested {
+		fmt.Fprintf(stdout, "  retention: keep=%d tracked=%d pruned=%d skipped=%d\n", opts.keep, result.Kept, len(result.Pruned), len(result.Skipped))
+	} else {
+		fmt.Fprintf(stdout, "  retention: keep=%d tracked=%d pruned=0 (prune not requested; old backups were not deleted)\n", opts.keep, result.Kept)
+	}
+	for _, name := range result.Pruned {
+		fmt.Fprintf(stdout, "  pruned: %s\n", asciiCLI(name))
+	}
+	for _, name := range result.Skipped {
+		fmt.Fprintf(stdout, "  skipped (not deleted): %s\n", asciiCLI(name))
+	}
+	return 0
+}
+
+func runBackupList(ctx context.Context, opts cliOptions, args []string, stdout, stderr io.Writer) int {
+	if len(args) != 0 {
+		fmt.Fprintln(stderr, "ERROR: backup list takes no positional arguments")
+		return 2
+	}
+	if strings.TrimSpace(opts.outputDir) == "" {
+		fmt.Fprintln(stderr, "ERROR: backup list requires --output-dir DIR")
+		return 2
+	}
+	if err := ctx.Err(); err != nil {
+		fmt.Fprintf(stderr, "ERROR: backup list cancelled: %s\n", asciiCLI(err.Error()))
+		return 1
+	}
+	result, err := backup.ListBackups(opts.outputDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "ERROR: %s\n", asciiCLI(err.Error()))
+		return 1
+	}
+	valid, invalid := 0, 0
+	for _, entry := range result.Entries {
+		if entry.Err != "" || entry.Info == nil {
+			invalid++
+			fmt.Fprintf(stdout, "INVALID %s: %s\n", asciiCLI(entry.Name), asciiCLI(entry.Err))
+			continue
+		}
+		valid++
+		info := entry.Info
+		fmt.Fprintf(stdout, "OK %s size=%d created=%s fingerprint=%s snapshot=%s hostname=%s format=%d\n",
+			asciiCLI(entry.Name), info.Size, info.CreatedAt.UTC().Format(time.RFC3339), info.Fingerprint,
+			asciiCLI(info.Snapshot), asciiCLI(info.Hostname), info.Version)
+	}
+	fmt.Fprintf(stdout, "backup list: valid=%d invalid=%d skipped=%d dir=%s\n", valid, invalid, result.Skipped, asciiCLI(result.Dir))
+	if valid+invalid == 0 {
+		fmt.Fprintln(stdout, "No managed backups found.")
+		return 0
+	}
+	fmt.Fprintln(stdout, "NOTE: metadata is read from unauthenticated file headers; run backup verify/verify-all to authenticate.")
+	if invalid > 0 {
+		return 1
+	}
+	return 0
+}
+
+func runBackupVerifyAll(ctx context.Context, opts cliOptions, args []string, deps *backupCLIDeps, stdout, stderr io.Writer) int {
+	if len(args) != 0 {
+		fmt.Fprintln(stderr, "ERROR: backup verify-all takes no positional arguments")
+		return 2
+	}
+	if strings.TrimSpace(opts.outputDir) == "" {
+		fmt.Fprintln(stderr, "ERROR: backup verify-all requires --output-dir DIR")
+		return 2
+	}
+	if err := ctx.Err(); err != nil {
+		fmt.Fprintf(stderr, "ERROR: backup verify-all cancelled: %s\n", asciiCLI(err.Error()))
+		return 1
+	}
+	passphrase, err := resolveBackupPassphrase(opts, false, deps)
+	if err != nil {
+		fmt.Fprintf(stderr, "ERROR: %s\n", asciiCLI(err.Error()))
+		return 2
+	}
+	defer zeroBytesLocal(passphrase)
+	result, err := backup.VerifyAll(opts.outputDir, passphrase)
+	if err != nil {
+		fmt.Fprintf(stderr, "ERROR: %s\n", asciiCLI(err.Error()))
+		return 1
+	}
+	for _, entry := range result.Entries {
+		if entry.OK {
+			fmt.Fprintf(stdout, "OK %s\n", asciiCLI(entry.Name))
+		} else {
+			fmt.Fprintf(stdout, "FAILED %s: %s\n", asciiCLI(entry.Name), asciiCLI(entry.Err))
+		}
+	}
+	fmt.Fprintf(stdout, "verify-all: ok=%d failed=%d skipped=%d dir=%s\n", result.OK, result.Failed, result.Skipped, asciiCLI(result.Dir))
+	if result.Failed > 0 || result.OK == 0 {
+		if result.OK == 0 && result.Failed == 0 {
+			fmt.Fprintln(stderr, "ERROR: no managed backups were found to verify")
+		}
+		return 1
+	}
+	return 0
+}
+
+func runBackupPrune(ctx context.Context, opts cliOptions, args []string, deps *backupCLIDeps, stdout, stderr io.Writer) int {
+	if len(args) != 0 {
+		fmt.Fprintln(stderr, "ERROR: backup prune takes no positional arguments")
+		return 2
+	}
+	if strings.TrimSpace(opts.outputDir) == "" {
+		fmt.Fprintln(stderr, "ERROR: backup prune requires --output-dir DIR")
+		return 2
+	}
+	if opts.keep < 1 || opts.keep > backup.MaxRetention {
+		fmt.Fprintf(stderr, "ERROR: backup prune requires --keep N between 1 and %d\n", backup.MaxRetention)
+		return 2
+	}
+	if err := ctx.Err(); err != nil {
+		fmt.Fprintf(stderr, "ERROR: backup prune cancelled: %s\n", asciiCLI(err.Error()))
+		return 1
+	}
+	result, err := backup.Prune(backup.PruneOptions{OutputDir: opts.outputDir, Keep: opts.keep, Now: deps.now})
+	if err != nil {
+		fmt.Fprintf(stderr, "ERROR: %s\n", asciiCLI(err.Error()))
+		return 1
+	}
+	fmt.Fprintf(stdout, "Prune complete: removed=%d kept=%d skipped=%d\n", len(result.Removed), result.Kept, len(result.Skipped))
+	fmt.Fprintf(stdout, "  manifest: %s\n", asciiCLI(result.ManifestPath))
+	for _, name := range result.Removed {
+		fmt.Fprintf(stdout, "  removed: %s\n", asciiCLI(name))
+	}
+	for _, name := range result.Skipped {
+		fmt.Fprintf(stdout, "  skipped (not deleted): %s\n", asciiCLI(name))
+	}
 	return 0
 }

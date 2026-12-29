@@ -102,6 +102,40 @@ func TestAlertsConfigValidation(t *testing.T) {
 	}
 }
 
+func TestAlertsGuardSocketResolution(t *testing.T) {
+	cases := []struct {
+		name string
+		env  map[string]string
+		want string
+	}{
+		{"default", map[string]string{}, "/run/vantage/guardd-api.sock"},
+		{"explicit alert guard socket", map[string]string{"ALERT_GUARD_SOCKET": "/run/custom/guard.sock"}, "/run/custom/guard.sock"},
+		{"fallback to VANTAGE_GUARD_SOCKET", map[string]string{"VANTAGE_GUARD_SOCKET": "/run/other/guard.sock"}, "/run/other/guard.sock"},
+		{"alert overrides VANTAGE", map[string]string{"ALERT_GUARD_SOCKET": "/run/a.sock", "VANTAGE_GUARD_SOCKET": "/run/b.sock"}, "/run/a.sock"},
+		{"alert off disables", map[string]string{"ALERT_GUARD_SOCKET": "off", "VANTAGE_GUARD_SOCKET": "/run/other/guard.sock"}, ""},
+		{"alert disabled token", map[string]string{"ALERT_GUARD_SOCKET": "disabled"}, ""},
+		{"VANTAGE direct disables alerts guard read", map[string]string{"VANTAGE_GUARD_SOCKET": "direct"}, ""},
+		{"VANTAGE off disables alerts guard read", map[string]string{"VANTAGE_GUARD_SOCKET": "off"}, ""},
+		{"VANTAGE socket fallback when alert unset", map[string]string{"ALERT_GUARD_SOCKET": "", "VANTAGE_GUARD_SOCKET": "/run/other/guard.sock"}, "/run/other/guard.sock"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := LoadMap(tc.env)
+			if err != nil {
+				t.Fatalf("LoadMap: %v", err)
+			}
+			if cfg.Alerts.GuardSocket != tc.want {
+				t.Fatalf("GuardSocket = %q, want %q", cfg.Alerts.GuardSocket, tc.want)
+			}
+		})
+	}
+	for _, bad := range []string{"relative/guard.sock", "guardd-api.sock", "/run/../etc/guard.sock", "/run/guard\n.sock", "/" + strings.Repeat("a", 210)} {
+		if _, err := LoadMap(map[string]string{"ALERT_GUARD_SOCKET": bad}); err == nil {
+			t.Errorf("invalid ALERT_GUARD_SOCKET %q accepted", bad)
+		}
+	}
+}
+
 func TestAlertsConfigValidateDirect(t *testing.T) {
 	cfg := DefaultAlertsConfig()
 	if cfg.Configured() {

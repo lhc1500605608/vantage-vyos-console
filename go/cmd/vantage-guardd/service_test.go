@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
+	"net"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -106,8 +109,8 @@ func TestAPIHandlerApplyConfirmRollbackAndOpRestrictions(t *testing.T) {
 	svc, _, store, _ := newTestService(t, backend)
 	peer := ipc.Peer{UID: 1001, GID: 1001}
 
-	if resp := svc.handleAPI(ctx, peer, ipc.Request{Op: "status"}); resp.OK || resp.Code != "FORBIDDEN" {
-		t.Fatalf("API socket must reject status: %+v", resp)
+	if resp := svc.handleAPI(ctx, peer, ipc.Request{Op: "status"}); !resp.OK || resp.GuardStatus == nil || resp.GuardStatus.State != string(guard.StateIdle) || resp.GuardStatus.Active {
+		t.Fatalf("API socket read-only status failed: %+v", resp)
 	}
 	if resp := svc.handleAPI(ctx, peer, ipc.Request{Op: "restore-lkg"}); resp.OK || resp.Code != "FORBIDDEN" {
 		t.Fatalf("API socket must reject restore-lkg: %+v", resp)
@@ -199,6 +202,179 @@ func TestAPIHandlerCannotConfirmAdminOriginJournal(t *testing.T) {
 	admin := svc.handleAdmin(ctx, ipc.Peer{UID: 0}, ipc.Request{Op: "confirm", TxID: "tx-adminorigin"})
 	if !admin.OK || admin.State != guard.StateCommitted {
 		t.Fatalf("admin confirm failed: %+v", admin)
+	}
+}
+
+func TestAPIStatusIsReadOnlyAndLeaksNothingSensitive(t *testing.T) {
+	ctx := context.Background()
+	backend := &svcBackend{current: "fp-pre", applyTarget: "fp-post-api"}
+	svc, _, store, _ := newTestService(t, backend)
+	peer := ipc.Peer{UID: 1001}
+	// Persist snapshots with distinctive names sentinels; none may appear in status.
+	if _, err := store.SavePreSnapshot("tx-api-status", []byte("set system host-name 'secret-config-content'\n")); err != nil {
+		t.Fatal(err)
+	}
+	changes := []vyos.Change{{Action: "set", Path: []string{"firewall", "ipv4", "input", "filter", "rule", "30", "log"}, Value: "api-status"}}
+	apply := svc.handleAPI(ctx, peer, ipc.Request{Op: "apply", Summary: "apply /config/vantage/guardd/secret.snapshot now", Changes: changes})
+	if !apply.OK || apply.State != guard.StateProbation {
+		t.Fatalf("apply failed: %+v", apply)
+	}
+	resp := svc.handleAPI(ctx, peer, ipc.Request{Op: "status"})
+	if !resp.OK || resp.GuardStatus == nil {
+		t.Fatalf("API status failed: %+v", resp)
+	}
+	view := resp.GuardStatus
+	if view.State != string(guard.StateProbation) || view.TxID != apply.TxID || view.Origin != "api" || !view.Active || view.Deadline == nil || view.Retries != 0 {
+		t.Fatalf("unexpected API status view: %+v", view)
+	}
+	if strings.Contains(view.OperationSummary, "/config/") || !strings.Contains(view.OperationSummary, "[redacted-path]") {
+		t.Fatalf("summary path not redacted: %q", view.OperationSummary)
+	}
+	raw, err := json.Marshal(resp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := string(raw)
+	for _, forbidden := range []string{"fp-pre", "fp-post-api", "secret-config-content", "secret.snapshot", "/config/", "preSnapshot", "boot-service", "baseline", "fingerprint", "fingerprints", "configText"} {
+		if strings.Contains(joined, forbidden) {
+			t.Errorf("API status response leaked %q: %s", forbidden, joined)
+		}
+	}
+	// A raw status response must only expose the safe view keys we documented.
+	var decoded map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	for key := range decoded {
+		switch key {
+		case "ok", "txId", "state", "guardStatus":
+		default:
+			t.Errorf("unexpected top-level key in API status response: %q", key)
+		}
+	}
+	guardRaw, _ := json.Marshal(view)
+	var guardMap map[string]any
+	_ = json.Unmarshal(guardRaw, &guardMap)
+	for key := range guardMap {
+		switch key {
+		case "state", "txId", "origin", "active", "operationSummary", "error", "reason", "retries", "deadline", "createdAt", "appliedAt", "remainingSeconds", "confirmMinutes":
+		default:
+			t.Errorf("unexpected guardStatus key: %q", key)
+		}
+	}
+
+	// status is strictly read-only and accepts no parameters.
+	for _, req := range []ipc.Request{
+		{Op: "status", TxID: "x"},
+		{Op: "status", Summary: "x"},
+		{Op: "status", Changes: changes},
+		{Op: "status", Snapshot: "baseline"},
+		{Op: "status", Service: "vantage-guardd"},
+	} {
+		if bad := svc.handleAPI(ctx, peer, req); bad.OK || bad.Code != "INVALID_REQUEST" {
+			t.Errorf("status with parameters must be rejected: %+v -> %+v", req, bad)
+		}
+	}
+	if journal := svc.engine.Journal(); journal.State != guard.StateProbation || journal.TxID != apply.TxID || journal.OperationSummary != "apply /config/vantage/guardd/secret.snapshot now" {
+		t.Fatalf("read-only status/pseudo-write requests changed the journal: %+v", journal)
+	}
+	if backend.confirmCalls != 0 || backend.saveCalls != 0 || backend.loadCalls != 0 {
+		t.Fatalf("read-only status/pseudo-write requests reached backend: %+v", backend)
+	}
+
+	// Rollback through the API socket keeps write checks working and the safe
+	// view reports ROLLED_BACK without baselines or snapshots.
+	rollback := svc.handleAPI(ctx, peer, ipc.Request{Op: "rollback", TxID: apply.TxID})
+	if !rollback.OK || rollback.State != guard.StateRolledBack {
+		t.Fatalf("API rollback failed: %+v", rollback)
+	}
+	after := svc.handleAPI(ctx, peer, ipc.Request{Op: "status"})
+	if !after.OK || after.GuardStatus == nil || after.GuardStatus.State != string(guard.StateRolledBack) || after.GuardStatus.Active || after.GuardStatus.TxID != apply.TxID {
+		t.Fatalf("API rolled-back status mismatch: %+v", after.GuardStatus)
+	}
+}
+
+func TestAPISocketPeerAuthorizationAndWriteRejection(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	backend := &svcBackend{current: "fp-pre", applyTarget: "fp-post-peer"}
+	svc, _, _, _ := newTestService(t, backend)
+
+	runServer := func(allowedUID, peerUID uint32) (string, func()) {
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		server := &ipc.Server{
+			AllowedUIDs: map[uint32]bool{allowedUID: true},
+			PeerOf:      func(net.Conn) (ipc.Peer, error) { return ipc.Peer{UID: peerUID, GID: peerUID}, nil },
+			Handler:     svc.handleAPI,
+		}
+		done := make(chan error, 1)
+		go func() { done <- server.Serve(ctx, listener) }()
+		return listener.Addr().String(), func() {
+			_ = listener.Close()
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				t.Errorf("IPC server did not stop")
+			}
+		}
+	}
+	roundTrip := func(addr, line string) ipc.Response {
+		conn, err := net.DialTimeout("tcp", addr, time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+		if _, err := conn.Write([]byte(line + "\n")); err != nil {
+			t.Fatal(err)
+		}
+		scanner := bufio.NewScanner(conn)
+		if !scanner.Scan() {
+			t.Fatalf("no IPC response: %v", scanner.Err())
+		}
+		var resp ipc.Response
+		if err := json.Unmarshal(scanner.Bytes(), &resp); err != nil {
+			t.Fatalf("decode IPC response %q: %v", scanner.Text(), err)
+		}
+		return resp
+	}
+
+	// Unauthorized peer cannot read status or write anything.
+	addr, stop := runServer(1001, 1002)
+	if resp := roundTrip(addr, `{"op":"status"}`); resp.OK || resp.Code != "FORBIDDEN" || resp.GuardStatus != nil {
+		t.Fatalf("unauthorized peer must be rejected before the handler: %+v", resp)
+	}
+	if resp := roundTrip(addr, `{"op":"apply","changes":[{"action":"set","path":["system","host-name"],"value":"pwn"}]}`); resp.OK || resp.Code != "FORBIDDEN" {
+		t.Fatalf("unauthorized peer apply must be rejected: %+v", resp)
+	}
+	stop()
+
+	// Authorized API peer can read status but still cannot use admin-only ops.
+	addr, stop = runServer(1001, 1001)
+	defer stop()
+	status := roundTrip(addr, `{"op":"status"}`)
+	if !status.OK || status.GuardStatus == nil || status.GuardStatus.State != string(guard.StateIdle) {
+		t.Fatalf("authorized API status failed: %+v", status)
+	}
+	for _, line := range []string{
+		`{"op":"restore-lkg","snapshot":"baseline"}`,
+		`{"op":"adopt-baseline"}`,
+		`{"op":"rescue-allow-mgmt"}`,
+		`{"op":"restart-service","service":"vantage-api"}`,
+		`{"op":"no-such-op"}`,
+	} {
+		if resp := roundTrip(addr, line); resp.OK || resp.Code != "FORBIDDEN" {
+			t.Errorf("API peer must not run admin/mutating op %s: %+v", line, resp)
+		}
+	}
+	if journal := svc.engine.Journal(); journal.State != guard.StateIdle || journal.TxID != "" {
+		t.Fatalf("rejected write ops changed journal: %+v", journal)
+	}
+	if backend.confirmCalls != 0 || backend.saveCalls != 0 || backend.loadCalls != 0 {
+		t.Fatalf("rejected write ops reached backend: %+v", backend)
 	}
 }
 

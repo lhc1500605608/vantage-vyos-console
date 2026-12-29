@@ -136,7 +136,26 @@ func newTestService(t *testing.T, cfg config.AlertsConfig, db *sql.DB, clock *te
 	if health == nil {
 		health = func(context.Context) hostfacts.Health { return healthyHost() }
 	}
-	svc, err := NewService(cfg, db, Options{Now: clock.Now, Health: health, Hostname: "edge-test", Instance: "edge-test"})
+	opts := Options{Now: clock.Now, Health: health, Hostname: "edge-test", Instance: "edge-test"}
+	if cfg.GuardSocket != "" {
+		// Hermetic default: tests that do not exercise guardd get an
+		// immediately unreachable sampler instead of touching a real socket.
+		opts.GuardStatus = func(context.Context) (*GuardStatus, error) { return nil, ErrGuardUnreachable }
+	}
+	svc, err := NewService(cfg, db, opts)
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	return svc
+}
+
+func newGuardTestService(t *testing.T, cfg config.AlertsConfig, db *sql.DB, clock *testClock, guard func(context.Context) (*GuardStatus, error)) *Service {
+	t.Helper()
+	svc, err := NewService(cfg, db, Options{
+		Now: clock.Now, Hostname: "edge-test", Instance: "edge-test",
+		Health:      func(context.Context) hostfacts.Health { return healthyHost() },
+		GuardStatus: guard,
+	})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}

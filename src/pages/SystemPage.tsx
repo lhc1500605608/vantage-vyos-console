@@ -37,6 +37,7 @@ import { useDocumentTitle } from '../components/AppShell';
 import { cx, formatCount, formatDateTime, formatTime, formatUptime, roleLabel } from '../lib/format';
 import { HostHealthDetails, formatBytePair } from '../components/hostHealth';
 import { AlertsOpsPanel } from '../components/AlertsOpsPanel';
+import { BackupCliCard } from '../components/BackupCliCard';
 import type { AuditLogEntry, SystemData } from '../../shared/types';
 import '../styles/secondary.css';
 
@@ -330,6 +331,9 @@ export function SystemPage() {
               refreshToken={alertsRefreshToken}
             />
           )}
+
+          {/* Admin-only read-only CLI reference for encrypted backups (B1/B2): static text, no API call. */}
+          {isAdmin && <BackupCliCard />}
 
           <section className="card system-log-card">
             <div className="system-log-head">
