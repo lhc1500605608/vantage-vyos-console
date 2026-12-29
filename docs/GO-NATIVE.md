@@ -135,6 +135,10 @@ sh install-on-vyos.sh /path/to/staging
 - **网页体验**：Docker 商店新增“镜像仓库搜索”区，默认展示 `nginx` 热门结果，可搜索任意公开关键词/社区仓库并加载更多；卡片显示官方/自动构建标识、描述、拉取量、星标。管理员选镜像后看到真实标签列表、镜像大小、更新日、支持架构、Digest，并可添加多端口、隐藏输入的环境变量及命名卷，再提交拉取安装。非管理员只能浏览，引擎不可用或无 Podman 能力时按钮禁用/页面隐藏。样式沿用中性纯色、细边框、小圆角 Lucide 图标。
 - **实测（2026-12-28，本机重启的新 Go Demo + Chrome）**：实际访问 Docker Hub，`nginx` 首批返回12个仓库，搜索 `redis` 返回官方 `library/redis`、拉取量/星标等；打开详情返回40个标签，默认 `latest`，展示大小56.2MB及架构/Digest。通过界面为 `library/redis:latest` 填实例 `registry-redis-e2e`、端口 `127.0.0.1:16379→6379/tcp`、环境变量 `REDIS_PASSWORD`（密码框输入）和命名卷 `vantage-registry-redis-e2e-data→/data`，提交成功后已安装列表新增 `redis @registry-redis-e2e`，CPU/内存/端口/卷正确，API返回的 settings 为空且响应无测试密码；页面零错误。该 UI 实测运行在 **Demo 模拟引擎**；真实 Podman 的本机拉取/创建路径复用既有已实测后端与 Compose/模板安装机制，本次未部署生产，也未声称已在上述物理生产机完成真实拉取。脱敏验收截图：[仓库搜索结果](screenshots/registry-search.png)、[标签及安装配置](screenshots/registry-install-form.png)、[安装完成后的实例卡片](screenshots/registry-installed.png)（密码为隐藏输入，无真实凭据）。可选 live 配置下若外网无法直连 Docker Hub，可配置 HTTPS 兼容代理或暂不启用容器功能，核心服务不受影响。
 
+### 5.3 可验证加密备份（vantage-ctl backup）
+
+第二轮运维闭环新增 `vantage-ctl backup create/verify/restore`：把 guardd 原生 `lkg-*.boot` 快照（或 `--snapshot` 指定保留快照）加密封装为自包含文件（`VNGBKUP1`，AES-256-GCM，scrypt salt/nonce，头部作为 AAD，内嵌源 fingerprint）；`--passphrase-file` 优先（root 0600 普通文件，`-` 读 stdin），其次 `VANTAGE_BACKUP_PASSPHRASE`，交互终端无回显提示；不支持明文口令参数。`verify` 仅内存校验、不需要 root、不写文件。`restore` 要求 Linux root + `--yes` + guardd 非活跃（WAL 无活跃事务、admin socket 不应答），恢复前自动把当前运行配置保存为原生紧急快照（优先 guardd Store 的 `tx-pre-restore-*.boot`，否则 root-only `backup-emergency/` 文件），暂存解密目标仅为 vbash `load`（0600/0700，用后即删），顺序为 `LoadCommit → 实时指纹核对 → Confirm → Save`，指纹不匹配绝不确认备份并尝试从紧急快照自动恢复；成功后不修改 guardd LKG/WAL。备份文件可由 `scp/rsync/rclone`/对象存储客户端直接离机复制，不内置云 SDK。完整命令、文件格式、失败语义、留存/校验/异地建议与安全边界见 [ENCRYPTED-BACKUP.md](ENCRYPTED-BACKUP.md)。真实 VyOS 上的 `backup restore` 尚未在真实路由器执行，仅由 fake backend 测试与 Linux 交叉编译覆盖；升级/大改前应在隔离实验环境做恢复演练。
+
 ## 6. 明确边界与未冒称完成项
 
 - **MemoryMax 偏差**：为真实 `vbash` 子进程 cgroup 计费，guardd unit最终128M而非32M；常驻 RSS 远低于限制。API soft limit从64M降到32M并加GOGC50以达总RSS红线。数值均来自此1GB隔离VM，不同 VyOS/kernel/负载须复测。

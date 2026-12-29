@@ -66,6 +66,177 @@ type RegistryConfig struct {
 	TimeoutMs int
 }
 
+// AlertsConfig configures the outbound alert webhook. Only root-writable API
+// environment variables feed it; the webhook URL is never user-controlled.
+// WebhookSecret is optional and must never be returned by any API or log.
+type AlertsConfig struct {
+	WebhookURL       string
+	WebhookSecret    string
+	MinSeverity      string
+	MemoryPercent    float64
+	DiskPercent      float64
+	TemperatureC     float64
+	CooldownSeconds  int
+	TimeoutMs        int
+	IntervalSeconds  int
+	RetryBaseSeconds int
+	RetryMaxSeconds  int
+	MaxAttempts      int
+	Instance         string
+}
+
+// DefaultAlertsConfig returns the documented alert defaults: disabled webhook,
+// warning minimum severity, 90% memory/disk, 80C temperature, 15 minute cooldown.
+func DefaultAlertsConfig() AlertsConfig {
+	return AlertsConfig{
+		MinSeverity:      "warning",
+		MemoryPercent:    90,
+		DiskPercent:      90,
+		TemperatureC:     80,
+		CooldownSeconds:  900,
+		TimeoutMs:        5000,
+		IntervalSeconds:  60,
+		RetryBaseSeconds: 5,
+		RetryMaxSeconds:  300,
+		MaxAttempts:      8,
+	}
+}
+
+// Configured reports whether an outbound webhook URL is set.
+func (c AlertsConfig) Configured() bool { return strings.TrimSpace(c.WebhookURL) != "" }
+
+// Validate checks alert configuration bounds and webhook URL safety. HTTPS is
+// required except for loopback hosts, which are allowed HTTP for local tests.
+func (c AlertsConfig) Validate() error {
+	switch c.MinSeverity {
+	case "info", "warning", "critical":
+	default:
+		return errors.New("ALERT_MIN_SEVERITY 仅支持 info、warning 或 critical。")
+	}
+	if c.MemoryPercent <= 0 || c.MemoryPercent > 100 {
+		return errors.New("ALERT_MEMORY_PERCENT 必须在 1–100 之间。")
+	}
+	if c.DiskPercent <= 0 || c.DiskPercent > 100 {
+		return errors.New("ALERT_DISK_PERCENT 必须在 1–100 之间。")
+	}
+	if c.TemperatureC <= 0 || c.TemperatureC > 200 {
+		return errors.New("ALERT_TEMP_C 必须在 1–200 之间。")
+	}
+	if c.CooldownSeconds < 0 || c.CooldownSeconds > 86400 {
+		return errors.New("ALERT_COOLDOWN_SECONDS 必须在 0–86400 之间。")
+	}
+	if c.TimeoutMs < 500 || c.TimeoutMs > 30000 {
+		return errors.New("ALERT_TIMEOUT_MS 必须在 500–30000 之间。")
+	}
+	if c.IntervalSeconds < 5 || c.IntervalSeconds > 3600 {
+		return errors.New("ALERT_INTERVAL_SECONDS 必须在 5–3600 之间。")
+	}
+	if c.RetryBaseSeconds < 1 || c.RetryBaseSeconds > 300 {
+		return errors.New("ALERT_RETRY_BASE_SECONDS 必须在 1–300 之间。")
+	}
+	if c.RetryMaxSeconds < c.RetryBaseSeconds || c.RetryMaxSeconds > 3600 {
+		return errors.New("ALERT_RETRY_MAX_SECONDS 必须不小于 ALERT_RETRY_BASE_SECONDS 且不超过 3600。")
+	}
+	if c.MaxAttempts < 1 || c.MaxAttempts > 50 {
+		return errors.New("ALERT_MAX_ATTEMPTS 必须在 1–50 之间。")
+	}
+	rawURL := strings.TrimSpace(c.WebhookURL)
+	if rawURL == "" {
+		return nil
+	}
+	if len(rawURL) > 2048 {
+		return errors.New("ALERT_WEBHOOK_URL 过长。")
+	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil || parsed.Host == "" || parsed.Hostname() == "" {
+		return errors.New("ALERT_WEBHOOK_URL 不是有效的 URL。")
+	}
+	if parsed.User != nil {
+		return errors.New("ALERT_WEBHOOK_URL 不得包含用户名或密码，请使用请求签名或查询凭据。")
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "https":
+	case "http":
+		if !isLoopbackHost(parsed.Hostname()) {
+			return errors.New("ALERT_WEBHOOK_URL 必须使用 https://（仅回环地址允许 http:// 用于本地测试）。")
+		}
+	default:
+		return errors.New("ALERT_WEBHOOK_URL 仅支持 https://（回环地址允许 http://）。")
+	}
+	return nil
+}
+
+func parseAlertsConfig(env func(string) string) (AlertsConfig, error) {
+	cfg := DefaultAlertsConfig()
+	cfg.WebhookURL = strings.TrimSpace(env("ALERT_WEBHOOK_URL"))
+	cfg.WebhookSecret = strings.TrimSpace(env("ALERT_WEBHOOK_SECRET"))
+	cfg.Instance = strings.TrimSpace(env("ALERT_INSTANCE"))
+	if raw := strings.ToLower(strings.TrimSpace(env("ALERT_MIN_SEVERITY"))); raw != "" {
+		cfg.MinSeverity = raw
+	}
+	parseFloat := func(name string, dst *float64, low, high float64) error {
+		raw := strings.TrimSpace(env(name))
+		if raw == "" {
+			return nil
+		}
+		value, err := strconv.ParseFloat(raw, 64)
+		if err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
+			return fmt.Errorf("%s 必须是数字。", name)
+		}
+		if value < low || value > high {
+			return fmt.Errorf("%s 超出允许范围（%.0f–%.0f）。", name, low, high)
+		}
+		*dst = value
+		return nil
+	}
+	parseInt := func(name string, dst *int, low, high int) error {
+		raw := strings.TrimSpace(env(name))
+		if raw == "" {
+			return nil
+		}
+		value, err := strconv.Atoi(raw)
+		if err != nil {
+			return fmt.Errorf("%s 必须是整数。", name)
+		}
+		if value < low || value > high {
+			return fmt.Errorf("%s 超出允许范围（%d–%d）。", name, low, high)
+		}
+		*dst = value
+		return nil
+	}
+	if err := parseFloat("ALERT_MEMORY_PERCENT", &cfg.MemoryPercent, 1, 100); err != nil {
+		return AlertsConfig{}, err
+	}
+	if err := parseFloat("ALERT_DISK_PERCENT", &cfg.DiskPercent, 1, 100); err != nil {
+		return AlertsConfig{}, err
+	}
+	if err := parseFloat("ALERT_TEMP_C", &cfg.TemperatureC, 1, 200); err != nil {
+		return AlertsConfig{}, err
+	}
+	if err := parseInt("ALERT_COOLDOWN_SECONDS", &cfg.CooldownSeconds, 0, 86400); err != nil {
+		return AlertsConfig{}, err
+	}
+	if err := parseInt("ALERT_TIMEOUT_MS", &cfg.TimeoutMs, 500, 30000); err != nil {
+		return AlertsConfig{}, err
+	}
+	if err := parseInt("ALERT_INTERVAL_SECONDS", &cfg.IntervalSeconds, 5, 3600); err != nil {
+		return AlertsConfig{}, err
+	}
+	if err := parseInt("ALERT_RETRY_BASE_SECONDS", &cfg.RetryBaseSeconds, 1, 300); err != nil {
+		return AlertsConfig{}, err
+	}
+	if err := parseInt("ALERT_RETRY_MAX_SECONDS", &cfg.RetryMaxSeconds, cfg.RetryBaseSeconds, 3600); err != nil {
+		return AlertsConfig{}, err
+	}
+	if err := parseInt("ALERT_MAX_ATTEMPTS", &cfg.MaxAttempts, 1, 50); err != nil {
+		return AlertsConfig{}, err
+	}
+	if err := cfg.Validate(); err != nil {
+		return AlertsConfig{}, err
+	}
+	return cfg, nil
+}
+
 type Config struct {
 	Mode                      model.OperatingMode
 	Product                   string
@@ -99,6 +270,7 @@ type Config struct {
 	Tailscale                 TailscaleConfig
 	Containers                ContainersConfig
 	Registry                  RegistryConfig
+	Alerts                    AlertsConfig
 }
 
 func (c *Config) IsDemo() bool { return c.Mode == model.ModeDemo }
@@ -330,6 +502,10 @@ func load(get func(string) (string, bool), getenv func(string) string) (Config, 
 	if err != nil {
 		return Config{}, err
 	}
+	alertsCfg, err := parseAlertsConfig(env)
+	if err != nil {
+		return Config{}, err
+	}
 
 	cfg := Config{
 		Mode:                      mode,
@@ -383,9 +559,13 @@ func load(get func(string) (string, bool), getenv func(string) string) (Config, 
 			DefaultBindIP:    defaultBindIP,
 		},
 		Registry: RegistryConfig{APIURL: registryURL, TimeoutMs: registryTimeout},
+		Alerts:   alertsCfg,
 	}
 	if cfg.Mode != model.ModeLive {
 		cfg.Containers.Host = ""
+	}
+	if cfg.Alerts.Instance == "" {
+		cfg.Alerts.Instance = cfg.Vyos.Site
 	}
 	return cfg, nil
 }

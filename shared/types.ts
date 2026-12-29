@@ -813,6 +813,99 @@ export interface AuditSettings {
   };
 }
 
+// ── Production ops alerts (admin-only, A1 Go backend) ───────────────────────
+
+/** Redacted outbound alert channel. url is always scheme://host/… — never path/query tokens or secrets. */
+export interface AlertChannelView {
+  type: string;
+  scheme: string;
+  host: string;
+  url: string;
+  signing: boolean;
+  hasQuery: boolean;
+}
+
+export interface AlertThresholds {
+  memoryPercent: number;
+  diskPercent: number;
+  temperatureC: number;
+}
+
+export interface AlertRetryPolicy {
+  baseSeconds: number;
+  maxSeconds: number;
+  maxAttempts: number;
+}
+
+export type AlertSeverity = 'info' | 'warning' | 'critical' | string;
+export type AlertDeliveryStatus = 'pending' | 'delivered' | 'failed' | string;
+
+export interface AlertActiveCondition {
+  key: string;
+  severity: AlertSeverity;
+  title: string;
+  message: string;
+  activeSince: number | null;
+  lastNotifiedAt: number | null;
+  lastEventId: string | null;
+  notified: boolean;
+}
+
+export interface AlertDelivery {
+  eventId: string;
+  event: string;
+  severity: AlertSeverity;
+  title: string;
+  message: string;
+  status: AlertDeliveryStatus;
+  attempts: number;
+  lastError: string | null;
+  httpStatus: number | null;
+  createdAt: number;
+  attemptedAt: number | null;
+  deliveredAt: number | null;
+  nextAttemptAt: number | null;
+}
+
+/** GET /api/alerts/status and POST /api/alerts/check response. */
+export interface AlertStatusView {
+  enabled: boolean;
+  configured: boolean;
+  channel: AlertChannelView;
+  minSeverity: AlertSeverity;
+  thresholds: AlertThresholds;
+  cooldownSeconds: number;
+  timeoutMs: number;
+  intervalSeconds: number;
+  retry: AlertRetryPolicy;
+  instance: string;
+  hostname: string;
+  activeConditions: AlertActiveCondition[];
+  recentDeliveries: AlertDelivery[];
+  queue: { pending: number; failed: number };
+  lastCheckAt: number | null;
+  workerRunning: boolean;
+  signals: {
+    guarddStatusReadable: boolean;
+    sources: string[];
+    note: string;
+  };
+}
+
+/** POST /api/alerts/test response (HTTP 200 even when delivery failed; 503 when not configured). */
+export interface AlertTestResult {
+  ok: boolean;
+  delivered: boolean;
+  eventId: string;
+  event: string;
+  severity: AlertSeverity;
+  status: AlertDeliveryStatus;
+  attempts: number;
+  lastError: string | null;
+  httpStatus: number | null;
+  createdAt: number;
+}
+
 // ── Configuration changes ───────────────────────────────────────────────────
 
 export type ChangeStatus = 'staged' | 'pending_confirm' | 'applied' | 'discarded' | 'reverted';

@@ -18,16 +18,20 @@ import (
 const version = "1.0.0-phase1"
 
 type cliOptions struct {
-	direct     bool
-	noColor    bool
-	version    bool
-	help       bool
-	yes        bool
-	socket     string
-	stateDir   string
-	iface      string
-	ports      string
-	positional []string
+	direct         bool
+	noColor        bool
+	version        bool
+	help           bool
+	yes            bool
+	force          bool
+	socket         string
+	stateDir       string
+	iface          string
+	ports          string
+	output         string
+	snapshot       string
+	passphraseFile string
+	positional     []string
 }
 
 func asciiCLI(raw string) string {
@@ -87,7 +91,7 @@ func parseCLI(args []string) (cliOptions, error) {
 			return args[i], nil
 		}
 		switch name {
-		case "--direct", "--no-color", "--yes", "--version", "--help":
+		case "--direct", "--no-color", "--yes", "--force", "--version", "--help":
 			enabled := true
 			if hasValue {
 				parsed, err := parseBoolFlag(name, value)
@@ -103,11 +107,33 @@ func parseCLI(args []string) (cliOptions, error) {
 				opts.noColor = enabled
 			case "--yes":
 				opts.yes = enabled
+			case "--force":
+				opts.force = enabled
 			case "--version":
 				opts.version = enabled
 			case "--help":
 				opts.help = enabled
 			}
+		case "--passphrase", "--password", "--pass", "--backup-passphrase":
+			return opts, fmt.Errorf("%s is not accepted: plaintext passphrases on the command line are insecure; use --passphrase-file PATH (root-owned 0600 file) or the VANTAGE_BACKUP_PASSPHRASE environment variable", name)
+		case "--output":
+			v, err := nextValue()
+			if err != nil {
+				return opts, err
+			}
+			opts.output = v
+		case "--snapshot":
+			v, err := nextValue()
+			if err != nil {
+				return opts, err
+			}
+			opts.snapshot = v
+		case "--passphrase-file":
+			v, err := nextValue()
+			if err != nil {
+				return opts, err
+			}
+			opts.passphraseFile = v
 		case "--socket":
 			v, err := nextValue()
 			if err != nil {
@@ -178,14 +204,32 @@ func usageText() string {
 		"  vantage-ctl diag ping <host>",
 		"  vantage-ctl diag traceroute <host> | diag tcp <host> <port> | diag dns <host>",
 		"  vantage-ctl diag routes | diag listen",
+		"  vantage-ctl backup create --output FILE [--snapshot NAME] [--passphrase-file PATH] [--state-dir DIR] [--force]",
+		"  vantage-ctl backup verify FILE [--passphrase-file PATH]",
+		"  vantage-ctl backup restore FILE --yes [--passphrase-file PATH] [--state-dir DIR] [--socket PATH]",
+		"  vantage-ctl backup help",
 		"",
 		"  --version       print version and exit",
 		"  --help          show this help",
-		"  --yes           non-interactive confirmation for rollback / restore-lkg",
+		"  --yes           non-interactive confirmation for rollback / restore-lkg / backup restore",
 		"  --direct        offline rescue using local snapshots, /proc and vbash (root for writes)",
 		"  --no-color      disable ANSI color (the console is monochrome ASCII by default)",
 		"  --socket PATH   guardd admin socket (default /run/vantage/guardd-admin.sock)",
 		"  --state-dir DIR guardd state directory (default /config/vantage/guardd)",
+		"  --output FILE   backup create: encrypted backup file to write (mode 0600, atomic)",
+		"  --snapshot NAME backup create: retained LKG snapshot name (default: latest LKG)",
+		"  --passphrase-file PATH",
+		"                  backup commands: read the passphrase from a regular root-owned 0600 file;",
+		"                  '-' reads one line from stdin. The VANTAGE_BACKUP_PASSPHRASE environment",
+		"                  variable is used when the flag is absent; on a terminal the CLI prompts",
+		"                  without echo. Plaintext passphrase arguments are rejected.",
+		"  --force         backup create: overwrite an existing output file",
+		"",
+		"  backup create   encrypts a native VyOS config snapshot; the passphrase is separate from the file.",
+		"  backup verify   decrypts/authenticates in memory only; writes nothing, changes nothing.",
+		"  backup restore  root + offline guardd only; keeps a native emergency snapshot, then",
+		"                  LoadCommit -> live fingerprint check -> confirm -> save.",
+		"                  Run 'vantage-ctl backup help' for details and offsite copy guidance.",
 		"",
 		"TUI VIEWS: 1 Status & Fallback, 2 Snapshots, 3 Rescue, 4 Diagnostics, q Quit",
 	}, "\n")
@@ -472,6 +516,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return runRestoreLKG(restoreCtx, cfg, opts, stdout, stderr)
 	case "diag", "diagnose":
 		return runDiagCLI(ctx, rest, stdout, stderr)
+	case "backup":
+		return runBackupCLI(ctx, cfg, opts, rest, stdout, stderr)
 	case "help":
 		fmt.Fprintln(stdout, usageText())
 		return 0

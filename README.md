@@ -10,6 +10,8 @@
 
 > **生产加固第一波（2026-12-29）**：防火墙规则现无损表达/保护入站接口、连接状态、限速、ICMP及只读IPv6；不能安全重建的现有规则整条锁定只读，伪造编辑也会被后端拒绝。live 接口/内核双栈路由/主机健康（内存、磁盘、温度、EDAC、systemd）、Kea活动租约、ARP/邻居终端与DNS实测已接入，缺失值明确显示未采集；演示模式与旧字段保持兼容。详见 [生产第一波验收记录](docs/PRODUCTION-WAVE1.md)。
 
+> **生产运维第二波（2026-12-29）**：新增可选 HTTPS Webhook 外发告警（HMAC签名、SQLite持久重试/冷却、主机内存/磁盘/温度/EDAC阈值、变更失败/回滚信号、管理员状态/测试/立即采样与系统页运维卡片）；新增纯ASCII `vantage-ctl backup create/verify/restore`，对原生LKG配置做AES-256-GCM+scrypt可验证加密、防篡改、安全离线恢复与紧急快照。告警默认关闭、通过root env配置；备份离机由管理员用现有文件工具完成，真实VyOS恢复仍待隔离VM演练。详见 [第二波验收记录](docs/PRODUCTION-WAVE2.md) 与 [加密备份手册](docs/ENCRYPTED-BACKUP.md)。
+
 ![Vantage 概览](docs/screenshots/overview-light.png)
 
 ## 目录

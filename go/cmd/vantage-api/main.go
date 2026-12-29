@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"vantage/internal/alerts"
 	"vantage/internal/apps"
 	"vantage/internal/config"
 	"vantage/internal/httpapi"
@@ -58,6 +59,14 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	// Outbound alerts: persistent webhook delivery, host thresholds and
+	// change/rollback signals. The worker stops with ctx and Close waits for it.
+	alertsModule, err := alerts.NewModule(ctx, srv)
+	if err != nil {
+		log.Fatalf("[vantage] alert registration failed: %v", err)
+	}
+	defer alertsModule.Close()
 
 	// Periodic maintenance: bound audit retention, drop expired MFA/WebAuthn state, re-tighten DB files.
 	maintenanceDone := make(chan struct{})
@@ -103,6 +112,7 @@ func main() {
 		_ = httpServer.Close()
 		_ = srv.Close()
 		stop()
+		alertsModule.Close()
 		<-maintenanceDone
 		os.Exit(1)
 	}

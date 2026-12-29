@@ -36,6 +36,7 @@ import { useToast } from '../context/ToastContext';
 import { useDocumentTitle } from '../components/AppShell';
 import { cx, formatCount, formatDateTime, formatTime, formatUptime, roleLabel } from '../lib/format';
 import { HostHealthDetails, formatBytePair } from '../components/hostHealth';
+import { AlertsOpsPanel } from '../components/AlertsOpsPanel';
 import type { AuditLogEntry, SystemData } from '../../shared/types';
 import '../styles/secondary.css';
 
@@ -91,12 +92,14 @@ function actionTone(action: string, result: AuditLogEntry['result']): string {
 
 export function SystemPage() {
   useDocumentTitle('系统与变更');
-  const { user, mode } = useAuth();
+  const { user, mode, meta } = useAuth();
   const isAdmin = isAdminRole(user?.role);
   const changes = useChanges();
   const toast = useToast();
   const [tab, setTab] = useState<'audit' | 'config'>('audit');
   const [auditPage, setAuditPage] = useState(1);
+  // Bumped by the page-level Refresh button so the admin-only alert panel reloads with the rest of the page.
+  const [alertsRefreshToken, setAlertsRefreshToken] = useState(0);
   const system = useApi<SystemData>('/system');
   const auditLog = useApi<AuditLogPage>(isAdmin ? `/admin/audit?page=${auditPage}&pageSize=10` : null);
   const config = useApi<ConfigText>(isAdmin && tab === 'config' ? '/config/running' : null);
@@ -106,7 +109,10 @@ export function SystemPage() {
 
   const refreshAll = () => {
     system.refetch();
-    if (isAdmin) auditLog.refetch();
+    if (isAdmin) {
+      auditLog.refetch();
+      setAlertsRefreshToken((value) => value + 1);
+    }
     if (isAdmin && tab === 'config') config.refetch();
     void changes.refresh();
   };
@@ -315,6 +321,15 @@ export function SystemPage() {
               <strong>{data.storage.confirmSeconds}<small> 秒</small></strong>
             </span>
           </section>
+
+          {/* Admin-only production ops alerts: independent card, never inside .system-log-head tabs.
+              The legacy Node backend omits meta.features, so the panel does not issue guaranteed 404s there. */}
+          {isAdmin && (
+            <AlertsOpsPanel
+              backendSupportsAlerts={Boolean(meta?.features)}
+              refreshToken={alertsRefreshToken}
+            />
+          )}
 
           <section className="card system-log-card">
             <div className="system-log-head">
