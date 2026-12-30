@@ -1656,8 +1656,10 @@ export interface WanSession {
   hasPasswordConfigured: boolean;
   authRedacted: boolean;
   defaultRoute: string | null;
+  defaultRouteDistance?: number | null;
   mtu: number | null;
   dialOnDemandSeconds: number | null;
+  holdoffSeconds?: number | null;
   ipv6Enabled: boolean | null;
   configuredIPv4: string[];
   configuredIPv6: string[];

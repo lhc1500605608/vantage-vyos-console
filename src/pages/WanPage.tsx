@@ -41,7 +41,7 @@ function countText(value: number | null | undefined): string {
 }
 
 function dialModeText(seconds: number | null | undefined): string {
-  if (seconds === null || seconds === undefined) return '常在线 · 未配置 dial-on-demand';
+  if (seconds === null || seconds === undefined) return '常在线（默认持续拨号）';
   if (seconds === 0) return '按需拨号 · 未设空闲超时';
   return `按需拨号 · 空闲 ${seconds} 秒`;
 }
@@ -53,8 +53,8 @@ function ipv6Text(enabled: boolean | null | undefined): string {
 
 function defaultRouteText(defaultRoute: string | null | undefined): string {
   if (defaultRoute === null || defaultRoute === undefined || defaultRoute === '') return '未配置';
-  if (defaultRoute === 'auto') return 'auto（自动）';
-  if (defaultRoute === 'none') return 'none（不安装）';
+  if (defaultRoute === 'auto') return '自动安装（VyOS 默认）';
+  if (defaultRoute === 'none') return '不安装（no-default-route）';
   return defaultRoute;
 }
 
@@ -222,7 +222,8 @@ function WanSessionCard({ session }: { session: WanSession }) {
           <div><dt>MTU</dt><dd className="mono">{mtu}</dd></div>
           <div><dt>拨号模式</dt><dd>{dialModeText(session.dialOnDemandSeconds)}</dd></div>
           <div><dt>IPv6 配置</dt><dd>{ipv6Text(session.ipv6Enabled)}</dd></div>
-          <div><dt>默认路由配置</dt><dd className="mono">{defaultRouteText(session.defaultRoute)}</dd></div>
+          <div><dt>默认路由配置</dt><dd className="mono">{defaultRouteText(session.defaultRoute)}{session.defaultRouteDistance != null ? ` · distance ${session.defaultRouteDistance}` : ''}</dd></div>
+          {session.holdoffSeconds != null && <div><dt>断线重拨等待</dt><dd className="mono">{session.holdoffSeconds} 秒（holdoff）</dd></div>}
           <div>
             <dt>认证配置</dt>
             <dd>

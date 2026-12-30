@@ -85,8 +85,10 @@ type WanSession struct {
 	HasPasswordConfigured bool       `json:"hasPasswordConfigured"`
 	AuthRedacted          bool       `json:"authRedacted"`
 	DefaultRoute          *string    `json:"defaultRoute"`
+	DefaultRouteDistance  *int       `json:"defaultRouteDistance"`
 	MTU                   *int       `json:"mtu"`
 	DialOnDemandSeconds   *int       `json:"dialOnDemandSeconds"`
+	HoldoffSeconds        *int       `json:"holdoffSeconds"`
 	IPv6Enabled           *bool      `json:"ipv6Enabled"`
 	ConfiguredIPv4        []string   `json:"configuredIPv4"`
 	ConfiguredIPv6        []string   `json:"configuredIPv6"`
@@ -174,8 +176,10 @@ func parsePppoeSessions(config configMap) []WanSession {
 			HasPasswordConfigured: pppoeCredentialConfigured(auth, "password", "encrypted-password"),
 			AuthRedacted:          true,
 			DefaultRoute:          pppoeDefaultRoute(node),
+			DefaultRouteDistance:  pppoeNonNegativeInt(node["default-route-distance"]),
 			MTU:                   pppoePositiveInt(node["mtu"]),
 			DialOnDemandSeconds:   pppoeDialOnDemandSeconds(node),
+			HoldoffSeconds:        pppoePositiveInt(node["holdoff"]),
 			IPv6Enabled:           pppoeIPv6Enabled(node),
 			ConfiguredIPv4:        ipv4,
 			ConfiguredIPv6:        ipv6,
@@ -213,9 +217,15 @@ func pppoeCredentialConfigured(auth configMap, keys ...string) bool {
 }
 
 func pppoeDefaultRoute(node configMap) *string {
+	// Current VyOS (1.4+/rolling) installs the peer default route by default and
+	// expresses suppression as a valueless no-default-route flag. Older configs
+	// used default-route auto|force|none; support both without rewriting either.
+	if has(node, "no-default-route") {
+		return changes.Ptr("none")
+	}
 	raw, ok := node["default-route"]
 	if !ok || raw == nil {
-		return nil
+		return changes.Ptr("auto")
 	}
 	switch value := raw.(type) {
 	case map[string]any:
@@ -250,7 +260,27 @@ func pppoePositiveInt(raw any) *int {
 	return &value
 }
 
+func pppoeNonNegativeInt(raw any) *int {
+	text := asString(raw)
+	if text == nil {
+		return nil
+	}
+	value, err := strconv.Atoi(strings.TrimSpace(*text))
+	if err != nil || value < 0 {
+		return nil
+	}
+	return &value
+}
+
 func pppoeDialOnDemandSeconds(node configMap) *int {
+	// Rolling syntax: connect-on-demand flag with optional idle-timeout value.
+	// Legacy syntax carried the interval on dial-on-demand itself.
+	if _, ok := node["connect-on-demand"]; ok {
+		if idle := pppoeNonNegativeInt(node["idle-timeout"]); idle != nil {
+			return idle
+		}
+		return changes.Ptr(0)
+	}
 	raw, ok := node["dial-on-demand"]
 	if !ok || raw == nil {
 		return nil
@@ -308,6 +338,18 @@ func pppoeIPv6Enabled(node configMap) *bool {
 				return changes.Ptr(parsed)
 			}
 			return changes.Ptr(true)
+		}
+		// Rolling syntax enables IPv6 with ipv6 address autoconf and/or
+		// dhcpv6-options rather than the legacy ipv6 enable flag.
+		if address, ok := value["address"]; ok && address != nil {
+			if inner, isMap := address.(map[string]any); !isMap || len(inner) > 0 {
+				return changes.Ptr(true)
+			}
+		}
+		if options, ok := value["dhcpv6-options"]; ok && options != nil {
+			if inner, isMap := options.(map[string]any); !isMap || len(inner) > 0 {
+				return changes.Ptr(true)
+			}
 		}
 		return nil
 	case bool:

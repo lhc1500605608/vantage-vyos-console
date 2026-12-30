@@ -18,6 +18,7 @@
 - `summary` 汇总总数/启用/已连接/未连接/多WAN；默认出口IPv4/IPv6由真实内核默认路由dev推导，多WAN为启用PPPoE≥2或内核默认多出口。
 - Demo返回空会话/未建模说明，不伪造多拨；旧Node无此API。
 - 8项新测试覆盖生产形态双PPPoE（动态IPv4+IPv6、脱敏密码、禁用、多默认出口、无facts）等；router与全量Go测试通过。
+- **新旧 VyOS PPPoE 语法兼容修正**：对照 VyOS rolling 官方文档后补齐当前语法 `authentication username/password`、`no-default-route`（默认自动安装）、`default-route-distance`、`connect-on-demand`+`idle-timeout`、`holdoff`、`ipv6 address autoconf`；同时保留早期 `default-route auto|force|none`、`dial-on-demand <seconds>`、旧 `authentication user/password` fixture兼容。新增 rolling+legacy双语法测试并验证无凭据泄漏；WAN页展示续拨等待/路由distance与更准确的默认/按需拨号说明。该解析适配不执行任何拨号或配置写入。
 
 **尚未实现写入**：多拨会话新建/编辑/启停、自动重拨配置、策略路由/多线负载写入、线路健康测试目标/阈值、主备切换、按域名/应用分流。本轮是安全观测底座，不把规划能力说成已经可用。
 

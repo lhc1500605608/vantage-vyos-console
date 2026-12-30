@@ -164,6 +164,55 @@ func TestParsePppoeSessionsProductionShape(t *testing.T) {
 	}
 }
 
+func TestParsePppoeRollingSyntaxAndLegacyCompat(t *testing.T) {
+	const rolling = `{"interfaces":{"pppoe":{
+		"pppoe2":{"description":"dial on demand","source-interface":"eth1","mtu":"1492","connect-on-demand":{},"idle-timeout":"120","holdoff":"45","no-default-route":{},"ipv6":{"address":{"autoconf":{}}},"authentication":{"username":"rolling-user-secret","password":"rolling-pass-secret"}},
+		"pppoe3":{"description":"persistent default","source-interface":"eth1","default-route-distance":"220","holdoff":"15","authentication":{"username":"second-user-secret","password":"second-pass-secret"}}
+	}}}`
+	sessions := parsePppoeSessions(decodeTestConfig(t, rolling))
+	if len(sessions) != 2 {
+		t.Fatalf("sessions=%d", len(sessions))
+	}
+	p2, p3 := sessions[0], sessions[1]
+	if p2.Name != "pppoe2" || p2.DefaultRoute == nil || *p2.DefaultRoute != "none" {
+		t.Fatalf("rolling no-default-route not modeled: %+v", p2)
+	}
+	if p2.DialOnDemandSeconds == nil || *p2.DialOnDemandSeconds != 120 || p2.HoldoffSeconds == nil || *p2.HoldoffSeconds != 45 {
+		t.Fatalf("rolling on-demand/idle/holdoff not modeled: %+v", p2)
+	}
+	if p2.DefaultRouteDistance != nil || p2.IPv6Enabled == nil || !*p2.IPv6Enabled {
+		t.Fatalf("rolling no-default-route distance/ipv6 mismatch: %+v", p2)
+	}
+	if !p2.HasUsername || !p2.HasPasswordConfigured {
+		t.Fatalf("rolling authentication username/password flags missing: %+v", p2)
+	}
+	if p3.DefaultRoute == nil || *p3.DefaultRoute != "auto" || p3.DefaultRouteDistance == nil || *p3.DefaultRouteDistance != 220 {
+		t.Fatalf("rolling default route/distance mismatch: %+v", p3)
+	}
+	if p3.DialOnDemandSeconds != nil || p3.HoldoffSeconds == nil || *p3.HoldoffSeconds != 15 {
+		t.Fatalf("rolling persistent/holdoff mismatch: %+v", p3)
+	}
+	for _, forbidden := range []string{"rolling-user-secret", "rolling-pass-secret", "second-user-secret", "second-pass-secret"} {
+		if strings.Contains(mustJSON(t, sessions), forbidden) {
+			t.Fatalf("rolling WAN model leaked credential %q", forbidden)
+		}
+	}
+	// Legacy default-route/dial-on-demand fixture remains supported.
+	legacy := parsePppoeSessions(decodeTestConfig(t, wanProductionConfigJSON))
+	if len(legacy) != 2 || legacy[0].DefaultRoute == nil || *legacy[0].DefaultRoute != "auto" || legacy[0].DialOnDemandSeconds == nil || *legacy[0].DialOnDemandSeconds != 60 {
+		t.Fatalf("legacy fixture compatibility regressed: %+v", legacy)
+	}
+}
+
+func mustJSON(t *testing.T, v any) string {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
 func TestLiveWanProductionTopology(t *testing.T) {
 	live := wanLiveForTest(t, wanProductionConfigJSON, nil)
 	data, err := live.Wan(context.Background())
@@ -335,7 +384,7 @@ func TestWanHTTPJSONNeverLeaksSensitiveValues(t *testing.T) {
 	allowedSession := map[string]bool{
 		"name": true, "kind": true, "description": true, "enabled": true, "sourceInterface": true,
 		"hasUsername": true, "hasPasswordConfigured": true, "authRedacted": true, "defaultRoute": true,
-		"mtu": true, "dialOnDemandSeconds": true, "ipv6Enabled": true, "configuredIPv4": true,
+		"mtu": true, "dialOnDemandSeconds": true, "holdoffSeconds": true, "defaultRouteDistance": true, "ipv6Enabled": true, "configuredIPv4": true,
 		"configuredIPv6": true, "runtime": true, "defaultEgress": true, "health": true, "reasons": true,
 	}
 	allowedRuntime := map[string]bool{
