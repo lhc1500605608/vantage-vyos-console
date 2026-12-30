@@ -624,6 +624,15 @@ func OperationsForAction(action Action, dialect OperationDialect) ([]VyosOp, err
 			"service", "dhcp-server", "shared-network-name", reservation.NetworkName,
 			"subnet", reservation.Subnet, "static-mapping", reservation.ID,
 		})}, nil
+	case ActPPPoeSessionDelete:
+		var p PPPoeSessionDeletePayload
+		if err := action.Decode(&p); err != nil {
+			return nil, err
+		}
+		if !validPPPoeName(p.Name) {
+			return nil, validationError("输入参数无效：name。")
+		}
+		return []VyosOp{deleteOp([]string{"interfaces", "pppoe", p.Name})}, nil
 	case ActPPPoeSessionCreate:
 		return nil, fmt.Errorf("secret-backed PPPoE create requires apply-time secret resolution")
 	case ActPPPoeSessionEdit:
@@ -899,6 +908,15 @@ func DiffForAction(action Action, dialect OperationDialect) (string, error) {
 		}
 		r := p.Reservation
 		lines = append(lines, "- delete service dhcp-server shared-network-name "+r.NetworkName+" subnet "+r.Subnet+" static-mapping "+r.ID)
+	case ActPPPoeSessionDelete:
+		var p PPPoeSessionDeletePayload
+		if err := action.Decode(&p); err != nil {
+			return "", err
+		}
+		if !validPPPoeName(p.Name) {
+			return "", fmt.Errorf("invalid PPPoE delete action")
+		}
+		lines = append(lines, "- delete interfaces pppoe "+p.Name)
 	case ActPPPoeSessionCreate:
 		var p PPPoeSessionCreatePayload
 		if err := action.Decode(&p); err != nil {

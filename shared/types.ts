@@ -1127,7 +1127,8 @@ export type ChangeInput =
   | { type: 'wireguard.peer.edit'; payload: WireGuardPeerDraft }
   | { type: 'wireguard.peer.delete'; payload: { interface: string; name: string } }
   | { type: 'pppoe.session.edit'; payload: WanSessionEditDraft }
-  | { type: 'pppoe.session.create'; payload: WanSessionCreateDraft };
+  | { type: 'pppoe.session.create'; payload: WanSessionCreateDraft }
+  | { type: 'pppoe.session.delete'; payload: { name: string } };
 
 // ── System / audit trail ────────────────────────────────────────────────────
 

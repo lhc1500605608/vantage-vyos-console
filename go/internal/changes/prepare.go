@@ -1951,6 +1951,37 @@ func prepareTypedChange(ctx *PrepareContext, typ string, payload json.RawMessage
 		action := NewAction(ActDhcpReservationDel, DhcpReservationPayload{Reservation: *reservation})
 		return finish(action, "删除静态地址分配 "+reservation.Hostname, reservation.IP+" · "+reservation.Mac, "low")
 
+	case ActPPPoeSessionDelete:
+		if err := requireKeys(payload, "name"); err != nil {
+			return nil, err
+		}
+		if err := strictFields(payload, "name"); err != nil {
+			return nil, err
+		}
+		var d struct {
+			Name string `json:"name"`
+		}
+		if err := json.Unmarshal(payload, &d); err != nil || !validPPPoeName(strings.TrimSpace(d.Name)) {
+			return nil, validationError("输入参数无效：name。")
+		}
+		name := strings.TrimSpace(d.Name)
+		var existing *PPPoeSessionSettings
+		for i := range ctx.PPPoeSessions {
+			if ctx.PPPoeSessions[i].Name == name {
+				item := ctx.PPPoeSessions[i]
+				existing = &item
+				break
+			}
+		}
+		if existing == nil {
+			return nil, Errorf(404, "NOT_FOUND", "运行配置中未找到 PPPoE 会话 %s。", name)
+		}
+		if existing.Enabled {
+			return nil, Errorf(409, "SESSION_ENABLED", "PPPoE 会话 %s 当前已启用；请先通过受控变更禁用它并确认后再删除，避免直接中断线路。", name)
+		}
+		action := NewAction(ActPPPoeSessionDelete, PPPoeSessionDeletePayload{Name: name})
+		return &PreparedChange{Kind: ActPPPoeSessionDelete, Action: action, Operations: []VyosOp{deleteOp([]string{"interfaces", "pppoe", name})}, Risk: "medium", Title: "删除 PPPoE 会话 " + name, Summary: "仅允许已禁用会话", Diff: "- delete interfaces pppoe " + name}, nil
+
 	case ActPPPoeSessionCreate:
 		d, err := decodeStrict[pppoeCreateDraft](payload)
 		if err != nil {

@@ -69,7 +69,12 @@ const (
 	ActWireGuardPeerDelete = "wireguard.peer.delete"
 	ActPPPoeSessionEdit    = "pppoe.session.edit"
 	ActPPPoeSessionCreate  = "pppoe.session.create"
+	ActPPPoeSessionDelete  = "pppoe.session.delete"
 )
+
+type PPPoeSessionDeletePayload struct {
+	Name string `json:"name"`
+}
 
 // ActionFirewallRule is a firewall rule together with the chain it belongs to.
 type ActionFirewallRule struct {

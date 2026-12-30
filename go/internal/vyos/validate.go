@@ -95,6 +95,9 @@ func allowedPath(path []string) bool {
 		if path[1] == "pppoe" {
 			// PPPoE has its own narrow allowlist; credentials are permitted only
 			// as apply-time resolved Vault values for creating disabled sessions.
+			if len(path) == 3 && pppoeWriteName(path[2]) {
+				return true
+			}
 			if len(path) == 5 && pppoeWriteName(path[2]) && path[3] == "authentication" {
 				return path[4] == "username" || path[4] == "password"
 			}
@@ -126,6 +129,12 @@ func pppoeWriteName(name string) bool {
 // validatePPPoeWrite restricts the only PPPoE write leaves to metadata/lifecycle
 // values that cannot read, rewrite or carry credentials.
 func validatePPPoeWrite(change Change) error {
+	if len(change.Path) == 3 {
+		if change.Action != ActionDelete || change.Value != "" {
+			return errors.New("whole pppoe session deletion must be a valueless delete")
+		}
+		return nil
+	}
 	if len(change.Path) == 5 {
 		if change.Action != ActionSet {
 			return errors.New("pppoe authentication only supports resolved set values")

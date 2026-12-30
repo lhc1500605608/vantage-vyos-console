@@ -236,7 +236,7 @@ func TestLiveWanProductionTopology(t *testing.T) {
 		t.Errorf("defaultEgressV6 = %v", summary.DefaultEgressV6)
 	}
 	capability := data.Capabilities
-	if !capability.Write || !capability.SessionSettings || capability.SessionCreate || capability.SessionDelete || capability.Credentials || capability.LoadBalancing || !strings.Contains(capability.Reason, "Vault 不可用") || !strings.Contains(capability.Reason, "不支持删除") {
+	if !capability.Write || !capability.SessionSettings || capability.SessionCreate || !capability.SessionDelete || capability.Credentials || capability.LoadBalancing || !strings.Contains(capability.Reason, "Vault 不可用") || !strings.Contains(capability.Reason, "支持删除已禁用") {
 		t.Errorf("live partial-write capabilities mismatch: %+v", capability)
 	}
 

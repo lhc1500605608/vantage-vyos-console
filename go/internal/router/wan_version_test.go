@@ -88,7 +88,7 @@ func TestLiveWanAttachesObservedVersionEvidenceWithoutSecrets(t *testing.T) {
 	if strings.Contains(mustJSON(t, data), "live-private-") {
 		t.Fatalf("live WAN response leaked credentials through version evidence")
 	}
-	if !data.Capabilities.SessionSettings || data.Capabilities.SessionCreate || data.Capabilities.SessionDelete || data.Capabilities.Credentials || data.Capabilities.LoadBalancing {
+	if !data.Capabilities.SessionSettings || data.Capabilities.SessionCreate || !data.Capabilities.SessionDelete || data.Capabilities.Credentials || data.Capabilities.LoadBalancing {
 		t.Fatalf("version evidence must not expand the narrow guarded write slice: %+v", data.Capabilities)
 	}
 }

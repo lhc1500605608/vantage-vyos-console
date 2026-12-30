@@ -13,6 +13,7 @@ import {
   RadioTower,
   RefreshCw,
   Route,
+  Trash2,
 } from 'lucide-react';
 import { Badge, EmptyState, ErrorState, LoadingState, Modal, Notice, PageHeader, Spinner, Switch } from '../components/ui';
 import { useApi } from '../hooks/useApi';
@@ -363,6 +364,35 @@ function WanSessionCreateModal({ open, onClose }: { open: boolean; onClose: () =
   );
 }
 
+function WanSessionDeleteModal({ session, onClose }: { session: WanSession | null; onClose: () => void }) {
+  const changes = useChanges();
+  const toast = useToast();
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  useEffect(() => { setFormError(null); }, [session]);
+  const handleDelete = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!session || saving || session.enabled) return;
+    setSaving(true); setFormError(null);
+    try {
+      const change = await changes.stage({ type: 'pppoe.session.delete', payload: { name: session.name } });
+      toast.info(`“${change.title}”已暂存；请在变更中心核对并应用，guardd 确认前仍可自动回滚。`, '已加入变更队列');
+      onClose();
+    } catch (err) { setFormError(errorMessage(err)); } finally { setSaving(false); }
+  };
+  return (
+    <Modal open={Boolean(session)} onClose={() => { if (!saving) onClose(); }} title={session ? `删除 PPPoE 会话 ${session.name}` : '删除 PPPoE 会话'} subtitle="仅允许删除当前已禁用的会话；启用中的线路必须先单独受控禁用并确认。" icon={<Trash2 size={20} />} closeDisabled={saving}
+      footer={<><button type="button" className="btn btn-secondary" onClick={onClose} disabled={saving}>取消</button><button type="submit" form="wan-delete-session-form" className="btn btn-danger" disabled={saving || !session || session.enabled}>{saving ? <Spinner size={15} /> : <Trash2 size={15} />}{saving ? '正在暂存…' : '暂存删除'}</button></>}>
+      <form id="wan-delete-session-form" className="form-stack" onSubmit={(event) => void handleDelete(event)}>
+        <Notice tone="warning" compact title="删除配置会移除整段会话">将从运行配置删除 <code>interfaces pppoe {session?.name}</code>，包括其认证、MTU/MRU、IPv6 等全部配置；不会改动源物理接口、其它会话或防火墙。暂存不会立即生效，必须应用并由 guardd 确认或超时回滚。</Notice>
+        <div className="wan-edit-preserve"><LockKeyhole size={14} aria-hidden="true" /><span>此处仅显示会话元数据，不读取或显示认证值。root-only guardd 原生 LKG 快照仍可能保留历史配置，直到按保留策略轮转。</span></div>
+        {session?.enabled && <Notice tone="danger" compact>该会话当前已启用，后端会拒绝删除；请先禁用它并完成确认。</Notice>}
+        {formError && <Notice tone="danger" compact>{formError}</Notice>}
+      </form>
+    </Modal>
+  );
+}
+
 function WanSessionEditModal({ session, onClose }: { session: WanSession | null; onClose: () => void }) {
   const changes = useChanges();
   const toast = useToast();
@@ -475,7 +505,7 @@ function WanSessionEditModal({ session, onClose }: { session: WanSession | null;
   );
 }
 
-function WanSessionCard({ session, onEdit }: { session: WanSession; onEdit?: (session: WanSession) => void }) {
+function WanSessionCard({ session, onEdit, onDelete }: { session: WanSession; onEdit?: (session: WanSession) => void; onDelete?: (session: WanSession) => void }) {
   const health = HEALTH_META[session.health] ?? UNKNOWN_HEALTH;
   const reasons = session.reasons ?? [];
   const configured = [...(session.configuredIPv4 ?? []), ...(session.configuredIPv6 ?? [])];
@@ -513,6 +543,9 @@ function WanSessionCard({ session, onEdit }: { session: WanSession; onEdit?: (se
             >
               <Pencil size={13} aria-hidden="true" />编辑
             </button>
+          )}
+          {onDelete && !session.enabled && (
+            <button type="button" className="btn btn-secondary btn-sm wan-edit-btn danger-hover" onClick={() => onDelete(session)} aria-label={`删除已禁用的 PPPoE 会话 ${session.name}`} title="仅已禁用会话可删除；经变更中心与 guardd 受控确认"><Trash2 size={13} aria-hidden="true" />删除</button>
           )}
         </div>
       </header>
@@ -741,6 +774,7 @@ export function WanPage() {
   useDocumentTitle('多线接入');
   const { meta, user } = useAuth();
   const [editSession, setEditSession] = useState<WanSession | null>(null);
+  const [deleteSession, setDeleteSession] = useState<WanSession | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   // The Go API advertises meta.features and serves /api/wan; the legacy Node server has neither.
   // Gating on the capability avoids issuing a guaranteed 404 on every visit to this page.
@@ -839,6 +873,7 @@ export function WanPage() {
                       key={session.name}
                       session={session}
                       onEdit={Boolean(data.capabilities?.sessionSettings) && data.mode === 'live' && canWrite(user?.role) ? setEditSession : undefined}
+                      onDelete={Boolean(data.capabilities?.sessionDelete) && data.mode === 'live' && canWrite(user?.role) ? setDeleteSession : undefined}
                     />
                   ))}
                 </section>
@@ -854,6 +889,7 @@ export function WanPage() {
         </>
       )}
       <WanSessionCreateModal open={createOpen} onClose={() => setCreateOpen(false)} />
+      <WanSessionDeleteModal session={deleteSession} onClose={() => setDeleteSession(null)} />
       <WanSessionEditModal session={editSession} onClose={() => setEditSession(null)} />
     </div>
   );

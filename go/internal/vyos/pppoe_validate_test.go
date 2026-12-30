@@ -20,6 +20,11 @@ func TestValidateChangesAllowsOnlyConstrainedPPPoeMetadataLeaves(t *testing.T) {
 		{{Action: ActionSet, Path: []string{"interfaces", "pppoe", "pppoe1", "authentication", "username"}, Value: "vault-resolved-user"}},
 		{{Action: ActionSet, Path: []string{"interfaces", "pppoe", "pppoe1", "authentication", "password"}, Value: "vault-resolved-password"}},
 		{{Action: ActionSet, Path: []string{"interfaces", "pppoe", "pppoe1", "mru"}, Value: "1492"}},
+		{{Action: ActionDelete, Path: []string{"interfaces", "pppoe", "pppoe1"}}},
+	}
+	badDelete := Change{Action: ActionDelete, Path: []string{"interfaces", "pppoe", "eth0"}}
+	if err := ValidateChanges([]Change{badDelete}); err == nil {
+		t.Errorf("delete of invalid PPPoE interface name unexpectedly allowed")
 	}
 	for i, changes := range valid {
 		if err := ValidateChanges(changes); err != nil {
@@ -38,7 +43,7 @@ func TestValidateChangesRejectsPPPoeSecretsArbitraryPathsAndValues(t *testing.T)
 		{Action: ActionSet, Path: []string{"interfaces", "pppoe", "pppoe1", "mru"}, Value: "9001"},
 		{Action: ActionSet, Path: []string{"interfaces", "pppoe", "pppoe1", "default-route-distance"}, Value: "10"},
 		{Action: ActionSet, Path: []string{"interfaces", "pppoe", "pppoe1", "address", "203.0.113.5/32"}},
-		{Action: ActionDelete, Path: []string{"interfaces", "pppoe", "pppoe1"}},
+
 		{Action: ActionSet, Path: []string{"interfaces", "pppoe", "pppoe1", "description", "extra"}, Value: "主用"},
 		{Action: ActionSet, Path: []string{"interfaces", "pppoe", "pppoe1", "disable"}, Value: "yes"},
 		{Action: ActionSet, Path: []string{"interfaces", "pppoe", "eth0", "description"}, Value: "主用"},

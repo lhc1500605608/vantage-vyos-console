@@ -68,4 +68,13 @@
 - 后端能力：Vault 可用时实时 API 返回 `sessionCreate=true`、`credentials=false`；Vault 不可用时保持 false。页面浏览器契约检查通过：管理员按钮、只选引用、非法 MRU 拦截、精确脱敏暂存 payload、零页面错误。
 - 全量 Go 测试/vet/gofmt/构建与前端 typecheck/build 通过。新 API/guardd/前端已部署生产（guardd/API active，UI200）；真实生产管理员 `/api/wan` 返回 `sessionCreate=true`、两线 connected。**未在生产创建任何 Vault 测试密钥或 PPPoE 会话**；实际创建仅在隔离 lab 验收。
 
-该验收证明后端创建/加密引用/解析/guardd 白名单/VyOS 实际落盘闭环及前端提交契约；**仍不含删除动作、凭据替换、真实线路启用或生产 Vault 密钥创建。**
+该验收证明后端创建/加密引用/解析/guardd 白名单/VyOS 实际落盘闭环及前端提交契约。
+
+## 删除已禁用会话（新增，待真机验收后上线）
+
+- 新动作 `pppoe.session.delete`，载荷严格只有 `{name}`。仅当会话存在且当前 `enabled=false` 时允许暂存；启用中返回 409 `SESSION_ENABLED`，必须先单独受控禁用并确认，防止误删在线线路；不存在 404，额外字段 400。
+- 生成唯一操作 `delete interfaces pppoe <name>`，risk=medium，标题“删除 PPPoE 会话”，摘要“仅允许已禁用会话”；需变更中心应用与 guardd 确认/回滚。guardd 允许整段 `interfaces pppoe <合法名>` 的无值 delete，非法名称/set/带值仍拒绝。
+- `/api/wan` 实时 `sessionDelete=true`；启用中会话不显示删除按钮，仅已禁用会话对 admin/operator 显示。前端删除确认弹窗说明整段认证/MTU/MRU/IPv6 将删除、不会动源物理口/其它会话/防火墙、guardd root-only 快照可能历史保留，要求再次暂存和应用确认。
+- Go 测试覆盖启用中拒绝、禁用待删操作精确、缺失/多余字段、guard 合法/非法整段删除；全量 Go/vet/gofmt、前端 typecheck/build 与二进制构建通过。**此删除切片尚未做浏览器契约、真实 lab apply/confirm 或生产部署；当前生产运行的是上一版仅创建/编辑/启停能力。**
+
+仍不含凭据替换、真实线路启用、生产 Vault 密钥创建或自动运维。

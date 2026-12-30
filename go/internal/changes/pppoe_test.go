@@ -169,7 +169,16 @@ func TestPPPoeSessionEditRejectsNoChangeMissingUnsupportedAndInvalid(t *testing.
 	_, err = PrepareChange(*ctx, []byte(`{"type":"pppoe.session.add","payload":{"name":"pppoe2"}}`), 1000)
 	wantAppError(t, err, 400, "UNSUPPORTED_CHANGE")
 	_, err = PrepareChange(*ctx, []byte(`{"type":"pppoe.session.delete","payload":{"name":"pppoe0"}}`), 1000)
-	wantAppError(t, err, 400, "UNSUPPORTED_CHANGE")
+	wantAppError(t, err, 409, "SESSION_ENABLED")
+	// Disabled sessions are deletable, but only through guarded deletion.
+	prepared, err := PrepareChange(*ctx, []byte(`{"type":"pppoe.session.delete","payload":{"name":"pppoe1"}}`), 1000)
+	if err != nil || prepared.Kind != ActPPPoeSessionDelete || len(prepared.Operations) != 1 || prepared.Operations[0].Op != "delete" || len(prepared.Operations[0].Path) != 3 {
+		t.Fatalf("disabled delete prepare mismatch: %+v %v", prepared, err)
+	}
+	_, err = PrepareChange(*ctx, []byte(`{"type":"pppoe.session.delete","payload":{"name":"pppoe9"}}`), 1000)
+	wantAppError(t, err, 404, "NOT_FOUND")
+	_, err = PrepareChange(*ctx, []byte(`{"type":"pppoe.session.delete","payload":{"name":"pppoe1","extra":true}}`), 1000)
+	wantAppError(t, err, 400, "VALIDATION_ERROR")
 }
 
 func TestPPPoeActiveSessionCannotChangeMtuOnline(t *testing.T) {
