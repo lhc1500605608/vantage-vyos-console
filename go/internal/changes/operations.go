@@ -624,6 +624,8 @@ func OperationsForAction(action Action, dialect OperationDialect) ([]VyosOp, err
 			"service", "dhcp-server", "shared-network-name", reservation.NetworkName,
 			"subnet", reservation.Subnet, "static-mapping", reservation.ID,
 		})}, nil
+	case ActPPPoeSessionCreate:
+		return nil, fmt.Errorf("secret-backed PPPoE create requires apply-time secret resolution")
 	case ActPPPoeSessionEdit:
 		var p PPPoeSessionEditPayload
 		if err := action.Decode(&p); err != nil {
@@ -654,6 +656,37 @@ func OperationsForAction(action Action, dialect OperationDialect) ([]VyosOp, err
 }
 
 // DiffForAction renders the human-readable review diff for an action.
+// OperationsForActionWithSecrets is the only execution path for actions whose
+// values live in the encrypted Vault. Returned operations contain plaintext and
+// must stay in memory for guardd submission only.
+func OperationsForActionWithSecrets(action Action, dialect OperationDialect, resolve func(name string) (string, error)) ([]VyosOp, error) {
+	if action.Type != ActPPPoeSessionCreate {
+		return OperationsForAction(action, dialect)
+	}
+	var p PPPoeSessionCreatePayload
+	if err := action.Decode(&p); err != nil {
+		return nil, err
+	}
+	if resolve == nil {
+		return nil, NewAppError(503, "VAULT_UNAVAILABLE", "Vault 不可用，无法解析 PPPoE 凭据引用。")
+	}
+	username, err := resolve(p.UsernameSecret)
+	if err != nil || username == "" {
+		return nil, NewAppError(409, "SECRET_UNAVAILABLE", "无法解析用户名密钥引用；未提交任何配置。")
+	}
+	password, err := resolve(p.PasswordSecret)
+	if err != nil || password == "" {
+		return nil, NewAppError(409, "SECRET_UNAVAILABLE", "无法解析密码密钥引用；未提交任何配置。")
+	}
+	ops, err := pppoeCreateOps(p, username, password)
+	// Drop references promptly; Go strings are immutable, but no error/log includes them.
+	username, password = "", ""
+	if err != nil {
+		return nil, NewAppError(400, "VALIDATION_ERROR", "解析后的凭据不符合 VyOS 配置值约束，未提交。")
+	}
+	return ops, nil
+}
+
 func DiffForAction(action Action, dialect OperationDialect) (string, error) {
 	var lines []string
 	switch action.Type {
@@ -866,6 +899,16 @@ func DiffForAction(action Action, dialect OperationDialect) (string, error) {
 		}
 		r := p.Reservation
 		lines = append(lines, "- delete service dhcp-server shared-network-name "+r.NetworkName+" subnet "+r.Subnet+" static-mapping "+r.ID)
+	case ActPPPoeSessionCreate:
+		var p PPPoeSessionCreatePayload
+		if err := action.Decode(&p); err != nil {
+			return "", err
+		}
+		if !validPPPoeName(p.Name) || !validSecretName(p.UsernameSecret) || !validSecretName(p.PasswordSecret) || p.UsernameSecret == p.PasswordSecret {
+			return "", fmt.Errorf("invalid redacted PPPoE create action")
+		}
+		lines = append(lines, fmt.Sprintf("~ 新建已禁用 PPPoE 会话 %s（Vault 引用将在应用时解析；不显示明文）", p.Name))
+		lines = append(lines, pppoeCreateDiff(p)...)
 	case ActPPPoeSessionEdit:
 		var p PPPoeSessionEditPayload
 		if err := action.Decode(&p); err != nil {

@@ -79,7 +79,7 @@ func NewModule(srv *httpapi.Server) (*Module, error) {
 			TLSInsecure: cfg.Vyos.TLSInsecure, AllowHTTP: cfg.Vyos.AllowHTTP, TimeoutMs: cfg.Vyos.TimeoutMs,
 			Version: cfg.Vyos.Version, Site: cfg.Vyos.Site,
 			ConfirmSeconds: cfg.ConfirmSeconds, NetflowPort: cfg.Netflow.Port, HTTPIngest: httpIngest,
-			Telemetry: tel, DB: db, Guard: guardClientFromEnv(),
+			Telemetry: tel, DB: db, Guard: guardClientFromEnv(), Secrets: vaultSecretStore(srv),
 			// Read-only local host observation (iproute2/procfs/sysfs/Kea
 			// leases/systemctl) for runtime interfaces, routes, health, leases
 			// and endpoints. Bounded and cached inside LiveService.
@@ -122,6 +122,13 @@ func NewModule(srv *httpapi.Server) (*Module, error) {
 	}
 
 	return &Module{srv: srv, router: rs, changes: changeSvc, telemetry: tel}, nil
+}
+
+func vaultSecretStore(srv *httpapi.Server) SecretStore {
+	if srv == nil || srv.Vault == nil || !srv.Vault.Available() {
+		return nil
+	}
+	return srv.Vault
 }
 
 func guardClientFromEnv() GuardClient {

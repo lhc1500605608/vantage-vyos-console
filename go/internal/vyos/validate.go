@@ -93,9 +93,12 @@ func allowedPath(path []string) bool {
 		return len(path) >= 3 && path[1] == "static" && (path[2] == "route" || path[2] == "route6")
 	case "interfaces":
 		if path[1] == "pppoe" {
-			// PPPoE has its own narrow leaf allowlist; never fall through to the
-			// generic interface description rule with an arbitrary path[2].
-			return len(path) == 4 && pppoeWriteName(path[2]) && (path[3] == "description" || path[3] == "mtu" || path[3] == "disable")
+			// PPPoE has its own narrow allowlist; credentials are permitted only
+			// as apply-time resolved Vault values for creating disabled sessions.
+			if len(path) == 5 && pppoeWriteName(path[2]) && path[3] == "authentication" {
+				return path[4] == "username" || path[4] == "password"
+			}
+			return len(path) == 4 && pppoeWriteName(path[2]) && (path[3] == "description" || path[3] == "mtu" || path[3] == "mru" || path[3] == "disable" || path[3] == "source-interface")
 		}
 		if len(path) == 4 && path[3] == "description" && interfaceTypes[path[1]] {
 			return true
@@ -123,8 +126,46 @@ func pppoeWriteName(name string) bool {
 // validatePPPoeWrite restricts the only PPPoE write leaves to metadata/lifecycle
 // values that cannot read, rewrite or carry credentials.
 func validatePPPoeWrite(change Change) error {
+	if len(change.Path) == 5 {
+		if change.Action != ActionSet {
+			return errors.New("pppoe authentication only supports resolved set values")
+		}
+		value := change.Value
+		if value == "" || utf8.RuneCountInString(value) > 256 {
+			return errors.New("pppoe authentication value must be non-empty and at most 256 characters")
+		}
+		return nil
+	}
 	leaf := change.Path[3]
 	switch leaf {
+	case "source-interface":
+		if change.Action != ActionSet || change.Value == "" || len(change.Value) > 64 {
+			return errors.New("pppoe source-interface must be a non-empty set value")
+		}
+		first := change.Value[0]
+		if !((first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z')) {
+			return errors.New("pppoe source-interface must start with a letter")
+		}
+		for _, ch := range change.Value {
+			if !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' || ch == '.') {
+				return errors.New("pppoe source-interface contains unsupported characters")
+			}
+		}
+	case "mru":
+		if change.Action == ActionSet {
+			if change.Value == "" {
+				return errors.New("pppoe mru must be an integer between 576 and 9000")
+			}
+			for _, ch := range change.Value {
+				if ch < '0' || ch > '9' {
+					return errors.New("pppoe mru must be an integer between 576 and 9000")
+				}
+			}
+			value, err := strconv.Atoi(change.Value)
+			if err != nil || value < 576 || value > 9000 {
+				return errors.New("pppoe mru must be an integer between 576 and 9000")
+			}
+		}
 	case "disable":
 		if change.Action == ActionSet && change.Value != "" {
 			return errors.New("pppoe disable must be a valueless set flag")

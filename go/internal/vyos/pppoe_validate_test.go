@@ -16,6 +16,10 @@ func TestValidateChangesAllowsOnlyConstrainedPPPoeMetadataLeaves(t *testing.T) {
 		{{Action: ActionSet, Path: []string{"interfaces", "pppoe", "pppoe9999", "description"}, Value: "max index"}},
 		{{Action: ActionSet, Path: []string{"interfaces", "pppoe", "pppoe0", "mtu"}, Value: "576"}},
 		{{Action: ActionSet, Path: []string{"interfaces", "pppoe", "pppoe0", "mtu"}, Value: "9000"}},
+		{{Action: ActionSet, Path: []string{"interfaces", "pppoe", "pppoe1", "source-interface"}, Value: "eth0"}},
+		{{Action: ActionSet, Path: []string{"interfaces", "pppoe", "pppoe1", "authentication", "username"}, Value: "vault-resolved-user"}},
+		{{Action: ActionSet, Path: []string{"interfaces", "pppoe", "pppoe1", "authentication", "password"}, Value: "vault-resolved-password"}},
+		{{Action: ActionSet, Path: []string{"interfaces", "pppoe", "pppoe1", "mru"}, Value: "1492"}},
 	}
 	for i, changes := range valid {
 		if err := ValidateChanges(changes); err != nil {
@@ -26,10 +30,12 @@ func TestValidateChangesAllowsOnlyConstrainedPPPoeMetadataLeaves(t *testing.T) {
 
 func TestValidateChangesRejectsPPPoeSecretsArbitraryPathsAndValues(t *testing.T) {
 	invalid := []Change{
-		{Action: ActionSet, Path: []string{"interfaces", "pppoe", "pppoe0", "authentication", "username"}, Value: "secret"},
-		{Action: ActionSet, Path: []string{"interfaces", "pppoe", "pppoe1", "authentication", "password"}, Value: "secret"},
-		{Action: ActionDelete, Path: []string{"interfaces", "pppoe", "pppoe1", "authentication"}},
-		{Action: ActionSet, Path: []string{"interfaces", "pppoe", "pppoe1", "source-interface"}, Value: "eth0"},
+		{Action: ActionSet, Path: []string{"interfaces", "pppoe", "pppoe0", "authentication", "username"}, Value: ""},
+		{Action: ActionSet, Path: []string{"interfaces", "pppoe", "pppoe1", "authentication", "password"}, Value: strings.Repeat("x", 257)},
+		{Action: ActionDelete, Path: []string{"interfaces", "pppoe", "pppoe1", "authentication", "password"}},
+		{Action: ActionSet, Path: []string{"interfaces", "pppoe", "pppoe1", "authentication"}, Value: "secret"},
+		{Action: ActionSet, Path: []string{"interfaces", "pppoe", "pppoe1", "source-interface"}, Value: "bad interface"},
+		{Action: ActionSet, Path: []string{"interfaces", "pppoe", "pppoe1", "mru"}, Value: "9001"},
 		{Action: ActionSet, Path: []string{"interfaces", "pppoe", "pppoe1", "default-route-distance"}, Value: "10"},
 		{Action: ActionSet, Path: []string{"interfaces", "pppoe", "pppoe1", "address", "203.0.113.5/32"}},
 		{Action: ActionDelete, Path: []string{"interfaces", "pppoe", "pppoe1"}},

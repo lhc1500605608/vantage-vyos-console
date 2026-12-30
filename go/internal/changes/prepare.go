@@ -24,6 +24,7 @@ type PrepareContext struct {
 	DHCP            PrepareDHCP
 	WireGuard       *WireGuardData
 	PPPoeSessions   []PPPoeSessionSettings
+	HasSecret       func(name string) (bool, error)
 	Reserved        *ReservedIDs
 }
 
@@ -840,6 +841,16 @@ func assertNotManaged(rule *FirewallRule, action string) error {
 		return Errorf(409, "MANAGED_RULE", "该规则由终端隔离或安全封禁托管，请先在对应页面解除后再%s。", action)
 	}
 	return nil
+}
+
+type pppoeCreateDraft struct {
+	Name            string `json:"name"`
+	Description     string `json:"description"`
+	SourceInterface string `json:"sourceInterface"`
+	UsernameSecret  string `json:"usernameSecret"`
+	PasswordSecret  string `json:"passwordSecret"`
+	MTU             *int   `json:"mtu"`
+	MRU             *int   `json:"mru"`
 }
 
 type pppoeSessionDraft struct {
@@ -1939,6 +1950,77 @@ func prepareTypedChange(ctx *PrepareContext, typ string, payload json.RawMessage
 		}
 		action := NewAction(ActDhcpReservationDel, DhcpReservationPayload{Reservation: *reservation})
 		return finish(action, "删除静态地址分配 "+reservation.Hostname, reservation.IP+" · "+reservation.Mac, "low")
+
+	case ActPPPoeSessionCreate:
+		d, err := decodeStrict[pppoeCreateDraft](payload)
+		if err != nil {
+			return nil, err
+		}
+		if err := requireKeys(payload, "name", "sourceInterface", "usernameSecret", "passwordSecret"); err != nil {
+			return nil, err
+		}
+		d.Name = strings.TrimSpace(d.Name)
+		if !validPPPoeName(d.Name) {
+			return nil, validationError("输入参数无效：name（仅允许 pppoe<1-4位数字>）。")
+		}
+		for _, existing := range ctx.PPPoeSessions {
+			if existing.Name == d.Name {
+				return nil, Errorf(409, "ALREADY_EXISTS", "PPPoE 会话 %s 已存在。", d.Name)
+			}
+		}
+		d.SourceInterface = strings.TrimSpace(d.SourceInterface)
+		if !interfaceNamePattern.MatchString(d.SourceInterface) {
+			return nil, validationError("输入参数无效：sourceInterface。")
+		}
+		foundIface := false
+		for _, iface := range ctx.Interfaces {
+			if iface.Name == d.SourceInterface {
+				foundIface = true
+				break
+			}
+		}
+		if !foundIface || strings.HasPrefix(d.SourceInterface, "pppoe") {
+			return nil, validationError("源接口不存在或不能是 PPPoE 接口：%s。", d.SourceInterface)
+		}
+		d.Description = strings.TrimSpace(d.Description)
+		if runeLen(d.Description) > 60 || hasControl(d.Description) {
+			return nil, validationError("PPPoE 会话说明必须为最多 60 个字符的单行文本。")
+		}
+		if !validSecretName(d.UsernameSecret) || !validSecretName(d.PasswordSecret) || d.UsernameSecret == d.PasswordSecret {
+			return nil, validationError("用户名与密码必须引用两个不同的 Vault 密钥名称（小写字母开头，仅小写字母/数字/下划线）。")
+		}
+		if ctx.HasSecret == nil {
+			return nil, NewAppError(503, "VAULT_UNAVAILABLE", "创建会话需要可用的加密 Vault，当前无法验证凭据引用。")
+		}
+		for _, ref := range []string{d.UsernameSecret, d.PasswordSecret} {
+			ok, err := ctx.HasSecret(ref)
+			if err != nil {
+				return nil, NewAppError(503, "VAULT_UNAVAILABLE", "无法读取加密 Vault 验证凭据引用。")
+			}
+			if !ok {
+				return nil, validationError("Vault 中不存在密钥引用：%s。", ref)
+			}
+		}
+		for _, item := range []struct {
+			v   *int
+			min int
+		}{{d.MTU, 576}, {d.MRU, 576}} {
+			if item.v != nil && (*item.v < item.min || *item.v > 9000) {
+				return nil, validationError("PPPoE MTU/MRU 必须在 576–9000 之间。")
+			}
+		}
+		if d.MTU != nil && d.MRU != nil && *d.MRU > *d.MTU {
+			return nil, validationError("PPPoE MRU 不得大于 MTU。")
+		}
+		payloadOut := PPPoeSessionCreatePayload{Name: d.Name, Description: d.Description, SourceInterface: d.SourceInterface, UsernameSecret: d.UsernameSecret, PasswordSecret: d.PasswordSecret, MTU: d.MTU, MRU: d.MRU}
+		redacted, err := pppoeCreateOps(payloadOut, "${SECRET:"+d.UsernameSecret+"}", "${SECRET:"+d.PasswordSecret+"}")
+		if err != nil {
+			return nil, err
+		}
+		// Only redacted placeholder operations are persisted for count/preview;
+		// GuardBackend/DirectBackend recompute and resolve secrets at apply time.
+		prepared := &PreparedChange{Kind: ActPPPoeSessionCreate, Action: NewAction(ActPPPoeSessionCreate, payloadOut), Operations: redacted, Risk: "medium", Title: "新建 PPPoE 会话 " + d.Name, Summary: "禁用状态 · Vault 凭据引用 · " + d.SourceInterface, Diff: strings.Join(pppoeCreateDiff(payloadOut), "\n")}
+		return prepared, nil
 
 	case ActPPPoeSessionEdit:
 		if err := requireKeys(payload, "name", "description", "enabled", "mtu"); err != nil {

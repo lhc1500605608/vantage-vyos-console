@@ -151,8 +151,25 @@ type LiveChangeBackend interface {
 }
 
 // GuardBackend submits live changes to guardd through its API socket.
+// SecretStore is the read-only Vault surface needed by guarded changes.
+// Values are resolved only in memory immediately before guardd submission.
+type SecretStore interface {
+	Has(name string) (bool, error)
+	ResolveReferences(template string) (string, error)
+}
+
+func secretResolver(store SecretStore) func(name string) (string, error) {
+	if store == nil {
+		return nil
+	}
+	return func(name string) (string, error) {
+		return store.ResolveReferences("${SECRET:" + name + "}")
+	}
+}
+
 type GuardBackend struct {
-	Guard GuardClient
+	Guard         GuardClient
+	ResolveSecret func(name string) (string, error)
 }
 
 // Apply implements LiveChangeBackend.
@@ -160,9 +177,9 @@ func (b *GuardBackend) Apply(ctx context.Context, change *changes.StoredChange) 
 	if b.Guard == nil {
 		return nil, changes.NewAppError(502, "ROUTER_APPLY_FAILED", "未配置 guardd 客户端，无法应用变更。")
 	}
-	ops, err := changes.OperationsForAction(change.Action, changes.OperationDialect{})
+	ops, err := changes.OperationsForActionWithSecrets(change.Action, changes.OperationDialect{}, b.ResolveSecret)
 	if err != nil {
-		return nil, changes.Errorf(502, "ROUTER_APPLY_FAILED", "无法生成 VyOS 配置操作：%s", err.Error())
+		return nil, err
 	}
 	// Guard's journal and serial TUI are ASCII-only; keep the durable summary technical rather than localized UI text.
 	summary := fmt.Sprintf("Vantage API change %s (%d operations)", change.Kind, len(ops))
@@ -240,6 +257,7 @@ func (b *GuardBackend) Revert(ctx context.Context, change *changes.StoredChange,
 // for rollback verification. It provides no independent watchdog.
 type DirectBackend struct {
 	Client         *VyosClient
+	ResolveSecret  func(name string) (string, error)
 	ConfirmSeconds int
 	Version        func(ctx context.Context) string
 	PollInterval   time.Duration
@@ -263,7 +281,7 @@ func (b *DirectBackend) Apply(ctx context.Context, change *changes.StoredChange)
 		version = b.Version(ctx)
 	}
 	_, minutes := changes.ConfirmWindow(changes.ModeLive, b.ConfirmSeconds)
-	ops, err := changes.OperationsForAction(change.Action, changes.OperationDialect{DHCPMacLeaf: DHCPMacLeafFor(version)})
+	ops, err := changes.OperationsForActionWithSecrets(change.Action, changes.OperationDialect{DHCPMacLeaf: DHCPMacLeafFor(version)}, b.ResolveSecret)
 	if err != nil {
 		return nil, changes.Errorf(502, "ROUTER_APPLY_FAILED", "无法生成 VyOS 配置操作：%s", err.Error())
 	}

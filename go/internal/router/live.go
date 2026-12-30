@@ -36,6 +36,8 @@ type LiveOptions struct {
 	Client *VyosClient
 	// Guard, when set, routes live apply/confirm/rollback through guardd.
 	Guard GuardClient
+	// Secrets provides read-only encrypted Vault resolution for guarded PPPoE creates.
+	Secrets SecretStore
 	// Backend overrides the live mutation backend entirely (tests).
 	Backend LiveChangeBackend
 	// DB is the application database used for audit-log counts in /api/system.
@@ -67,6 +69,7 @@ type LiveService struct {
 	telemetry      Telemetry
 	now            func() time.Time
 	client         *VyosClient
+	secrets        SecretStore
 	backend        LiveChangeBackend
 	db             *sql.DB
 	obs            *observability
@@ -104,17 +107,17 @@ func NewLiveService(opts LiveOptions) (*LiveService, error) {
 		apiURL: opts.APIURL, site: opts.Site, confirmSeconds: confirmSeconds,
 		netflowPort: opts.NetflowPort, httpIngest: opts.HTTPIngest,
 		telemetry: telemetryOrNoop(opts.Telemetry), now: clock,
-		client: client, db: opts.DB, obs: newObservability(opts, clock),
+		client: client, secrets: opts.Secrets, db: opts.DB, obs: newObservability(opts, clock),
 		cachedHostname: "vyos", cachedVersion: opts.Version,
 	}
 	switch {
 	case opts.Backend != nil:
 		s.backend = opts.Backend
 	case opts.Guard != nil:
-		s.backend = &GuardBackend{Guard: opts.Guard}
+		s.backend = &GuardBackend{Guard: opts.Guard, ResolveSecret: secretResolver(opts.Secrets)}
 	default:
 		s.backend = &DirectBackend{
-			Client: client, ConfirmSeconds: confirmSeconds,
+			Client: client, ResolveSecret: secretResolver(opts.Secrets), ConfirmSeconds: confirmSeconds,
 			Version: func(ctx context.Context) string {
 				s.mu.RLock()
 				defer s.mu.RUnlock()
@@ -612,6 +615,9 @@ func (s *LiveService) PrepareChange(ctx context.Context, input json.RawMessage) 
 	}
 	for _, session := range parsePppoeSessions(config) {
 		prepareCtx.PPPoeSessions = append(prepareCtx.PPPoeSessions, changes.PPPoeSessionSettings{Name: session.Name, Description: session.Description, Enabled: session.Enabled, MTU: session.MTU, MRU: session.MRU})
+	}
+	if s.secrets != nil {
+		prepareCtx.HasSecret = s.secrets.Has
 	}
 	return changes.PrepareChange(prepareCtx, input, s.nowMs())
 }
