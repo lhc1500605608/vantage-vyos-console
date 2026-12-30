@@ -161,7 +161,7 @@ export function RegistryBrowser({
     event.preventDefault();
     const next = draft.trim();
     if (!next || next.length > 100) {
-      setSearchError('请输入 1–100 个字符的镜像关键词，例如 nginx、redis 或作者/仓库名。');
+      setSearchError('请输入 1–100 个字符的镜像名，例如 nginx。');
       return;
     }
     setPage(1);
@@ -219,20 +219,20 @@ export function RegistryBrowser({
   const handleInstall = async (event: FormEvent) => {
     event.preventDefault();
     if (!selected || !detail || installing) return;
-    if (!admin) return setFormError('仅管理员可以从镜像仓库安装容器。');
-    if (!engineReady) return setFormError('容器引擎当前不可用，无法安装镜像。');
-    if (!tag || !detail.tags.some((item) => item.name === tag)) return setFormError('请选择镜像仓库返回的有效标签。');
+    if (!admin) return setFormError('仅管理员可安装。');
+    if (!engineReady) return setFormError('容器引擎不可用，无法安装。');
+    if (!tag || !detail.tags.some((item) => item.name === tag)) return setFormError('请选择有效标签。');
     const name = instanceName.trim();
     if (!/^[a-z][a-z0-9-]{0,23}$/.test(name) || name.endsWith('-')) return setFormError('实例标识须以小写字母开头，仅含小写字母、数字、短横线，最长 24 位且不能以短横线结尾。');
     if (installedIds.includes(name)) return setFormError(`实例标识“${name}”已被使用，请更换名称。`);
     const bindIp = bindPreset === 'custom' ? bindCustom.trim() : bindPreset;
-    if (!validBindIp(bindIp)) return setFormError('监听地址须为合法单播 IPv4，例如 127.0.0.1、10.233.0.1 或 0.0.0.0。');
+    if (!validBindIp(bindIp)) return setFormError('监听地址须为合法 IPv4，例如 10.233.0.1。');
 
     const builtPorts: RegistryInstallInput['ports'] = [];
     const seenBindings = new Set<string>();
     const seenTargets = new Set<string>();
     for (const row of ports) {
-      if (!/^\d{1,5}$/.test(row.hostPort.trim()) || !/^\d{1,5}$/.test(row.containerPort.trim())) return setFormError('每条端口映射都须填写 1–65535 的主机端口和容器端口，或移除空行。');
+      if (!/^\d{1,5}$/.test(row.hostPort.trim()) || !/^\d{1,5}$/.test(row.containerPort.trim())) return setFormError('请填写 1–65535 的主机端口和容器端口，或删除空行。');
       const hostPort = Number(row.hostPort), containerPort = Number(row.containerPort);
       if (hostPort < 1 || hostPort > 65535 || containerPort < 1 || containerPort > 65535) return setFormError('端口必须在 1–65535 之间。');
       const binding = `${hostPort}/${row.protocol}`;
@@ -248,7 +248,7 @@ export function RegistryBrowser({
     for (const row of env) {
       const key = row.key.trim();
       if (!key && !row.value) continue;
-      if (!/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(key)) return setFormError('环境变量名须以字母或下划线开头，只含字母、数字、下划线，最长 128 个字符。');
+      if (!/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(key)) return setFormError('变量名须以字母或下划线开头，只含字母、数字、下划线，最长 128 位。');
       if (seenKeys.has(key)) return setFormError(`环境变量 ${key} 重复。`);
       if (row.value.length > 2048) return setFormError(`环境变量 ${key} 的值不能超过 2048 个字符。`);
       seenKeys.add(key);
@@ -259,9 +259,9 @@ export function RegistryBrowser({
     for (const row of volumes) {
       const volumeName = row.name.trim(), containerPath = row.containerPath.trim();
       if (!volumeName && !containerPath) continue;
-      if (!/^[a-z][a-z0-9-]{0,15}$/.test(volumeName) || volumeName.endsWith('-')) return setFormError('命名卷短名须以小写字母开头，只含小写字母、数字、短横线，最长 16 个字符。');
-      if (!containerPath.startsWith('/') || containerPath === '/' || containerPath.includes('..') || /[\s:\r\n\t\x00]/.test(containerPath)) return setFormError('容器内卷路径须为规范化绝对路径（如 /data），不能为根目录或包含空白、冒号、..。');
-      if (seenVolumes.has(volumeName)) return setFormError(`命名卷短名 ${volumeName} 重复。`);
+      if (!/^[a-z][a-z0-9-]{0,15}$/.test(volumeName) || volumeName.endsWith('-')) return setFormError('卷短名须以小写字母开头，只含小写字母、数字、短横线，最长 16 位。');
+      if (!containerPath.startsWith('/') || containerPath === '/' || containerPath.includes('..') || /[\s:\r\n\t\x00]/.test(containerPath)) return setFormError('容器内路径须为绝对路径（如 /data），不能是 / 或包含空白、冒号、..。');
+      if (seenVolumes.has(volumeName)) return setFormError(`卷短名 ${volumeName} 重复。`);
       seenVolumes.add(volumeName);
       builtVolumes.push({ name: volumeName, containerPath });
     }
@@ -304,11 +304,11 @@ export function RegistryBrowser({
       <header className="store-section-head">
         <div className="registry-heading">
           <h2 className="store-section-title" id="registry-title">镜像仓库搜索</h2>
-          <span className="registry-source">Docker Hub 公共镜像目录 · 服务端代理</span>
+          <span className="registry-source">Docker Hub 公开镜像</span>
         </div>
         <div className="store-catalog-tags">
           <span className="store-stat-chip">公开镜像</span>
-          <span className="store-stat-chip">安装时由本机 Podman 拉取</span>
+          <span className="store-stat-chip">安装时由本机拉取</span>
         </div>
       </header>
 
@@ -316,7 +316,7 @@ export function RegistryBrowser({
         <SearchInput
           value={draft}
           onChange={setDraft}
-          placeholder="搜索 Docker Hub 镜像，例如 nginx、redis、postgres…"
+          placeholder="搜索 Docker Hub 镜像，例如 nginx…"
           ariaLabel="搜索 Docker Hub 公共镜像"
           className="registry-search-input"
         />
@@ -340,12 +340,12 @@ export function RegistryBrowser({
 
       {!searchError && result && (
         <div className="store-result-bar" role="status">
-          <span>Docker Hub 中约 <strong>{formatCount(result.total)}</strong> 个匹配仓库 · 当前显示 <strong>{result.items.length}</strong> 个 · 关键词“{result.query}”</span>
-          <span className="registry-result-note">仅浏览公开仓库元数据，不在浏览器直接连接外网</span>
+          <span>约 <strong>{formatCount(result.total)}</strong> 个匹配 · 显示 <strong>{result.items.length}</strong> 个 · “{result.query}”</span>
+          <span className="registry-result-note">仅显示公开仓库信息</span>
         </div>
       )}
 
-      {!result && searching && <div className="registry-loading"><Spinner size={16} /> 正在通过服务端查询 Docker Hub…</div>}
+      {!result && searching && <div className="registry-loading"><Spinner size={16} /> 正在搜索 Docker Hub…</div>}
 
       {result && result.items.length > 0 && (
         <div className="registry-grid">
@@ -362,14 +362,14 @@ export function RegistryBrowser({
                   </div>
                 </div>
               </header>
-              <p className="registry-desc" title={image.description}>{image.description || '发布者未提供简短描述。'}</p>
+              <p className="registry-desc" title={image.description}>{image.description || '暂无描述'}</p>
               <footer className="registry-card-foot">
                 <div className="registry-stats">
                   <span title={`${image.pulls.toLocaleString()} 次拉取`}><Download size={12} /> {formatCount(image.pulls)}</span>
                   <span title={`${image.stars.toLocaleString()} 个星标`}><Star size={12} /> {formatCount(image.stars)}</span>
                   <code title={image.repository}>{image.repository}</code>
                 </div>
-                <button type="button" className="btn btn-secondary btn-sm registry-select-btn" onClick={() => openImage(image)} disabled={!canInstall} title={!admin ? '仅管理员可以安装镜像' : !engineReady ? '容器引擎不可用' : `选择 ${image.repository} 的标签并安装`}>
+                <button type="button" className="btn btn-secondary btn-sm registry-select-btn" onClick={() => openImage(image)} disabled={!canInstall} title={!admin ? '仅管理员可安装' : !engineReady ? '容器引擎不可用' : `安装 ${image.repository}`}>
                   <Download size={13} /> {!admin ? '仅管理员' : !engineReady ? '引擎不可用' : '选择标签并安装'}
                 </button>
               </footer>
@@ -379,7 +379,7 @@ export function RegistryBrowser({
       )}
 
       {result && !searching && result.items.length === 0 && !searchError && (
-        <div className="registry-empty"><Search size={18} /><div><strong>没有找到“{result.query}”</strong><span>请检查拼写，或尝试仓库全名（例如 linuxserver/plex）与常用官方镜像名。</span></div></div>
+        <div className="registry-empty"><Search size={18} /><div><strong>没有找到“{result.query}”</strong><span>请检查拼写，或试试完整仓库名，如 linuxserver/plex。</span></div></div>
       )}
 
       {result && (
@@ -392,14 +392,14 @@ export function RegistryBrowser({
       )}
 
       {!canInstall && (
-        <p className="registry-permission-note"><AlertTriangle size={13} /> {!admin ? '当前账号可以搜索；从仓库安装容器仅限管理员。' : '容器引擎暂不可用，可先浏览镜像，恢复后再安装。'}</p>
+        <p className="registry-permission-note"><AlertTriangle size={13} /> {!admin ? '可搜索镜像；安装仅限管理员。' : '容器引擎不可用，可先浏览，恢复后再安装。'}</p>
       )}
 
       <Modal
         open={Boolean(selected)}
         onClose={closeImage}
         title={selected ? `安装 ${selected.name}` : '从仓库安装镜像'}
-        subtitle="选择标签，配置实例标识、端口、环境变量与命名卷；提交后自动拉取并启动"
+        subtitle="选择标签并配置实例，提交后自动拉取并启动"
         icon={<Download size={20} />}
         size="lg"
         closeDisabled={installing}
@@ -419,7 +419,7 @@ export function RegistryBrowser({
               <span className={cx('registry-icon', selected.official && 'is-official')}>{selected.official ? <ShieldCheck size={20} /> : <Box size={20} />}</span>
               <div>
                 <div className="registry-modal-name"><strong>{selected.repository}</strong>{selected.official && <Badge tone="success">官方镜像</Badge>}</div>
-                <p>{selected.description || '发布者未提供简短描述。'}</p>
+                <p>{selected.description || '暂无描述'}</p>
                 <span className="registry-modal-stats"><Download size={12} /> {formatCount(selected.pulls)} 次拉取 <Star size={12} /> {formatCount(selected.stars)} 星标</span>
               </div>
             </div>
@@ -430,8 +430,8 @@ export function RegistryBrowser({
                 <button type="button" className="btn btn-secondary btn-sm registry-inline-retry" onClick={() => setDetailTick((tick) => tick + 1)}><RefreshCw size={13} /> 重试</button>
               </Notice>
             )}
-            {detailLoading && <div className="registry-loading"><Spinner size={16} /> 正在读取仓库标签与架构信息…</div>}
-            {!detailLoading && detail && detail.tags.length === 0 && <Notice tone="warning" compact title="该仓库暂未返回可用标签">请返回选择其他镜像，或确认仓库为公开镜像。</Notice>}
+            {detailLoading && <div className="registry-loading"><Spinner size={16} /> 正在读取标签…</div>}
+            {!detailLoading && detail && detail.tags.length === 0 && <Notice tone="warning" compact title="该仓库没有可用标签">请选择其他镜像。</Notice>}
 
             <div className="registry-install-grid">
               <label className="field">
@@ -439,12 +439,12 @@ export function RegistryBrowser({
                 <select className="select mono" value={tag} onChange={(event) => { setTag(event.target.value); if (formError) setFormError(null); }} disabled={installing || detailLoading || !detail || detail.tags.length === 0}>
                   {(detail?.tags ?? []).map((item) => <option key={item.name} value={item.name}>{item.name}{item.sizeBytes > 0 ? ` · ${formatBytes(item.sizeBytes)}` : ''}</option>)}
                 </select>
-                <span className="field-hint">将从 <code>docker.io/{selected.repository}:{tag || '…'}</code> 拉取；默认优先选择 latest。列表按最近更新排序。</span>
+                <span className="field-hint">将从 <code>docker.io/{selected.repository}:{tag || '…'}</code> 拉取。</span>
               </label>
               <label className="field">
                 <span className="field-label"><span>实例标识 <em>*</em></span><code className="store-key">instanceName</code></span>
                 <input className="input mono" value={instanceName} onChange={(event) => { setInstanceName(event.target.value); if (formError) setFormError(null); }} placeholder="例如 redis-cache" maxLength={24} disabled={installing} autoComplete="off" autoCapitalize="none" spellCheck={false} />
-                <span className="field-hint">容器名 <code>vantage-{instanceName.trim() || '…'}</code>；仅小写字母、数字、短横线，须以字母开头且不能以短横线结尾。</span>
+                <span className="field-hint">容器名 <code>vantage-{instanceName.trim() || '…'}</code>；仅小写字母、数字、短横线，字母开头，不能以短横线结尾。</span>
               </label>
             </div>
 
@@ -458,13 +458,13 @@ export function RegistryBrowser({
             )}
 
             <div className="store-form-block">
-              <div className="form-section-label"><Network size={14} aria-hidden="true" /> 监听地址 <span>端口映射统一绑定此地址</span></div>
+              <div className="form-section-label"><Network size={14} aria-hidden="true" /> 监听地址 <span>用于全部端口映射</span></div>
               <div className="store-bind-grid">
                 <label className="field">
                   <span className="field-label"><span>监听地址预设 <em>*</em></span><code className="store-key">bindIp</code></span>
                   <select className="select" value={bindPreset} onChange={(event) => { const next = event.target.value as BindPreset; setBindPreset(next); if (next !== 'custom') setBindCustom(''); if (formError) setFormError(null); }} disabled={installing}>
                     <option value="127.0.0.1">127.0.0.1（仅本机/反向代理，推荐）</option>
-                    <option value="0.0.0.0">0.0.0.0（全部网口，注意防火墙）</option>
+                    <option value="0.0.0.0">0.0.0.0（全部网口，慎用）</option>
                     <option value="custom">自定义 IPv4 地址…</option>
                   </select>
                 </label>
@@ -476,16 +476,16 @@ export function RegistryBrowser({
                 )}
               </div>
               {bindPreset === '0.0.0.0' ? (
-                <div className="registry-bind-warning" role="alert"><AlertTriangle size={15} /><span><strong>0.0.0.0 会将已映射端口暴露到全部网口。</strong> 在路由器上可能经 DNAT 绕过 input 策略，请先配置防火墙；无需外部访问时保持 127.0.0.1。</span></div>
-              ) : <p className="registry-bind-note"><ShieldCheck size={13} /><span>仅当添加端口映射时生效；绑定 <code>{bindIp || '（待填写）'}</code>，不暴露未列出的容器内部端口。</span></p>}
+                <div className="registry-bind-warning" role="alert"><AlertTriangle size={15} /><span><strong>0.0.0.0 会将已映射端口暴露到全部网口。</strong> 在路由器上可能经 DNAT 绕过 input 防火墙，请先确认防火墙；无需外网访问时保持 127.0.0.1。</span></div>
+              ) : <p className="registry-bind-note"><ShieldCheck size={13} /><span>端口映射将绑定到 <code>{bindIp || '（待填写）'}</code>，未列出的容器端口不会暴露。</span></p>}
             </div>
 
             <div className="store-form-block">
               <div className="registry-block-head">
-                <div className="form-section-label"><Network size={14} aria-hidden="true" /> 端口映射 <span>可选，最多 {MAX_PORTS} 条；推送镜像前请确认应用实际容器端口</span></div>
+                <div className="form-section-label"><Network size={14} aria-hidden="true" /> 端口映射 <span>可选，最多 {MAX_PORTS} 条</span></div>
                 <button type="button" className="btn btn-secondary btn-sm" onClick={() => setPorts((rows) => [...rows, { id: nextRowId(), hostPort: '', containerPort: '', protocol: 'tcp' }])} disabled={installing || ports.length >= MAX_PORTS}><Plus size={13} /> 添加端口</button>
               </div>
-              {ports.length === 0 ? <p className="registry-block-empty">未映射到宿主机；适合只需在容器网络内访问的服务，或稍后通过其他方式访问。</p> : (
+              {ports.length === 0 ? <p className="registry-block-empty">未映射端口，服务仅在容器网络内可访问。</p> : (
                 <div className="registry-row-list">
                   {ports.map((row) => (
                     <div className="registry-port-row" key={row.id}>
@@ -502,15 +502,15 @@ export function RegistryBrowser({
 
             <div className="store-form-block">
               <div className="registry-block-head">
-                <div className="form-section-label"><Terminal size={14} aria-hidden="true" /> 环境变量 <span>可选，最多 {MAX_ENV} 条；值不会保存为容器标签或审计明文，但会进入容器配置</span></div>
+                <div className="form-section-label"><Terminal size={14} aria-hidden="true" /> 环境变量 <span>可选，最多 {MAX_ENV} 条</span></div>
                 <button type="button" className="btn btn-secondary btn-sm" onClick={() => setEnv((rows) => [...rows, { id: nextRowId(), key: '', value: '' }])} disabled={installing || env.length >= MAX_ENV}><Plus size={13} /> 添加变量</button>
               </div>
-              {env.length === 0 ? <p className="registry-block-empty">使用镜像默认配置。具体变量名、数据库密码等请以该镜像官方文档为准。</p> : (
+              {env.length === 0 ? <p className="registry-block-empty">使用镜像默认配置，变量名请参考镜像文档。</p> : (
                 <div className="registry-row-list">
                   {env.map((row) => (
                     <div className="registry-env-row" key={row.id}>
                       <input className="input mono" placeholder="变量名，例如 TZ" value={row.key} onChange={(event) => updateEnv(row.id, { key: event.target.value })} disabled={installing} autoComplete="off" spellCheck={false} aria-label="环境变量名" />
-                      <input className="input mono" type="password" placeholder="变量值（原样传入）" value={row.value} onChange={(event) => updateEnv(row.id, { value: event.target.value })} disabled={installing} autoComplete="new-password" spellCheck={false} aria-label="环境变量值" />
+                      <input className="input mono" type="password" placeholder="变量值" value={row.value} onChange={(event) => updateEnv(row.id, { value: event.target.value })} disabled={installing} autoComplete="new-password" spellCheck={false} aria-label="环境变量值" />
                       <button type="button" className="btn btn-ghost btn-xs registry-row-remove" onClick={() => setEnv((rows) => rows.filter((item) => item.id !== row.id))} disabled={installing} aria-label="移除此环境变量"><Trash2 size={14} /></button>
                     </div>
                   ))}
@@ -520,10 +520,10 @@ export function RegistryBrowser({
 
             <div className="store-form-block">
               <div className="registry-block-head">
-                <div className="form-section-label"><Database size={14} aria-hidden="true" /> 命名卷 <span>可选，最多 {MAX_VOLUMES} 个；随实例创建、卸载时可选择保留</span></div>
+                <div className="form-section-label"><Database size={14} aria-hidden="true" /> 命名卷 <span>可选，最多 {MAX_VOLUMES} 个，卸载时默认保留</span></div>
                 <button type="button" className="btn btn-secondary btn-sm" onClick={() => setVolumes((rows) => [...rows, { id: nextRowId(), name: '', containerPath: '' }])} disabled={installing || volumes.length >= MAX_VOLUMES}><Plus size={13} /> 添加命名卷</button>
               </div>
-              {volumes.length === 0 ? <p className="registry-block-empty">不创建额外命名卷；容器可写层会随删除容器丢失，需要持久化的目录请显式挂载命名卷。</p> : (
+              {volumes.length === 0 ? <p className="registry-block-empty">不挂载命名卷；删除容器后数据会丢失。</p> : (
                 <div className="registry-row-list">
                   {volumes.map((row) => (
                     <div className="registry-volume-row" key={row.id}>
@@ -532,14 +532,14 @@ export function RegistryBrowser({
                       <button type="button" className="btn btn-ghost btn-xs registry-row-remove" onClick={() => setVolumes((rows) => rows.filter((item) => item.id !== row.id))} disabled={installing} aria-label="移除此命名卷"><Trash2 size={14} /></button>
                     </div>
                   ))}
-                  <p className="registry-volume-preview">实际卷名 <code>{previewVolumeName}</code>，仅挂载明确列出的命名卷，不接受任意外部宿主机路径。</p>
+                  <p className="registry-volume-preview">实际卷名 <code>{previewVolumeName}</code>。</p>
                 </div>
               )}
             </div>
 
-            {bindPreset === '0.0.0.0' && ports.length > 0 && <Notice tone="warning" compact>你正在将端口映射到全部网口。在 VyOS 上请确认转发与 input 防火墙规则，避免无意开放数据库、Redis 等不应暴露的服务。</Notice>}
+            {bindPreset === '0.0.0.0' && ports.length > 0 && <Notice tone="warning" compact>端口已映射到全部网口，请确认 VyOS 防火墙规则，避免误暴露数据库等内部服务。</Notice>}
             <Notice tone="info" compact>
-              提交后服务端调用本机 Podman 拉取 <code>docker.io/{selected.repository}:{tag || '…'}</code> 并启动，可能耗时数十秒；镜像必须是公开可拉取的，且默认只加入 Vantage 隔离容器网络。<strong>环境变量值会传给容器，请只填写该镜像确实需要的配置。</strong>
+              提交后本机将拉取 <code>docker.io/{selected.repository}:{tag || '…'}</code> 并启动，可能耗时数十秒。镜像须为公开镜像。<strong>环境变量会传入容器，请只填写镜像需要的配置。</strong>
             </Notice>
             {formError && <div className="registry-form-error" role="alert"><AlertTriangle size={15} /><span>{formError}</span></div>}
             <button type="button" className="registry-change-image" onClick={closeImage} disabled={installing}><ChevronLeft size={13} /> 返回选择其他镜像</button>

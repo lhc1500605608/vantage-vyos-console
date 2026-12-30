@@ -97,7 +97,7 @@ function FlowDrawerContent({
         </Notice>
       ) : (
         <Notice tone="success" title="未命中风险规则" compact>
-          该会话由防火墙正常放行，未命中风险规则。
+          该会话已正常放行。
         </Notice>
       )}
 
@@ -172,7 +172,7 @@ function FlowDrawerContent({
             <span className="flow-client-link-action">查看终端 <ChevronRight size={14} /></span>
           </button>
         ) : (
-          <p className="detail-readonly">仅观测到源地址 <span className="mono">{flow.srcIp}</span>，未关联到已识别的终端设备。</p>
+          <p className="detail-readonly">仅观测到源地址 <span className="mono">{flow.srcIp}</span>，未识别到终端。</p>
         )}
       </section>
     </div>
@@ -264,7 +264,7 @@ export function TrafficPage() {
     setExporting(true);
     try {
       const result = await downloadFromApi(`/audit/flows/export${filterQuery}`);
-      if (result.count === 0) toast.info('当前筛选条件下没有会话记录，导出文件仅包含表头。', '导出完成');
+      if (result.count === 0) toast.info('没有符合条件的会话，导出文件仅含表头。', '导出完成');
       else toast.success(`已导出 ${formatCount(result.count)} 条会话记录${result.truncated ? '（达到单次导出上限）' : ''}。`, 'CSV 已下载');
     } catch (err) {
       toast.error(errorMessage(err), '导出失败');
@@ -280,10 +280,10 @@ export function TrafficPage() {
       if (kind === 'block-ip') {
         const reason = `高风险会话 · ${selectedFlow.app}`.slice(0, 40);
         const change = await changes.stage({ type: 'security.block_source', payload: { ip: selectedFlow.dstIp, reason } });
-        toast.info(`“${change.title}”已暂存。应用并确认后，转发链与管理面入站链会同时丢弃该来源。`, '已加入变更队列');
+        toast.info(`“${change.title}”已暂存。应用并确认后，将丢弃该来源的转发流量与管理面入站流量。`, '已加入变更队列');
       } else if (selectedFlow.clientId) {
         const change = await changes.stage({ type: 'client.block', payload: { clientId: selectedFlow.clientId } });
-        toast.info(`“${change.title}”已暂存。应用并确认后，转发链会丢弃该终端的全部流量。`, '已加入变更队列');
+        toast.info(`“${change.title}”已暂存。应用并确认后，将丢弃该终端的全部转发流量。`, '已加入变更队列');
       }
     } catch (err) {
       toast.error(errorMessage(err), '无法暂存处置动作');
@@ -299,7 +299,7 @@ export function TrafficPage() {
       const updated = await api<AuditSettings>('/audit/settings', { method: 'PUT', body: settingsDraft });
       settings.setData(updated);
       setSettingsDraft({ retentionDays: updated.retentionDays, captureDomains: updated.captureDomains });
-      toast.success('审计数据策略已更新并立即生效。', '策略已保存');
+      toast.success('审计策略已更新并生效。', '策略已保存');
       insights.refetch();
       flows.refetch();
     } catch (err) {
@@ -338,7 +338,7 @@ export function TrafficPage() {
     <div className="page traffic-page">
       <PageHeader
         title="流量审计"
-        description="检索会话、查看应用洞察与配置审计策略。"
+        description="会话检索、流量洞察与审计策略。"
         actions={
           <>
             <button type="button" className="btn btn-secondary" onClick={() => { flows.refetch(); insights.refetch(); settings.refetch(); }} disabled={flows.refreshing || insights.refreshing}>
@@ -430,10 +430,10 @@ export function TrafficPage() {
                 title={activeFilterCount > 0 ? '没有符合条件的会话' : mode === 'live' ? '尚未收到流记录' : '该时间范围内没有会话'}
                 description={
                   activeFilterCount > 0
-                    ? '尝试放宽风险、处置或类别筛选，或者缩短搜索关键字。'
+                    ? '请放宽筛选条件或缩短关键词。'
                     : mode === 'live'
-                      ? '配置 NetFlow v5 导出，或通过 HTTP 接入推送流记录。'
-                      : '所选时间范围内暂无流量，可扩大统计范围。'
+                      ? '请配置 NetFlow v5 或 HTTP 流接入。'
+                      : '可扩大统计范围。'
                 }
                 action={activeFilterCount > 0 ? <button type="button" className="btn btn-secondary" onClick={resetFilters}>清除全部筛选</button> : undefined}
               />
@@ -522,7 +522,7 @@ export function TrafficPage() {
               <EmptyState
                 icon={ChartNoAxesColumnIncreasing}
                 title="暂无可聚合的流量"
-                description={mode === 'live' ? '尚未收到流记录，接入遥测后自动生成排行。' : '当前时间范围内没有流量，请切换统计范围。'}
+                description={mode === 'live' ? '尚未收到流记录，接入后自动生成排行。' : '请切换统计范围。'}
               />
             </div>
           )}
@@ -586,12 +586,12 @@ export function TrafficPage() {
                   <div className="card-head">
                     <div>
                       <div className="card-title"><Globe2 size={16} />热门域名与目标</div>
-                      <div className="card-sub">{mode === 'live' ? '仅含域名字段的记录参与聚合' : '按域名或 TLS SNI 聚合'}</div>
+                      <div className="card-sub">{mode === 'live' ? '仅统计含域名的记录' : '按域名或 TLS SNI 聚合'}</div>
                     </div>
                   </div>
                   <div className="card-body insight-list-body">
                     {insights.data.topDomains.length === 0 ? (
-                      <EmptyState compact icon={Globe2} title="暂无可识别的域名" description="NetFlow v5 不含域名；可通过 HTTP 接入上报 domain / SNI。" />
+                      <EmptyState compact icon={Globe2} title="暂无可识别的域名" description="NetFlow v5 不含域名，可改用 HTTP 流接入。" />
                     ) : (
                       <table className="mini-insight-table">
                         <thead><tr><th>#</th><th>域名</th><th>类别</th><th>会话</th><th>流量</th></tr></thead>
@@ -669,7 +669,7 @@ export function TrafficPage() {
                   <div className="policy-field">
                     <div className="policy-field-copy">
                       <strong>流记录保留周期</strong>
-                      <p>超期记录自动清理；缩短周期会立即删除历史记录。</p>
+                      <p>超期自动清理；缩短周期会立即删除超出新周期的记录。</p>
                     </div>
                     <select
                       className="select policy-select"
@@ -687,7 +687,7 @@ export function TrafficPage() {
                   <div className="policy-field">
                     <div className="policy-field-copy">
                       <strong>域名与 SNI 记录</strong>
-                      <p>关闭后新记录不再保存域名与 SNI，历史数据不受影响。</p>
+                      <p>关闭后新记录不再保存域名与 SNI，历史记录保留。</p>
                     </div>
                     <Switch
                       checked={settingsDraft.captureDomains}
@@ -698,12 +698,12 @@ export function TrafficPage() {
                   </div>
                   <div className="policy-divider" />
                   <div className="policy-readonly-grid">
-                    <div><span>写入位置</span><strong>本机 SQLite</strong></div>
-                    <div><span>外部上传</span><strong>不会上传</strong></div>
+                    <div><span>存储位置</span><strong>本机</strong></div>
+                    <div><span>外部上传</span><strong>不上传</strong></div>
                     <div><span>生效方式</span><strong>保存后立即生效</strong></div>
                   </div>
                   {settingsDirty && editable && (
-                    <Notice tone="warning" compact>策略有尚未保存的修改。保存后立即生效{settingsDraft.retentionDays < settings.data.retentionDays ? '，并会清理超出新周期的历史记录' : ''}。</Notice>
+                    <Notice tone="warning" compact>有未保存的修改，保存后立即生效{settingsDraft.retentionDays < settings.data.retentionDays ? '，并清理超出新周期的记录' : ''}。</Notice>
                   )}
                   <div className="policy-actions">
                     <button
@@ -736,14 +736,14 @@ export function TrafficPage() {
                 <span className="collector-icon netflow"><Server size={17} /></span>
                 <div className="collector-copy">
                   <div className="collector-title"><strong>NetFlow v5 · UDP 监听</strong><Badge tone={settings.data?.collector.netflow.enabled ? 'success' : 'neutral'} dot>{settings.data?.collector.netflow.enabled ? `运行中 · :${settings.data.collector.netflow.port}` : '未启用'}</Badge></div>
-                  <p>解析 NetFlow v5 数据报，按目标端口推断应用；字节计数写入下行流量。</p>
+                  <p>按目标端口识别应用，字节数计入下行流量。</p>
                 </div>
               </div>
               <div className="collector-item">
                 <span className="collector-icon http"><Globe2 size={17} /></span>
                 <div className="collector-copy">
                   <div className="collector-title"><strong>HTTP 流记录接入</strong><Badge tone={settings.data?.collector.httpIngestEnabled ? 'success' : 'neutral'} dot>{settings.data?.collector.httpIngestEnabled ? '已启用' : '未启用'}</Badge></div>
-                  <p>支持 nfdump、Zeek 等采集器上报归一化记录，单次最多 500 条，可携带域名、应用与风险标签。</p>
+                  <p>接收 nfdump、Zeek 等采集器上报，单次最多 500 条，可带域名、应用与风险标签。</p>
                   <pre className="collector-code">{`curl -X POST https://<console>/api/ingest/flows \\
   -H "Authorization: Bearer $INGEST_TOKEN" \\
   -H "Content-Type: application/json" \\
@@ -760,7 +760,7 @@ export function TrafficPage() {
                 <span className="collector-icon demo"><Activity size={17} /></span>
                 <div className="collector-copy">
                   <div className="collector-title"><strong>内置流生成器</strong><Badge tone={mode === 'demo' ? 'success' : 'neutral'} dot>{mode === 'demo' ? '运行中 · 每 3.5 秒写入' : '未启用'}</Badge></div>
-                  <p>{mode === 'demo' ? '每 3.5 秒写入一组示例流记录，供筛选、导出与处置验证。' : '内置数据生成已停用。'}</p>
+                  <p>{mode === 'demo' ? '每 3.5 秒写入示例流记录。' : '已停用。'}</p>
                 </div>
               </div>
             </div>
@@ -795,7 +795,7 @@ export function TrafficPage() {
               </>
             ) : (
               <>
-                <span className="drawer-footnote">只读访客无法执行会话处置</span>
+                <span className="drawer-footnote">只读访客无法处置会话</span>
                 <button type="button" className="btn btn-secondary" onClick={closeFlow}>关闭</button>
               </>
             )

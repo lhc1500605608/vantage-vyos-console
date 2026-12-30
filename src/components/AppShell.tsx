@@ -265,7 +265,7 @@ function Topbar({
       </button>
 
       <div className="topbar-right">
-        <span className={cx('mode-pill', mode === 'live' ? 'mode-live' : 'mode-demo')} title={mode === 'live' ? '已连接真实 VyOS 设备' : '当前为模拟数据，不会触碰真实设备'}>
+        <span className={cx('mode-pill', mode === 'live' ? 'mode-live' : 'mode-demo')} title={mode === 'live' ? '已连接 VyOS 设备' : '模拟数据，不影响真实设备'}>
           {mode === 'live' ? <Radio size={13} /> : <FlaskConical size={13} />}
           {mode === 'live' ? '实时模式' : '演示模式'}
         </span>
@@ -308,7 +308,7 @@ function Topbar({
                     <span className="notify-copy">
                       <strong>更改等待确认保留</strong>
                       <span>{pending.title}</span>
-                      <em>请查看页面顶部的确认横幅</em>
+                      <em>请在页面顶部确认保留</em>
                     </span>
                     <ChevronRight size={15} />
                   </button>
@@ -334,7 +334,7 @@ function Topbar({
                 })}
                 {!pending && events.length === 0 && (
                   <div className="notify-empty">
-                    {security.loading ? <><Spinner size={15} /> 正在读取通知…</> : '暂无新的安全告警。'}
+                    {security.loading ? <><Spinner size={15} /> 正在读取通知…</> : '暂无安全告警'}
                   </div>
                 )}
               </div>
@@ -542,13 +542,13 @@ function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void 
             <div className="palette-empty">
               <span><Globe2 size={24} /></span>
               <strong>没有找到与“{query.trim()}”相关的结果</strong>
-              <p>可以尝试完整的 IP 地址、域名、应用名称、终端名称或规则编号。</p>
+              <p>试试 IP、域名、应用名、终端名或规则编号。</p>
             </div>
           )}
         </div>
         <div className="palette-footer">
           <span><kbd>Esc</kbd> 关闭</span>
-          <span><Command size={13} /> 搜索范围：页面、终端、防火墙规则、路由与流量会话</span>
+          <span><Command size={13} /> 页面、终端、规则、路由与流量会话</span>
         </div>
       </div>
     </div>,

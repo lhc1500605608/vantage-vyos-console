@@ -48,42 +48,42 @@ interface PermissionInfo {
 const PERMISSION_INFO: Record<Permission, PermissionInfo> = {
   'containers.managed.operate': {
     label: '托管容器操作与日志',
-    description: '启动、停止、重启托管容器与 Compose 栈，并查看日志。',
+    description: '启停托管容器与 Compose 栈，查看日志。',
     highRisk: false,
   },
   'containers.unmanaged.read': {
     label: '查看非托管容器',
-    description: '查看非托管容器的列表与运行状态。',
+    description: '查看非托管容器列表与状态。',
     highRisk: true,
   },
   'containers.unmanaged.logs': {
     label: '查看非托管日志',
-    description: '读取非托管容器日志，可能包含敏感信息。',
+    description: '读取非托管容器日志，可能含敏感信息。',
     highRisk: true,
   },
   'containers.unmanaged.operate': {
     label: '启停非托管容器',
-    description: '启动、停止、重启非托管容器，可能影响其他业务。',
+    description: '启停非托管容器，可能影响其他业务。',
     highRisk: true,
   },
   'containers.unmanaged.admin': {
     label: '删除非托管容器/管理镜像网络卷',
-    description: '删除非托管容器，管理镜像、网络与存储卷，可能丢失数据。',
+    description: '删除非托管容器，管理镜像、网络与卷，可能丢失数据。',
     highRisk: true,
   },
   'compose.yaml.read': {
     label: '读取 Compose 原始 YAML',
-    description: '查看 Compose 原始 YAML，可能包含明文密钥。',
+    description: '查看 Compose 原始 YAML，可能含明文密钥。',
     highRisk: true,
   },
   'compose.deploy': {
     label: '部署/重部署/下线 Compose',
-    description: '部署、重部署或下线 Compose 栈，重部署会短暂中断服务。',
+    description: '部署、重部署或下线 Compose 栈；重部署会短暂中断服务。',
     highRisk: true,
   },
   'changes.apply': {
     label: '应用/确认 VyOS 配置变更',
-    description: '应用、确认或回滚路由器配置，影响网络连通性与防火墙策略。',
+    description: '应用、确认或回滚路由器配置，影响网络连通性与防火墙。',
     highRisk: true,
   },
 };
@@ -105,12 +105,12 @@ const ROLE_META: Record<Role, RoleInfo> = {
   operator: {
     label: '操作员',
     tone: 'info',
-    summary: '默认可操作托管容器与 Compose 栈，其余权限按需授予。',
+    summary: '默认可操作托管容器与 Compose 栈。',
   },
   viewer: {
     label: '只读访客',
     tone: 'neutral',
-    summary: '默认只读，可按需授予指定操作权限。',
+    summary: '默认只读，可按需授予操作权限。',
   },
 };
 
@@ -191,7 +191,7 @@ function PermissionPicker({
               unavailable
                 ? `${ROLE_META[role].label}不可被授予该权限`
                 : roleDefault
-                  ? '角色默认权限：已默认勾选，可按最小权限原则取消'
+                  ? '角色默认权限，可取消'
                   : undefined
             }
           >
@@ -322,7 +322,7 @@ export function UsersPage() {
       return;
     }
     if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{2,31}$/.test(username)) {
-      setCreateError('用户名需为 3–32 个字符，只能包含字母、数字或 _ . -，且必须以字母或数字开头。');
+      setCreateError('用户名为 3–32 个字符，以字母或数字开头，可含字母、数字、_ . -。');
       return;
     }
     if (displayName.length > 64) {
@@ -330,7 +330,7 @@ export function UsersPage() {
       return;
     }
     if (createPassword.length < 12) {
-      setCreateError('初始密码至少需要 12 个字符。');
+      setCreateError('初始密码至少 12 个字符。');
       return;
     }
     if (createPassword.length > 256) {
@@ -481,7 +481,7 @@ export function UsersPage() {
       setResetTarget(null);
       setResetPassword('');
       setResetConfirm('');
-      toast.success(`已重置“${target.username}”的密码，该账号的全部现有会话已被撤销。`, '密码已重置');
+      toast.success(`已重置“${target.username}”的密码，现有会话已全部撤销。`, '密码已重置');
       refetch();
     } catch (err) {
       const message = errorMessage(err);
@@ -517,13 +517,13 @@ export function UsersPage() {
       setMfaTarget(null);
       setMfaError(null);
       if (self) {
-        toast.info(`已重置当前账号“${target.username}”的 MFA，全部会话已撤销，请重新登录并重新绑定身份验证器。`, 'MFA 已重置');
+        toast.info(`已重置当前账号“${target.username}”的 MFA，会话已撤销，请重新登录并重新绑定身份验证器。`, 'MFA 已重置');
         await logout();
         return;
       }
       applyUser({ ...target, mfaEnabled: false, sessionCount: 0 });
       toast.success(
-        `已重置“${target.username}”的 MFA，原有绑定立即失效，全部现有会话已撤销；该用户下次登录后需重新绑定身份验证器。`,
+        `已重置“${target.username}”的 MFA，原绑定失效，会话已撤销；下次登录需重新绑定身份验证器。`,
         'MFA 已重置',
       );
       refetch();
@@ -549,8 +549,8 @@ export function UsersPage() {
       applyUser(updated);
       toast.success(
         updated.enabled
-          ? `账号“${updated.username}”已启用，可重新登录控制台。`
-          : `账号“${updated.username}”已停用，其全部现有会话已被撤销。`,
+          ? `账号“${updated.username}”已启用。`
+          : `账号“${updated.username}”已停用，现有会话已撤销。`,
         updated.enabled ? '账号已启用' : '账号已停用',
       );
     } catch (err) {
@@ -571,13 +571,13 @@ export function UsersPage() {
       <div className="page users-page">
         <PageHeader
           title="用户与权限"
-          description="管理控制台账号、角色与细粒度授权。"
+          description="管理账号、角色与权限。"
         />
         <div className="card users-denied">
           <EmptyState
             icon={ShieldAlert}
             title="403 · 需要管理员权限"
-            description="用户与权限管理仅对管理员开放，请联系管理员。"
+            description="仅管理员可访问此页面。"
             action={<Link to="/" className="btn btn-secondary"><ShieldCheck size={15} /> 返回网络概览</Link>}
           />
         </div>
@@ -593,7 +593,7 @@ export function UsersPage() {
     <div className="page users-page">
       <PageHeader
         title="用户与权限"
-        description="管理控制台账号、角色与细粒度权限。"
+        description="管理账号、角色与权限。"
         actions={
           <>
             <button type="button" className="btn btn-secondary" onClick={refetch} disabled={refreshing || (loading && !data)}>
@@ -606,14 +606,14 @@ export function UsersPage() {
         }
       />
 
-      {loading && !data && <LoadingState label="正在读取用户、角色与授权…" rows={4} />}
+      {loading && !data && <LoadingState label="正在加载用户…" rows={4} />}
       {error && !data && <ErrorState message={error} onRetry={refetch} />}
 
       {data && (
         <>
           {error && (
             <Notice tone="warning" compact title="刷新用户列表失败">
-              {error} 当前显示的是上次读取的数据，可稍后点击“刷新”重试。
+              {error} 当前显示的是上次数据，请稍后点击“刷新”重试。
             </Notice>
           )}
 
@@ -644,7 +644,7 @@ export function UsersPage() {
                 <h2 id="users-list-title">全部用户</h2>
                 <span className="table-count">{users.length} 个账号</span>
               </div>
-              <p>权限变更立即生效；角色决定默认权限。</p>
+              <p>权限变更保存后立即生效。</p>
             </header>
 
             {users.length === 0 ? (
@@ -652,7 +652,7 @@ export function UsersPage() {
                 <EmptyState
                   icon={UsersRound}
                   title="还没有用户"
-                  description="创建第一个控制台账号并分配角色与权限。"
+                  description="创建第一个账号并分配角色与权限。"
                   action={<button type="button" className="btn btn-primary" onClick={openCreate}><UserPlus size={15} /> 新建用户</button>}
                 />
               </div>
@@ -709,7 +709,7 @@ export function UsersPage() {
                         </div>
                         {item.role === 'admin' ? (
                           <div className="user-perm-chips">
-                            <span className="user-perm-chip is-admin" title="管理员始终拥有全部权限，无法单独取消"><ShieldCheck size={12} aria-hidden="true" /> 全部权限（管理员）</span>
+                            <span className="user-perm-chip is-admin" title="管理员拥有全部权限，不可单独取消"><ShieldCheck size={12} aria-hidden="true" /> 全部权限（管理员）</span>
                           </div>
                         ) : granted.length > 0 ? (
                           <div className="user-perm-chips">
@@ -779,7 +779,7 @@ export function UsersPage() {
         open={createOpen}
         onClose={closeCreate}
         title="新建用户"
-        subtitle="创建账号并分配角色与初始权限。"
+        subtitle="创建账号并分配角色与权限。"
         icon={<UserPlus size={20} />}
         size="lg"
         closeDisabled={createBusy}
@@ -811,7 +811,7 @@ export function UsersPage() {
                 disabled={createBusy}
                 data-autofocus
               />
-              <span className="field-hint">3–32 个字符，只能包含字母、数字或 _ . -，以字母或数字开头；不区分大小写且不可重复。</span>
+              <span className="field-hint">3–32 个字符，以字母或数字开头，可含字母、数字、_ . -；不区分大小写。</span>
             </label>
             <label className="field">
               <span className="field-label"><span>显示名称</span><code className="user-field-key mono">可选</code></span>
@@ -845,7 +845,7 @@ export function UsersPage() {
               disabled={createBusy}
               aria-describedby="user-create-password-hint"
             />
-            <span className="field-hint" id="user-create-password-hint">至少 12 个字符；创建后不再显示，请通过安全渠道交付。</span>
+            <span className="field-hint" id="user-create-password-hint">至少 12 个字符，创建后不再显示，请安全交付。</span>
           </label>
 
           <label className="field">
@@ -877,7 +877,7 @@ export function UsersPage() {
             <PermissionPicker idPrefix="user-create" role={createRole} selected={createSelected} disabled={createBusy} onToggle={toggleCreatePermission} />
             {createHighRisk && (
               <Notice tone="warning" compact title="已勾选高风险权限">
-                高风险权限可读取宿主机信息、暴露密钥或影响网络配置，请确认确有必要。
+                高风险权限可能泄露密钥或影响网络配置，请确认确有必要。
               </Notice>
             )}
           </div>
@@ -950,12 +950,12 @@ export function UsersPage() {
               {editRole === 'admin' ? (
                 <p className="user-perm-lead">管理员固定拥有全部权限。</p>
               ) : (
-                <p className="user-perm-lead">“角色默认”可按需取消；“此角色不可授予”的权限无法勾选。</p>
+                <p className="user-perm-lead">“角色默认”可取消；“此角色不可授予”的权限无法勾选。</p>
               )}
               <PermissionPicker idPrefix="user-edit" role={editRole} selected={editSelected} disabled={editBusy} onToggle={toggleEditPermission} />
               {editHighRisk && (
                 <Notice tone="warning" compact title="已勾选高风险权限">
-                  高风险权限可读取宿主机信息、暴露密钥或影响网络配置，请确认确有必要。
+                  高风险权限可能泄露密钥或影响网络配置，请确认确有必要。
                 </Notice>
               )}
             </div>
@@ -969,7 +969,7 @@ export function UsersPage() {
         open={Boolean(resetTarget)}
         onClose={closeReset}
         title={resetTarget ? `重置密码 · ${resetTarget.displayName}` : '重置密码'}
-        subtitle={resetTarget ? `为 @${resetTarget.username} 设置新的登录密码。` : undefined}
+        subtitle={resetTarget ? `为 @${resetTarget.username} 设置新密码。` : undefined}
         icon={<KeyRound size={20} />}
         size="md"
         closeDisabled={resetBusy}
@@ -986,7 +986,7 @@ export function UsersPage() {
         {resetTarget && (
           <form id="user-reset-password-form" className="form-stack user-form" onSubmit={(event) => void handleResetSubmit(event)} noValidate>
             <Notice tone="warning" compact title="重置后该用户将被强制重新登录">
-              将撤销“{resetTarget.username}”的全部 {resetTarget.sessionCount} 个现有会话，旧密码立即失效。
+              将撤销“{resetTarget.username}”的全部 {resetTarget.sessionCount} 个会话，旧密码立即失效。
             </Notice>
             <label className="field">
               <span className="field-label"><span>新密码 <em>*</em></span><code className="user-field-key mono">password</code></span>
@@ -1005,7 +1005,7 @@ export function UsersPage() {
                 aria-describedby="user-reset-password-hint"
                 data-autofocus
               />
-              <span className="field-hint" id="user-reset-password-hint">至少 12 个字符，请通过安全渠道告知用户。</span>
+              <span className="field-hint" id="user-reset-password-hint">至少 12 个字符，请通过安全渠道告知。</span>
             </label>
             <label className="field">
               <span className="field-label"><span>确认新密码 <em>*</em></span><code className="user-field-key mono">confirm</code></span>
@@ -1035,7 +1035,7 @@ export function UsersPage() {
         title={mfaTarget ? `重置 MFA · ${mfaTarget.username}` : '重置 MFA'}
         description={
           mfaTarget
-            ? `将清除“${mfaTarget.displayName}”（@${mfaTarget.username}）的身份验证器绑定，并立即撤销该账号的全部 ${mfaTarget.sessionCount} 个现有会话。`
+            ? `将清除“${mfaTarget.displayName}”（@${mfaTarget.username}）的验证器绑定，并撤销该账号全部 ${mfaTarget.sessionCount} 个会话。`
             : undefined
         }
         confirmLabel="确认重置 MFA"
@@ -1047,11 +1047,11 @@ export function UsersPage() {
         {mfaTarget && (
           <div className="user-mfa-reset-body">
             <Notice tone="warning" compact title="重置后该用户需要重新绑定身份验证器">
-              原有 TOTP 绑定立即失效且无法恢复；全部现有会话将被撤销，用户需重新登录并绑定身份验证器。
+              原绑定立即失效且无法恢复；全部会话将被撤销，用户需重新登录并绑定验证器。
             </Notice>
             {mfaTarget.id === user?.id && (
               <Notice tone="danger" compact title="你正在重置当前登录账号">
-                提交后你的全部会话也会被撤销，需立即重新登录并重新绑定身份验证器。
+                提交后你的会话也会被撤销，需重新登录并重新绑定验证器。
               </Notice>
             )}
             {mfaError && <Notice tone="danger" compact title="重置 MFA 失败">{mfaError}</Notice>}

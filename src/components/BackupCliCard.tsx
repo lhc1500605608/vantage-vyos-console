@@ -19,8 +19,8 @@ export function BackupCliCard({ compact = false }: { compact?: boolean }) {
           <div className="card-title"><HardDrive size={16} />{compact ? '加密备份（CLI 参考）' : '加密备份（CLI）'}</div>
           <div className="card-sub">
             {compact
-              ? '离线恢复、命令行校验与定时任务参考；由 root 在主机终端执行，与上方 Web 管理互补'
-              : '原生 VyOS 配置快照的可验证加密备份、校验与批量保留；在主机终端由运维执行，控制台只读展示操作说明'}
+              ? '离线恢复、命令行校验与定时任务参考，由 root 在主机终端执行'
+              : '在主机终端由 root 执行的加密备份、校验与保留命令参考'}
           </div>
         </div>
         <Badge tone="neutral"><Terminal size={12} /> 仅主机终端执行</Badge>
@@ -29,12 +29,12 @@ export function BackupCliCard({ compact = false }: { compact?: boolean }) {
       <div className="card-body backup-cli-body">
         <div className="backup-cli-grid">
           <div className="backup-cli-step">
-            <h5><span className="backup-cli-num">1</span>准备口令文件（root 0600，不随命令传递明文）</h5>
+            <h5><span className="backup-cli-num">1</span>准备口令文件（root 0600）</h5>
             <pre className="backup-cli-code"><code>{`umask 077
 openssl rand -base64 32 > /root/vantage-backup.pass
 chmod 600 /root/vantage-backup.pass`}</code></pre>
             <p>
-              口令与备份文件分开离线保管。口令来源：<code>--passphrase-file</code>（推荐）→ <code>VANTAGE_BACKUP_PASSPHRASE</code> → 交互终端无回显输入；CLI 不接受命令行明文口令。
+              口令请与备份分开保管。优先使用 <code>--passphrase-file</code>，也可用 <code>VANTAGE_BACKUP_PASSPHRASE</code> 或交互终端输入；不接受命令行明文口令。
             </p>
           </div>
 
@@ -43,7 +43,7 @@ chmod 600 /root/vantage-backup.pass`}</code></pre>
               <h5><span className="backup-cli-num">2</span>创建并保留最近 14 份</h5>
               <pre className="backup-cli-code"><code>{RUN_COMMAND}</code></pre>
               <p>
-                <code>run</code> 仅在本次创建成功后按 manifest 清理受管旧备份；不带 <code>--prune</code> 时即使超出 <code>--keep</code> 也不删除文件。可用 <code>--snapshot NAME</code> 指定保留快照、<code>--state-dir DIR</code> 指定 guardd 状态目录（默认 <code>/config/vantage/guardd</code>）。
+                <code>run</code> 仅在本次创建成功后清理旧备份；不带 <code>--prune</code> 时不会删除文件。可用 <code>--snapshot NAME</code> 指定快照、<code>--state-dir DIR</code> 指定状态目录（默认 <code>/config/vantage/guardd</code>）。
               </p>
             </div>
           )}
@@ -53,7 +53,7 @@ chmod 600 /root/vantage-backup.pass`}</code></pre>
             <pre className="backup-cli-code"><code>{`${LIST_COMMAND}
 ${VERIFY_ALL_COMMAND}`}</code></pre>
             <p>
-              <code>list</code> 不需要口令，读取每个备份头部元数据；<code>verify-all</code> 在内存中完整认证解密，不写文件、不改变配置或 guardd 状态。退出码：<code>0</code> 至少 1 份且全部通过；<code>1</code> 任一失败、无备份或操作错误；<code>2</code> 用法错误或缺少/无效口令。
+              <code>list</code> 不需要口令，仅读取备份元数据；<code>verify-all</code> 在内存中校验，不写文件或修改配置。退出码：<code>0</code> 至少 1 份且全部通过；<code>1</code> 有失败、无备份或操作错误；<code>2</code> 用法错误或口令无效。
             </p>
           </div>
 
@@ -61,7 +61,7 @@ ${VERIFY_ALL_COMMAND}`}</code></pre>
             <h5><span className="backup-cli-num">{compact ? '3' : '4'}</span>独立清理旧备份</h5>
             <pre className="backup-cli-code"><code>{PRUNE_COMMAND}</code></pre>
             <p>
-              <code>prune</code> 要求目录中存在合法 manifest（缺失或损坏时拒绝，不降级为扫描删除）；只删除 manifest 已记录且名称与 magic 校验通过的受管旧备份，保留最新 <code>--keep</code> 份，不删除外来文件或符号链接。
+              <code>prune</code> 仅清理 manifest 中记录且校验通过的旧备份，保留最新 <code>--keep</code> 份，不删除其他文件或符号链接；manifest 缺失或损坏时拒绝执行。
             </p>
           </div>
         </div>
@@ -72,18 +72,18 @@ ${VERIFY_ALL_COMMAND}`}</code></pre>
             <span>
               {compact ? (
                 <>
-                  <strong>控制台边界：</strong>上方“加密备份管理”通过 guardd 触发备份与校验并仅下载密文；本参考用于 root 终端排障、离线校验与定时任务。控制台不接收、不保存口令、密钥或配置明文，也不提供恢复、删除或单独清理按钮。
+                  <strong>说明：</strong>上方“加密备份管理”可触发备份、校验并下载密文；本参考供 root 终端排障、离线校验与定时任务使用。控制台不接收或保存口令、密钥，不提供恢复、删除或清理操作。
                 </>
               ) : (
                 <>
-                  <strong>控制台边界：</strong>本卡片只提供操作说明。控制台不执行备份、校验、清理或恢复命令，不读取或保存口令、密钥与备份内容，也不展示配置明文；备份由主机上的 <code>vantage-ctl</code> 加密写入并保存。
+                  <strong>说明：</strong>本卡片仅为操作说明，控制台不执行备份、校验、清理或恢复命令，也不读取或保存口令、密钥与备份内容。
                 </>
               )}
             </span>
           </p>
           <p>
             <TriangleAlert size={13} aria-hidden="true" />
-            <span><strong>定时与恢复：</strong>定时执行可用 root 的 systemd timer 或 cron 调用 <code>backup run</code> 与 <code>verify-all</code>（示例仅在文档，未自动安装）。恢复需先停止 guardd，再由 root 执行 <code>vantage-ctl backup restore FILE --yes --passphrase-file …</code>；完整格式、退出码与安全边界见 <code>docs/ENCRYPTED-BACKUP.md</code>（第 7 节为批量保留与定时示例）。</span>
+            <span><strong>定时与恢复：</strong>可用 root 的 systemd timer 或 cron 定时执行 <code>backup run</code> 与 <code>verify-all</code>。恢复需先停止 guardd，再由 root 执行 <code>vantage-ctl backup restore FILE --yes --passphrase-file …</code>；详见 <code>docs/ENCRYPTED-BACKUP.md</code>。</span>
           </p>
         </div>
       </div>

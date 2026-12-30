@@ -55,7 +55,7 @@ export function RecoveryCodesPanel({ status, recoveryCodes, onIssued, onAcknowle
       if (!result?.recoveryCodes?.length) throw new Error('恢复码响应无效，请重试。');
       setPassword('');
       onIssued(result.recoveryCodes, result.remaining);
-      toast.success('新的恢复码已生成，旧恢复码已全部失效。请立即保存。', '恢复码已更新');
+      toast.success('新的恢复码已生成，旧恢复码已失效。请立即保存。', '恢复码已更新');
     } catch (err) {
       setPassword('');
       setError(errorMessage(err));
@@ -72,9 +72,9 @@ export function RecoveryCodesPanel({ status, recoveryCodes, onIssued, onAcknowle
       if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable');
       await navigator.clipboard.writeText(recoveryCodes.join('\n'));
       setCopied(true);
-      toast.info('恢复码已复制，请粘贴到离线安全位置并清除剪贴板。');
+      toast.info('恢复码已复制，请离线保存并清除剪贴板。');
     } catch {
-      toast.error('无法访问剪贴板，请手动选择恢复码并复制。', '复制失败');
+      toast.error('无法自动复制，请手动选择恢复码复制。', '复制失败');
     }
   };
 
@@ -83,8 +83,8 @@ export function RecoveryCodesPanel({ status, recoveryCodes, onIssued, onAcknowle
     try {
       const lines = [
         'Vantage 恢复码',
-        '每枚恢复码仅可使用一次；生成新的恢复码后，以下全部恢复码立即失效。',
-        '请离线妥善保存，不要通过聊天工具或邮件发送。',
+        '每枚仅可使用一次；重新生成后，以下恢复码立即失效。',
+        '请离线保存，勿通过聊天或邮件发送。',
         '',
         ...recoveryCodes,
         '',
@@ -99,9 +99,9 @@ export function RecoveryCodesPanel({ status, recoveryCodes, onIssued, onAcknowle
       anchor.click();
       anchor.remove();
       window.setTimeout(() => URL.revokeObjectURL(url), 1500);
-      toast.info('恢复码文件已下载，请存放在离线安全位置。');
+      toast.info('恢复码文件已下载，请离线保存。');
     } catch {
-      toast.error('无法下载恢复码文件，请使用“复制全部恢复码”并手动保存。', '下载失败');
+      toast.error('下载失败，请改用“复制全部恢复码”。', '下载失败');
     }
   };
 
@@ -120,7 +120,7 @@ export function RecoveryCodesPanel({ status, recoveryCodes, onIssued, onAcknowle
           <span className="identity-section-icon" aria-hidden="true"><LifeBuoy size={18} /></span>
           <div>
             <h2 id="recovery-panel-title">恢复码</h2>
-            <p>当身份验证器或通行密钥暂时不可用时，可使用一次性恢复码完成登录。</p>
+            <p>身份验证器或通行密钥不可用时，可使用恢复码登录。</p>
           </div>
         </div>
         <span className={`identity-tag ${remaining === 0 ? 'is-warning' : ''}`}>
@@ -135,7 +135,7 @@ export function RecoveryCodesPanel({ status, recoveryCodes, onIssued, onAcknowle
             <AlertTriangle size={18} aria-hidden="true" />
             <div>
               <strong>请立即保存这些恢复码</strong>
-              <p>下列恢复码只在本次显示，关闭、确认已保存或刷新页面后将无法再次查看。每枚恢复码仅可使用一次，请离线保存在安全位置。</p>
+              <p>仅本次显示，每枚仅可使用一次。请离线保存。</p>
             </div>
           </div>
           <div className="recovery-code-grid" aria-label="一次性恢复码列表">
@@ -155,7 +155,7 @@ export function RecoveryCodesPanel({ status, recoveryCodes, onIssued, onAcknowle
               <ShieldCheck size={14} aria-hidden="true" /> 我已保存恢复码
             </button>
           </div>
-          <p className="recovery-onetime-note">请勿通过聊天工具、邮件或截图分享恢复码。保存完成后点击“我已保存恢复码”，列表将立即从页面清除。</p>
+          <p className="recovery-onetime-note">请勿截图或分享。保存后点击“我已保存恢复码”，列表将立即清除。</p>
         </div>
       )}
 
@@ -163,12 +163,12 @@ export function RecoveryCodesPanel({ status, recoveryCodes, onIssued, onAcknowle
         {!enabled ? (
           <div className="identity-inline-alert is-info" role="note">
             <AlertTriangle size={15} aria-hidden="true" />
-            <div>当前未启用多因素认证，无法生成恢复码。请先启用身份验证器（TOTP）或添加通行密钥作为认证方式；首次启用时系统会自动生成恢复码。</div>
+            <div>多因素认证未启用，不能生成恢复码。请先启用身份验证器或添加通行密钥。</div>
           </div>
         ) : remaining === 0 && !hasFreshCodes ? (
           <div className="identity-inline-alert is-warning" role="status">
             <AlertTriangle size={15} aria-hidden="true" />
-            <div><strong>当前没有可用的恢复码。</strong> 如果身份验证器或通行密钥暂时不可用，将无法通过恢复码登录。请立即生成新的恢复码并妥善保存。</div>
+            <div><strong>当前没有可用的恢复码。</strong> 请立即生成并离线保存。</div>
           </div>
         ) : null}
 
@@ -176,8 +176,7 @@ export function RecoveryCodesPanel({ status, recoveryCodes, onIssued, onAcknowle
           <div className="identity-recovery-form-copy">
             <strong className="identity-subtitle"><KeyRound size={14} aria-hidden="true" /> {actionLabel}</strong>
             <p>
-              {remaining > 0 ? '生成新的恢复码后，此前生成的所有恢复码立即失效。' : '生成一组新的一次性恢复码，用于在缺少其他验证方式时登录。'}
-              新恢复码仅在生成后显示一次，请提前准备离线保存位置。{hasFreshCodes ? ' 上方尚未确认保存的恢复码也会立即失效。' : ''}
+              {remaining > 0 ? '重新生成后，旧恢复码立即失效。' : '生成一次性恢复码，仅在本次显示。'}{hasFreshCodes ? ' 上方未确认保存的恢复码也会失效。' : ''}
             </p>
           </div>
           <div className="identity-recovery-fields">

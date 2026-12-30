@@ -346,7 +346,7 @@ func parseWireGuard(config configMap, mode string) *changes.WireGuardData {
 	sort.SliceStable(interfaces, func(i, j int) bool { return interfaces[i].Name < interfaces[j].Name })
 	return &changes.WireGuardData{
 		Mode: mode, Interfaces: interfaces,
-		Notices: []string{"实时模式仅从运行配置读取 WireGuard 接口与对等端；握手时间、收发流量等运行时遥测尚未采集，相关字段显示为空。"},
+		Notices: []string{"WireGuard 接口与对等端来自配置；握手与流量遥测尚未采集。"},
 	}
 }
 
@@ -834,12 +834,12 @@ func parseFirewallRules(chain, family string, filter configMap, notices *[]strin
 		raw := nodes[key]
 		id, err := strconv.Atoi(key)
 		if err != nil || id <= 0 {
-			*notices = append(*notices, fmt.Sprintf("规则 %s #%s 的编号无法识别，未在列表中展示（配置保持不变）。", chain, key))
+			*notices = append(*notices, fmt.Sprintf("规则 %s #%s 编号无效，未展示；配置保持不变。", chain, key))
 			continue
 		}
 		rule := parseFirewallRuleNode(family, id, raw)
 		if family == changes.FirewallFamilyIPv4 && rule.ReadOnly {
-			*notices = append(*notices, fmt.Sprintf("规则 %s #%d 含当前控制台无法无损重建的配置（%s），已作为只读规则展示并锁定，不能通过本控制台编辑、启停或删除。", chain, id, strings.Join(rule.Unsupported, "、")))
+			*notices = append(*notices, fmt.Sprintf("规则 %s #%d 含无法无损重建的配置（%s），已锁定为只读，不能编辑、启停或删除。", chain, id, strings.Join(rule.Unsupported, "、")))
 		}
 		rules = append(rules, rule)
 	}
@@ -885,7 +885,7 @@ func parseFirewall(config configMap) (changes.FirewallSet, []string) {
 		}
 	}
 	if ipv6Seen {
-		notices = append(notices, "IPv6 防火墙过滤规则来自运行配置，仅支持只读查看；本控制台只写入 IPv4 规则。")
+		notices = append(notices, "IPv6 规则仅只读展示；本控制台只写 IPv4 规则。")
 	}
 	return chains, notices
 }
@@ -1151,7 +1151,7 @@ func activeBlocksFromChains(chains changes.FirewallSet) []changes.ActiveBlock {
 		}
 		if len(missing) > 0 {
 			block.Degraded = true
-			warning := fmt.Sprintf("封禁不完整：规则组 %s 缺少 %s 链的 drop 规则，未同时覆盖转发链与管理面入站链；请解除后重新封禁。", block.GroupID, strings.Join(missing, "、"))
+			warning := fmt.Sprintf("封禁不完整：规则组 %s 缺少 %s 链的 drop 规则；请解除后重新封禁。", block.GroupID, strings.Join(missing, "、"))
 			block.Warning = &warning
 		}
 		blocks = append(blocks, *block)

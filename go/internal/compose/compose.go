@@ -121,7 +121,7 @@ func scalarString(value any, label string, max int) (string, error) {
 	switch v := value.(type) {
 	case string:
 		if strings.ContainsRune(v, 0) {
-			return "", bad(label + " 包含非法字符。")
+			return "", bad(label + " 含非法字符。")
 		}
 		if utf8.RuneCountInString(v) > max {
 			return "", bad(fmt.Sprintf("%s 超过 %d 字符。", label, max))
@@ -131,7 +131,7 @@ func scalarString(value any, label string, max int) (string, error) {
 		return strconv.FormatInt(v, 10), nil
 	case float64:
 		if math.IsNaN(v) || math.IsInf(v, 0) {
-			return "", bad(fmt.Sprintf("%s 必须是字符串、数字或布尔值（不支持从宿主环境透传）。", label))
+			return "", bad(fmt.Sprintf("%s 须为字符串、数字或布尔值（不支持宿主环境透传）。", label))
 		}
 		return strconv.FormatFloat(v, 'f', -1, 64), nil
 	case bool:
@@ -140,7 +140,7 @@ func scalarString(value any, label string, max int) (string, error) {
 		}
 		return "false", nil
 	default:
-		return "", bad(fmt.Sprintf("%s 必须是字符串、数字或布尔值（不支持从宿主环境透传）。", label))
+		return "", bad(fmt.Sprintf("%s 须为字符串、数字或布尔值（不支持宿主环境透传）。", label))
 	}
 }
 
@@ -150,13 +150,13 @@ func stringList(value any, label string, maxItems int) ([]string, error) {
 	}
 	items, ok := value.([]any)
 	if !ok || len(items) > maxItems {
-		return nil, bad(fmt.Sprintf("%s 必须是字符串列表（最多 %d 项）。", label, maxItems))
+		return nil, bad(fmt.Sprintf("%s 须为字符串列表（最多 %d 项）。", label, maxItems))
 	}
 	out := make([]string, 0, len(items))
 	for index, item := range items {
 		text, ok := item.(string)
 		if !ok {
-			return nil, bad(fmt.Sprintf("%s[%d] 必须是字符串。", label, index))
+			return nil, bad(fmt.Sprintf("%s[%d] 须为字符串。", label, index))
 		}
 		out = append(out, text)
 	}
@@ -170,7 +170,7 @@ func ParseDuration(raw any, label string, fallbackMs int64) (int64, error) {
 	}
 	text, ok := scalarText(raw)
 	if !ok {
-		return 0, bad(fmt.Sprintf("%s 不是有效的 Compose 时长（示例 30s、1m30s、500ms）。", label))
+		return 0, bad(fmt.Sprintf("%s 不是有效的 Compose 时长（如 30s、1m30s、500ms）。", label))
 	}
 	if number, isNumber := raw.(float64); isNumber {
 		text = strconv.FormatFloat(number, 'f', -1, 64) + "s"
@@ -179,7 +179,7 @@ func ParseDuration(raw any, label string, fallbackMs int64) (int64, error) {
 	}
 	trimmed := strings.TrimSpace(text)
 	if !durationRe.MatchString(trimmed) {
-		return 0, bad(fmt.Sprintf("%s 不是有效的 Compose 时长（示例 30s、1m30s、500ms）。", label))
+		return 0, bad(fmt.Sprintf("%s 不是有效的 Compose 时长（如 30s、1m30s、500ms）。", label))
 	}
 	total := 0.0
 	for _, match := range durationPartRe.FindAllStringSubmatch(trimmed, -1) {
@@ -209,7 +209,7 @@ func commandValue(raw any, label string) ([]string, error) {
 			return nil, nil
 		}
 		if utf8.RuneCountInString(text) > 4096 || strings.ContainsRune(text, 0) {
-			return nil, bad(label + " 长度无效或包含非法字符。")
+			return nil, bad(label + " 长度无效或含非法字符。")
 		}
 		return []string{"/bin/sh", "-c", text}, nil
 	}
@@ -218,12 +218,12 @@ func commandValue(raw any, label string) ([]string, error) {
 		return nil, err
 	}
 	if len(list) == 0 {
-		return nil, bad(label + " 必须是非空字符串数组，单参数不超过 2048 字符。")
+		return nil, bad(label + " 须为非空字符串数组，单参数不超过 2048 字符。")
 	}
 	joinedLength := 0
 	for i, item := range list {
 		if utf8.RuneCountInString(item) > 2048 || strings.ContainsRune(item, 0) {
-			return nil, bad(label + " 必须是非空字符串数组，单参数不超过 2048 字符。")
+			return nil, bad(label + " 须为非空字符串数组，单参数不超过 2048 字符。")
 		}
 		if i > 0 {
 			joinedLength++
@@ -231,7 +231,7 @@ func commandValue(raw any, label string) ([]string, error) {
 		joinedLength += len(item)
 	}
 	if joinedLength > 8192 {
-		return nil, bad(label + " 必须是非空字符串数组，单参数不超过 2048 字符。")
+		return nil, bad(label + " 须为非空字符串数组，单参数不超过 2048 字符。")
 	}
 	return list, nil
 }
@@ -312,16 +312,16 @@ func parsePort(raw any, label string) (Port, error) {
 	}
 	switch v := raw.(type) {
 	case int64:
-		return Port{}, bad(fmt.Sprintf("%s 请写成 \"主机端口:容器端口\"，例如 \"8080:80\"；不支持仅声明容器端口。", label))
+		return Port{}, bad(fmt.Sprintf("%s 请写成 \"主机端口:容器端口\"，如 \"8080:80\"；不支持只写容器端口。", label))
 	case float64:
 		if float64(int64(v)) == v {
-			return Port{}, bad(fmt.Sprintf("%s 请写成 \"主机端口:容器端口\"，例如 \"8080:80\"；不支持仅声明容器端口。", label))
+			return Port{}, bad(fmt.Sprintf("%s 请写成 \"主机端口:容器端口\"，如 \"8080:80\"；不支持只写容器端口。", label))
 		}
-		return Port{}, bad(label + " 端口映射格式无效。")
+		return Port{}, bad(label + " 端口映射无效。")
 	case string:
 		return parsePortString(v, label)
 	default:
-		return Port{}, bad(label + " 端口映射格式无效。")
+		return Port{}, bad(label + " 端口映射无效。")
 	}
 }
 
@@ -354,7 +354,7 @@ func parsePortString(raw, label string) (Port, error) {
 	hostPort, hostErr := strconv.Atoi(hostText)
 	containerPort, targetErr := strconv.Atoi(targetText)
 	if hostErr != nil || targetErr != nil || hostPort < 1 || hostPort > 65535 || containerPort < 1 || containerPort > 65535 {
-		return Port{}, bad(label + " 端口必须在 1–65535 之间。")
+		return Port{}, bad(label + " 端口须在 1–65535 之间。")
 	}
 	return Port{HostIP: hostIP, HostPort: hostPort, ContainerPort: containerPort, Protocol: protocolPart}, nil
 }
@@ -381,7 +381,7 @@ func parseEnvironment(raw any, label string) (map[string]string, error) {
 			}
 			at := strings.Index(text, "=")
 			if at <= 0 {
-				return nil, bad(fmt.Sprintf("%s[%d] 需要 KEY=VALUE；不支持从宿主环境透传变量。", label, index))
+				return nil, bad(fmt.Sprintf("%s[%d] 需要 KEY=VALUE；不支持宿主环境透传。", label, index))
 			}
 			entries = append(entries, envEntry{key: text[:at], value: text[at+1:]})
 		}
@@ -394,7 +394,7 @@ func parseEnvironment(raw any, label string) (map[string]string, error) {
 			entries = append(entries, envEntry{key: key, value: value})
 		}
 	} else {
-		return nil, bad(label + " 必须是键值映射或 KEY=VALUE 列表。")
+		return nil, bad(label + " 须为键值映射或 KEY=VALUE 列表。")
 	}
 	for _, entry := range entries {
 		if !envKeyRe.MatchString(entry.key) {
@@ -439,14 +439,14 @@ func parseLabels(raw any, label string) (map[string]string, error) {
 			entries = append(entries, envEntry{key: key, value: value})
 		}
 	} else {
-		return nil, bad(label + " 必须是映射或 KEY=VALUE 列表。")
+		return nil, bad(label + " 须为映射或 KEY=VALUE 列表。")
 	}
 	for _, entry := range entries {
 		if !labelKeyRe.MatchString(entry.key) {
 			return nil, bad(fmt.Sprintf("%s 标签名 %s 无效。", label, entry.key))
 		}
 		if strings.HasPrefix(entry.key, "vantage.") {
-			return nil, bad(label + " 不能使用保留前缀 vantage.。")
+			return nil, bad(label + " 不能使用保留前缀 vantage。")
 		}
 		value, err := scalarString(entry.value, label+"."+entry.key, 256)
 		if err != nil {
@@ -539,7 +539,7 @@ func parseHealthcheck(raw any, serviceName string) (*containers.Healthcheck, err
 		retries = int(value)
 	}
 	if intervalMs < 1000 || intervalMs > 86_400_000 || timeoutMs < 1000 || timeoutMs > 3_600_000 || startPeriodMs > 3_600_000 {
-		return nil, bad(label + " 的时间间隔超出允许范围（interval 1s–24h、timeout 1s–1h、start_period ≤1h）。")
+		return nil, bad(label + " 的时间间隔超出范围（interval 1s–24h，timeout 1s–1h，start_period ≤1h）。")
 	}
 	if retries < 1 || retries > 100 {
 		return nil, bad(label + ".retries 必须是 1–100 的整数。")
@@ -550,13 +550,13 @@ func parseHealthcheck(raw any, serviceName string) (*containers.Healthcheck, err
 // Parse validates and converts a Compose YAML document for stackName.
 func Parse(yamlText, stackName string) (*Parsed, error) {
 	if !stackNameRe.MatchString(stackName) || strings.HasSuffix(stackName, "-") {
-		return nil, bad("栈名称须以小写字母开头，仅含小写字母、数字和短横线，长度 2–20，不能以短横线结尾。")
+		return nil, bad("栈名称须以小写字母开头，仅含小写字母、数字、短横线，长度 2–20，不能以短横线结尾。")
 	}
 	if strings.TrimSpace(yamlText) == "" {
 		return nil, bad("Compose YAML 不能为空。")
 	}
 	if len(yamlText) > maxYAMLBytes {
-		return nil, bad("Compose YAML 超过 128 KB 上限。")
+		return nil, bad("Compose YAML 超过 128 KB。")
 	}
 	raw, err := parseYAMLDocument(yamlText)
 	if err != nil {
@@ -568,15 +568,15 @@ func Parse(yamlText, stackName string) (*Parsed, error) {
 	}
 	for _, key := range root.keys {
 		if !topKeys[key] {
-			return nil, bad(fmt.Sprintf("Compose 顶层不支持字段 %s；本版支持 services、networks、volumes。", key))
+			return nil, bad(fmt.Sprintf("Compose 顶层不支持字段 %s；仅支持 services、networks、volumes。", key))
 		}
 	}
 	warnings := []string{}
 	if root.has("version") {
-		warnings = append(warnings, "version 字段仅为兼容旧版 Compose，已忽略。")
+		warnings = append(warnings, "version 字段为旧版兼容项，已忽略。")
 	}
 	if root.has("name") {
-		warnings = append(warnings, "栈名称由 Vantage 的栈名字段管理，Compose 内的 name 已忽略。")
+		warnings = append(warnings, "Compose 内的 name 已忽略，栈名以栈名字段为准。")
 	}
 	servicesRawValue, _ := root.get("services")
 	servicesRaw := asMap(servicesRawValue)
@@ -584,7 +584,7 @@ func Parse(yamlText, stackName string) (*Parsed, error) {
 		return nil, bad("Compose 至少需要定义一个 services 服务。")
 	}
 	if servicesRaw.len() > maxServices {
-		return nil, bad("单个栈最多支持 16 个服务。")
+		return nil, bad("单个栈最多 16 个服务。")
 	}
 
 	networkOrder := []string{}
@@ -598,7 +598,7 @@ func Parse(yamlText, stackName string) (*Parsed, error) {
 	if networksValue, present := root.get("networks"); present && networksValue != nil {
 		networksRaw := asMap(networksValue)
 		if networksRaw == nil {
-			return nil, bad("networks 必须是映射。")
+			return nil, bad("networks 须为映射。")
 		}
 		for _, name := range networksRaw.keys {
 			if !resourceNameRe.MatchString(name) {
@@ -613,7 +613,7 @@ func Parse(yamlText, stackName string) (*Parsed, error) {
 			if config != nil {
 				for _, key := range config.keys {
 					if key != "driver" && key != "internal" {
-						return nil, bad(fmt.Sprintf("networks.%s 不支持字段 %s（禁止 external/name/driver_opts 等）。", name, key))
+						return nil, bad(fmt.Sprintf("networks.%s 不支持字段 %s（禁用 external/name/driver_opts）。", name, key))
 					}
 				}
 				if driverValue, ok := config.get("driver"); ok && driverValue != "bridge" {
@@ -628,7 +628,7 @@ func Parse(yamlText, stackName string) (*Parsed, error) {
 				}
 			}
 			if len(networkSpecs) >= 10 {
-				return nil, bad("单个栈最多支持 10 个网络。")
+				return nil, bad("单个栈最多 10 个网络。")
 			}
 			addNetwork(Network{Name: name, Internal: internal})
 		}
@@ -645,7 +645,7 @@ func Parse(yamlText, stackName string) (*Parsed, error) {
 	if volumesValue, present := root.get("volumes"); present && volumesValue != nil {
 		volumesRaw := asMap(volumesValue)
 		if volumesRaw == nil {
-			return nil, bad("volumes 必须是命名卷映射。")
+			return nil, bad("volumes 须为命名卷映射。")
 		}
 		for _, name := range volumesRaw.keys {
 			if !resourceNameRe.MatchString(name) {
@@ -668,7 +668,7 @@ func Parse(yamlText, stackName string) (*Parsed, error) {
 				if driverOpts, ok := config.get("driver_opts"); ok {
 					opts := asMap(driverOpts)
 					if opts == nil || opts.len() > 0 {
-						return nil, bad(fmt.Sprintf("volumes.%s: 禁止 driver_opts（可能挂载宿主路径）。", name))
+						return nil, bad(fmt.Sprintf("volumes.%s: 禁止 driver_opts（可挂载宿主路径）。", name))
 					}
 				}
 				if externalValue, ok := config.get("external"); ok {
@@ -688,10 +688,10 @@ func Parse(yamlText, stackName string) (*Parsed, error) {
 				}
 			}
 			if len("vantage-stack-"+stackName+"-"+name) > 63 {
-				return nil, bad(fmt.Sprintf("volumes.%s: 生成的引擎卷名超过 63 字符，请缩短栈名或卷名。", name))
+				return nil, bad(fmt.Sprintf("volumes.%s: 卷名超过 63 字符，请缩短栈名或卷名。", name))
 			}
 			if len(volumeOrder) >= 15 {
-				return nil, bad("单个栈最多支持 15 个命名卷。")
+				return nil, bad("单个栈最多 15 个命名卷。")
 			}
 			addVolume(name)
 		}
@@ -709,7 +709,7 @@ func Parse(yamlText, stackName string) (*Parsed, error) {
 		}
 		for _, key := range serviceRaw.keys {
 			if dangerousKeys[key] {
-				return nil, bad(fmt.Sprintf("services.%s.%s 属于高权限或宿主耦合能力，本版 Compose 安全子集禁止使用。", name, key))
+				return nil, bad(fmt.Sprintf("services.%s.%s 属于高权限或宿主耦合项，安全子集禁止使用。", name, key))
 			}
 			if !serviceKeys[key] {
 				return nil, bad(fmt.Sprintf("services.%s 不支持字段 %s。", name, key))
@@ -751,7 +751,7 @@ func Parse(yamlText, stackName string) (*Parsed, error) {
 		if portsValue, present := serviceRaw.get("ports"); present && portsValue != nil {
 			items, ok := portsValue.([]any)
 			if !ok || len(items) > 20 {
-				return nil, bad(fmt.Sprintf("services.%s.ports 必须是最多 20 项的列表。", name))
+				return nil, bad(fmt.Sprintf("services.%s.ports 须为列表，最多 20 项。", name))
 			}
 			bindings := map[string]bool{}
 			for index, item := range items {
@@ -766,7 +766,7 @@ func Parse(yamlText, stackName string) (*Parsed, error) {
 				bindings[key] = true
 				ports = append(ports, port)
 				if port.HostIP == "0.0.0.0" {
-					warnings = append(warnings, fmt.Sprintf("服务 %s 的端口 %d/%s 显式绑定 0.0.0.0（所有网口），在软路由/多网卡宿主机上可能通过 PREROUTING DNAT 绕过 VyOS INPUT 防火墙；建议改用 127.0.0.1 或指定内网地址。", name, port.HostPort, port.Protocol))
+					warnings = append(warnings, fmt.Sprintf("服务 %s 的端口 %d/%s 绑定 0.0.0.0（所有网口），在软路由/多网卡上可能经 PREROUTING DNAT 绕过 VyOS INPUT 防火墙；建议改用 127.0.0.1 或内网地址。", name, port.HostPort, port.Protocol))
 				}
 			}
 		}
@@ -774,7 +774,7 @@ func Parse(yamlText, stackName string) (*Parsed, error) {
 		if mountsValue, present := serviceRaw.get("volumes"); present && mountsValue != nil {
 			items, ok := mountsValue.([]any)
 			if !ok || len(items) > 20 {
-				return nil, bad(fmt.Sprintf("services.%s.volumes 必须是最多 20 项的列表。", name))
+				return nil, bad(fmt.Sprintf("services.%s.volumes 须为列表，最多 20 项。", name))
 			}
 			targets := map[string]bool{}
 			for index, item := range items {
@@ -830,13 +830,13 @@ func Parse(yamlText, stackName string) (*Parsed, error) {
 				}
 				if !volumeNames[source] {
 					if len(volumeOrder) >= 15 {
-						return nil, bad("单个栈最多支持 15 个命名卷。")
+						return nil, bad("单个栈最多 15 个命名卷。")
 					}
 					addVolume(source)
 					warnings = append(warnings, fmt.Sprintf("命名卷 %s 已在顶层自动声明。", source))
 				}
 				if len("vantage-stack-"+stackName+"-"+source) > 63 {
-					return nil, bad(fmt.Sprintf("命名卷 %s 生成的引擎名称超过 63 字符，请缩短栈名或卷名。", source))
+					return nil, bad(fmt.Sprintf("命名卷 %s 的引擎名称超过 63 字符，请缩短栈名或卷名。", source))
 				}
 				targets[target] = true
 				mounts = append(mounts, VolumeRef{Source: source, Target: target})
@@ -881,10 +881,10 @@ func Parse(yamlText, stackName string) (*Parsed, error) {
 					if options := asMap(value); options != nil && options.len() == 0 {
 						continue
 					}
-					return nil, bad(fmt.Sprintf("services.%s.networks.%s: 暂不支持 aliases/ipv4_address 等高级选项。", name, network))
+					return nil, bad(fmt.Sprintf("services.%s.networks.%s: 暂不支持 aliases、ipv4_address 等选项。", name, network))
 				}
 			} else {
-				return nil, bad(fmt.Sprintf("services.%s.networks 必须是网络名称列表或映射。", name))
+				return nil, bad(fmt.Sprintf("services.%s.networks 须为网络名称列表或映射。", name))
 			}
 		}
 		if len(networks) == 0 {
@@ -901,12 +901,12 @@ func Parse(yamlText, stackName string) (*Parsed, error) {
 			}
 			if _, exists := networkSpecs[network]; !exists {
 				if len(networkSpecs) >= 10 {
-					return nil, bad("单个栈最多支持 10 个网络。")
+					return nil, bad("单个栈最多 10 个网络。")
 				}
 				addNetwork(Network{Name: network, Internal: false})
 			}
 			if len("vantage-stack-"+stackName+"-"+network) > 63 {
-				return nil, bad(fmt.Sprintf("网络 %s 生成的引擎名称超过 63 字符，请缩短栈名或网络名。", network))
+				return nil, bad(fmt.Sprintf("网络 %s 的引擎名称超过 63 字符，请缩短栈名或网络名。", network))
 			}
 		}
 		commandRaw, _ := serviceRaw.get("command")

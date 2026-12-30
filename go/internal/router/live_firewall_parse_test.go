@@ -171,7 +171,7 @@ func TestParseProductionIPv4AndIPv6Firewall(t *testing.T) {
 		t.Fatalf("notices = %d, want 4: %v", len(notices), notices)
 	}
 	joinedNotices := strings.Join(notices, "\n")
-	for _, want := range []string{"规则 input #50", "leaf:time", "规则 input #70", "source.address:multiple", "规则 input #90", "protocol:17", "IPv6 防火墙过滤规则来自运行配置，仅支持只读查看"} {
+	for _, want := range []string{"规则 input #50", "leaf:time", "规则 input #70", "source.address:multiple", "规则 input #90", "protocol:17", "IPv6 规则仅只读展示；本控制台只写 IPv4 规则。"} {
 		if !strings.Contains(joinedNotices, want) {
 			t.Errorf("notices missing %q:\n%s", want, joinedNotices)
 		}

@@ -123,9 +123,9 @@ export function SystemPage() {
     if (!config.data) return;
     try {
       await navigator.clipboard.writeText(config.data.text);
-      toast.success(`已复制 ${configLines.length} 行运行配置到剪贴板。`);
+      toast.success(`已复制 ${configLines.length} 行运行配置。`);
     } catch {
-      toast.error('浏览器拒绝了剪贴板访问，请使用下载按钮保存配置。', '复制失败');
+      toast.error('浏览器拒绝剪贴板访问，请改用下载。', '复制失败');
     } finally {
       setCopying(false);
     }
@@ -140,7 +140,7 @@ export function SystemPage() {
     anchor.download = `${system.data?.router.hostname ?? 'vyos'}-running.conf`;
     anchor.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    toast.success('运行配置快照已下载。');
+    toast.success('已下载运行配置。');
   };
 
   const data = system.data;
@@ -248,8 +248,8 @@ export function SystemPage() {
                     <h4>资源使用率</h4>
                     <span className="device-health-time">
                       {data.health.collectedAt !== null && data.health.collectedAt !== undefined
-                        ? `主机事实采集于 ${formatTime(data.health.collectedAt, true)}`
-                        : data.mode === 'live' ? '实时主机事实未采集' : '演示数据'}
+                        ? `采集于 ${formatTime(data.health.collectedAt, true)}`
+                        : data.mode === 'live' ? '未采集主机数据' : '演示数据'}
                     </span>
                   </div>
                   {resourceRows.map((metric) => (
@@ -263,7 +263,7 @@ export function SystemPage() {
                     </div>
                   ))}
                   {Array.isArray(data.health.errors) && data.health.errors.length > 0 && (
-                    <p className="device-health-errors">主机事实采集提示：{data.health.errors.join('；')}</p>
+                    <p className="device-health-errors">采集提示：{data.health.errors.join('；')}</p>
                   )}
                   <HostHealthDetails health={data.health} />
                 </div>
@@ -276,8 +276,8 @@ export function SystemPage() {
                   <div className="card-title"><Activity size={16} />服务状态</div>
                   <div className="card-sub">
                     {data.mode === 'live'
-                      ? '来自 systemd 单元观测与活动解析探测的真实状态；无法确认时标记为「未知」，不推断为运行中'
-                      : '演示数据：服务状态为模拟值'}
+                      ? '来自 systemd 与运行探测；无法确认时显示「未知」'
+                      : '演示数据，服务状态为模拟值'}
                   </div>
                 </div>
                 <span className="table-count">
@@ -349,7 +349,7 @@ export function SystemPage() {
               <div>
                 <div className="card-title">{tab === 'audit' ? <FileText size={16} /> : <Terminal size={16} />}{tab === 'audit' ? '操作审计日志' : '运行配置快照'}</div>
                 <div className="card-sub">
-                  {!isAdmin ? '仅管理员可查看操作审计与运行配置' : tab === 'audit' ? '登录、变更、处置与导出记录' : mode === 'demo' ? '根据当前运行状态生成的只读预览' : '经 VyOS API 读取的脱敏只读快照'}
+                  {!isAdmin ? '仅管理员可查看操作审计与运行配置' : tab === 'audit' ? '登录、变更、处置与导出记录' : mode === 'demo' ? '只读预览' : '只读脱敏快照'}
                 </div>
               </div>
               {isAdmin && (
@@ -376,7 +376,7 @@ export function SystemPage() {
                 {auditLog.loading && !auditLog.data && <LoadingState label="正在读取审计日志…" rows={4} />}
                 {auditLog.error && !auditLog.data && <div className="card-pad"><ErrorState message={auditLog.error} onRetry={auditLog.refetch} /></div>}
                 {auditLog.data && auditLog.data.items.length === 0 && (
-                  <EmptyState icon={History} title="暂无操作记录" description="登录、变更与安全处置操作会自动记录在这里。" />
+                  <EmptyState icon={History} title="暂无操作记录" description="登录、变更与处置操作会记录在这里。" />
                 )}
                 {auditLog.data && auditLog.data.items.length > 0 && (
                   <>

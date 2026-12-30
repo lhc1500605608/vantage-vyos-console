@@ -38,7 +38,7 @@ func NewMFA(st *store.Store, cfg *config.Config) (*MFAService, error) {
 func (m *MFAService) Available() bool { return m.key != nil }
 
 func mfaUnavailable() error {
-	return model.NewAppError(503, "MFA_UNAVAILABLE", "多因素认证暂时不可用：未配置有效的 VANTAGE_DATA_KEY，无法加密、解密或校验 TOTP 配置。请配置正确的数据加密密钥后重试。")
+	return model.NewAppError(503, "MFA_UNAVAILABLE", "多因素认证不可用：未配置有效的 VANTAGE_DATA_KEY，请配置数据加密密钥后重试。")
 }
 
 func mfaInvalidChallenge() error {
@@ -70,7 +70,7 @@ func (m *MFAService) decrypt(ciphertext string) (string, error) {
 	}
 	plain, err := DecryptSecretWithContext(ciphertext, m.key, MFAContext)
 	if err != nil {
-		return "", model.NewAppError(503, "MFA_UNAVAILABLE", "多因素认证配置无法使用当前 VANTAGE_DATA_KEY 解密，请检查数据密钥是否与启用时一致。")
+		return "", model.NewAppError(503, "MFA_UNAVAILABLE", "无法用当前 VANTAGE_DATA_KEY 解密 MFA 配置，请检查数据密钥是否与启用时一致。")
 	}
 	return plain, nil
 }

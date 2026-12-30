@@ -278,7 +278,7 @@ export function OverviewPage() {
 
         <section className={cx('overview-guide', guideOpen && 'is-open')} aria-label="流接入引导">
           <div className="overview-guide-row">
-            <p className="overview-guide-text">实时模式已连接 · 如需吞吐趋势与会话审计，请配置 NetFlow v5 或 HTTP 流接入</p>
+            <p className="overview-guide-text">实时模式已连接 · 配置 NetFlow v5 或 HTTP 流接入后显示吞吐趋势与会话审计</p>
             <button
               type="button"
               className="overview-guide-toggle"
@@ -292,8 +292,8 @@ export function OverviewPage() {
           </div>
           {guideOpen && (
             <div id="overview-guide-detail" className="overview-guide-detail">
-              <p><strong>NetFlow v5</strong> · 在 VyOS 配置 flow-accounting，将流记录导出至本控制台 UDP 采集端口。</p>
-              <p><strong>HTTP 流接入</strong> · 采集器向 <code>POST /api/ingest/flows</code> 推送归一化记录，使用 <code>INGEST_TOKEN</code> 鉴权。</p>
+              <p><strong>NetFlow v5</strong> · 在 VyOS 配置 flow-accounting，导出到本控制台 UDP 端口。</p>
+              <p><strong>HTTP 流接入</strong> · 向 <code>POST /api/ingest/flows</code> 推送记录，使用 <code>INGEST_TOKEN</code> 鉴权。</p>
               <div className="overview-guide-foot">
                 <span>当前：NetFlow v5 {data.collector.netflow ? '已启用' : '未启用'} · HTTP 流接入 {data.collector.httpIngest ? '已启用' : '未启用'}</span>
                 <button type="button" className="card-link" onClick={() => navigate('/traffic?tab=policy')}>
@@ -317,7 +317,7 @@ export function OverviewPage() {
             </div>
             <div className="card-body iface-detail-list">
               {interfaces.length === 0 && (
-                <EmptyState compact icon={Cable} title="未发现接口配置" description="VyOS 运行配置中没有可展示的接口。" />
+                <EmptyState compact icon={Cable} title="未发现接口配置" description="运行配置中没有接口。" />
               )}
               {interfaces.map((iface) => {
                 const status = iface.adminUp ? interfaceStatus(iface) : { label: '已禁用', tone: 'neutral', dot: true };
@@ -571,7 +571,7 @@ export function OverviewPage() {
           className="stat-card"
           title={
             stats.totalClients !== null
-              ? `共 ${stats.totalClients} 台终端，${stats.totalClients - (stats.onlineClients ?? 0)} 台离线，含访客与 IoT`
+              ? `共 ${stats.totalClients} 台终端，${stats.totalClients - (stats.onlineClients ?? 0)} 台离线`
               : stats.onlineClients === null
                 ? '尚未接入终端识别源'
                 : '最近 15 分钟活跃源地址'
@@ -601,8 +601,8 @@ export function OverviewPage() {
           className="stat-card"
           title={
             dataLive
-              ? '今日拦截来自流记录中的阻断处置'
-              : `今日威胁拦截 ${stats.blockedToday === null ? '—' : formatCount(stats.blockedToday)} 次，${blockedEventTypes} 类威胁已命中，策略持续生效中`
+              ? '流记录中的阻断处置'
+              : `今日拦截 ${stats.blockedToday === null ? '—' : formatCount(stats.blockedToday)} 次，命中 ${blockedEventTypes} 类威胁`
           }
         >
           <div className="stat-top">
@@ -616,8 +616,8 @@ export function OverviewPage() {
               <span className="stat-accent-text">流记录中的阻断处置</span>
             ) : (
               <>
-                <span className="stat-accent-text">{blockedEventTypes} 类威胁已命中</span>
-                <span>策略持续生效中</span>
+                <span className="stat-accent-text">命中 {blockedEventTypes} 类威胁</span>
+                <span>策略生效中</span>
               </>
             )}
           </div>
@@ -629,7 +629,7 @@ export function OverviewPage() {
           <div className="card-head">
             <div>
               <div className="card-title"><Activity size={16} />吞吐趋势</div>
-              <div className="card-sub">{range === '24h' ? '最近 24 小时' : '最近 1 小时'} · 上下行实时吞吐 · 每 5 秒自动刷新</div>
+              <div className="card-sub">{range === '24h' ? '最近 24 小时' : '最近 1 小时'} · 每 5 秒自动刷新</div>
             </div>
             <div className="traffic-controls">
               <div className="chart-legend">
@@ -682,7 +682,7 @@ export function OverviewPage() {
               <div className="card-title"><Cpu size={16} />系统健康</div>
               <div className="card-sub">
                 {router.model}
-                {health.collectedAt !== null && health.collectedAt !== undefined ? ` · 主机事实采集于 ${formatTime(health.collectedAt, true)}` : ''}
+                {health.collectedAt !== null && health.collectedAt !== undefined ? ` · 采集于 ${formatTime(health.collectedAt, true)}` : ''}
               </div>
             </div>
             <Badge tone={healthBadge.tone} dot>{healthBadge.label}</Badge>
@@ -744,7 +744,7 @@ export function OverviewPage() {
           </div>
           <div className="card-body interfaces-compact">
             {interfaces.length === 0 && (
-              <EmptyState compact icon={Cable} title="未发现接口配置" description="VyOS 运行配置中没有可展示的接口。" />
+              <EmptyState compact icon={Cable} title="未发现接口配置" description="运行配置中没有接口。" />
             )}
             {interfaces.map((iface) => {
               const status = interfaceStatus(iface);

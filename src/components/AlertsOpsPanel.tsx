@@ -89,16 +89,16 @@ function guarddSummary(signals: AlertStatusView['signals']): GuarddSummary {
     return {
       tone: 'success',
       live: true,
-      badge: 'guardd 只读状态直连（guardd_direct）',
-      detail: '最新 guardd 事务状态来自 API socket 的只读查询；不修改 guardd，不发送 apply/confirm/rollback。',
+      badge: 'guardd 状态（直连）',
+      detail: '直连只读查询 guardd 事务状态。',
     };
   }
   if (!hasNewFields) {
     return {
       tone: 'warning',
       live: false,
-      badge: 'guardd 直接状态不可读（旧版后端）',
-      detail: '当前后端未提供 guardd 直连状态字段，已回退为变更/审计信号（数据库回退）。',
+      badge: 'guardd 状态不可读（旧版后端）',
+      detail: '当前后端不支持直连查询，已改用变更与审计记录。',
     };
   }
   if (signals.guarddLastError === 'disabled') {
@@ -106,22 +106,22 @@ function guarddSummary(signals: AlertStatusView['signals']): GuarddSummary {
       tone: 'neutral',
       live: false,
       badge: 'guardd 直连状态未启用',
-      detail: '未启用 guardd 直连状态（ALERT_GUARD_SOCKET=off 或未配置）：使用变更/审计信号（数据库回退）。',
+      detail: '未启用 guardd 直连状态（ALERT_GUARD_SOCKET=off 或未配置），已改用变更与审计记录。',
     };
   }
   if (signals.guarddLastError === 'unsupported_status' || signals.guarddSupported === false) {
     return {
       tone: 'neutral',
       live: false,
-      badge: '旧版 guardd 暂不支持只读状态',
-      detail: '已降级为变更/审计信号（数据库回退）；不会把无法确认的 guardd 状态显示为正常或已恢复。',
+      badge: '旧版 guardd 不支持只读状态',
+      detail: '旧版 guardd 不支持只读状态，已改用变更与审计记录。',
     };
   }
   return {
     tone: 'warning',
     live: false,
-    badge: 'guardd 状态暂不可读（降级）',
-    detail: `本次未能直连 guardd 状态（${signals.guarddLastError || 'unreachable'}）：使用变更/审计信号（数据库回退）；最近一次观测不代表实时状态，也不视为已恢复。`,
+    badge: 'guardd 状态暂不可读',
+    detail: `无法直连 guardd（${signals.guarddLastError || 'unreachable'}），已改用变更与审计记录；以下为最近一次观测，并非实时状态。`,
   };
 }
 
@@ -163,11 +163,11 @@ function describeTestResult(result: AlertTestResult): { notice: ActionNotice; to
       notice: {
         tone: 'warning',
         title: '测试告警待重试',
-        message: `事件 ${result.eventId} 当前状态 pending（排队重试），已尝试 ${result.attempts} 次；将按重试策略自动重试。${result.lastError ? `最近错误：${result.lastError}` : ''}`,
+        message: `事件 ${result.eventId} 正在等待重试，已尝试 ${result.attempts} 次，将按重试策略自动重试。${result.lastError ? `最近错误：${result.lastError}` : ''}`,
       },
       toast: {
         kind: 'warning',
-        message: `测试告警已进入重试队列（pending）${result.lastError ? `：${result.lastError}` : ''}。`,
+        message: `测试告警等待重试（pending）${result.lastError ? `：${result.lastError}` : ''}。`,
         title: '测试告警待重试',
       },
     };
@@ -229,9 +229,9 @@ export function AlertsOpsPanel({
         setErrorStatus(err.status);
         setError(
           err.status === 404
-            ? '当前后端未提供告警状态接口（/api/alerts/status 返回 404）：告警模块未启用或后端版本较旧。'
+            ? '当前后端未启用告警模块或版本较旧。'
             : err.status === 403
-              ? '当前账号无权读取生产运维告警状态（仅管理员可访问）。'
+              ? '仅管理员可查看运维告警。'
               : err.message,
         );
       } else {
@@ -290,11 +290,11 @@ export function AlertsOpsPanel({
       await fetchStatus(true);
     } catch (err) {
       if (err instanceof ApiRequestError && (err.status === 503 || err.code === 'ALERTS_NOT_CONFIGURED')) {
-        const message = err.message || '未配置外发告警 Webhook（ALERT_WEBHOOK_URL），无法发送测试告警。';
+        const message = err.message || '未配置告警 Webhook（ALERT_WEBHOOK_URL），无法发送测试告警。';
         setActionNotice({
           tone: 'warning',
-          title: '未配置外发告警（HTTP 503）',
-          message: `${message} 请在 root API 环境（如 deploy/go/api.env）配置 ALERT_WEBHOOK_URL 后重启 API；控制台不接收任意 Webhook 地址。`,
+          title: '未配置外发告警',
+          message: `${message} 请在 root API 环境（如 deploy/go/api.env）配置后重启 API。`,
         });
         toast.error(message, '未配置外发告警');
         // Refresh so the card reflects the still-unconfigured state (enabled=false).
@@ -344,7 +344,7 @@ export function AlertsOpsPanel({
       <div className="card-head">
         <div>
           <div className="card-title"><Bell size={16} />生产运维告警</div>
-          <div className="card-sub">外发 Webhook 通道、主机阈值与变更/回滚信号（仅管理员可查看）</div>
+          <div className="card-sub">外发 Webhook、主机阈值与变更信号（仅管理员）</div>
         </div>
         <div className="alerts-head-actions">
           {status && (
@@ -370,10 +370,10 @@ export function AlertsOpsPanel({
           <EmptyState
             compact
             icon={Bell}
-            title="告警状态不可用（旧版后端或未启用告警模块）"
+            title="告警状态不可用"
             description={
               <>
-                当前后端未声明告警能力（/api/alerts 管理接口仅由新版 Go API 提供）。配置 <code>ALERT_WEBHOOK_URL</code> 并使用包含告警模块的 Go API 后，这里会显示外发通道、阈值、队列与投递历史；旧后端不会被反复探测。
+                当前后端未提供告警模块。配置 <code>ALERT_WEBHOOK_URL</code> 并使用新版 Go API 后，这里会显示通道、阈值与投递历史。
               </>
             }
             action={
@@ -396,7 +396,7 @@ export function AlertsOpsPanel({
               title="告警模块未启用或后端版本较旧"
               description={
                 <>
-                  {error} 这不会影响设备、服务、审计与配置快照等既有功能；告警未启用时不会外发任何通知。
+                  {error} 其他功能不受影响；未启用时不会外发通知。
                 </>
               }
               action={
@@ -421,13 +421,13 @@ export function AlertsOpsPanel({
           <>
             {error && (
               <Notice tone="warning" compact title="刷新告警状态失败">
-                {error} 已保留上次读取的状态，可能不是最新。
+                {error} 当前显示的是上次读取的状态。
               </Notice>
             )}
 
             {!enabled && (
               <Notice tone="info" compact title="外发告警未配置">
-                未设置 <code>ALERT_WEBHOOK_URL</code>（或告警模块被停用）时，后台不采样也不外发。控制台不接受任意 Webhook 地址输入，也不回显密钥；请在 root API 环境（如 <code>deploy/go/api.env</code>）配置后重启 API。
+                未设置 <code>ALERT_WEBHOOK_URL</code> 时不会采样或外发告警。请在 root API 环境（如 <code>deploy/go/api.env</code>）配置后重启 API。
               </Notice>
             )}
 
@@ -437,14 +437,14 @@ export function AlertsOpsPanel({
                 <dd>
                   <div className="alerts-channel-row">
                     <Badge tone="neutral">{(status.channel.type || 'webhook').toUpperCase()}</Badge>
-                    <code className="mono alerts-channel-url" title="URL 已在服务端脱敏">{status.channel.url || '未配置'}</code>
+                    <code className="mono alerts-channel-url" title="已脱敏">{status.channel.url || '未配置'}</code>
                     <Badge tone={status.channel.signing ? 'success' : 'neutral'} dot>
                       {status.channel.signing ? 'HMAC 签名已配置' : '未配置签名'}
                     </Badge>
-                    {status.channel.hasQuery && <Badge tone="warning">原 URL 含查询参数（已隐藏）</Badge>}
+                    {status.channel.hasQuery && <Badge tone="warning">含查询参数（已隐藏）</Badge>}
                   </div>
                   <span className="alerts-channel-note">
-                    URL 始终脱敏为 <code>scheme://host/…</code>，不显示路径与查询令牌；签名密钥不回显。通道由 root API 环境变量 <code>ALERT_WEBHOOK_URL</code> / <code>ALERT_WEBHOOK_SECRET</code> 决定。
+                    URL 已脱敏，不显示路径与查询参数；签名密钥不回显。通道由 <code>ALERT_WEBHOOK_URL</code> / <code>ALERT_WEBHOOK_SECRET</code> 配置。
                   </span>
                 </dd>
               </div>
@@ -469,9 +469,9 @@ export function AlertsOpsPanel({
                 <dd>起始 {status.retry.baseSeconds} 秒 · 上限 {status.retry.maxSeconds} 秒 · 最多 {status.retry.maxAttempts} 次</dd>
               </div>
               <div className="alerts-fact">
-                <dt>后台 worker</dt>
+                <dt>后台任务</dt>
                 <dd className="alerts-inline-badges">
-                  <Badge tone={status.workerRunning ? 'success' : 'neutral'} dot>{status.workerRunning ? 'worker 运行中' : 'worker 未运行'}</Badge>
+                  <Badge tone={status.workerRunning ? 'success' : 'neutral'} dot>{status.workerRunning ? '后台任务运行中' : '后台任务未运行'}</Badge>
                 </dd>
               </div>
               <div className="alerts-fact">
@@ -493,7 +493,7 @@ export function AlertsOpsPanel({
                 className="btn btn-secondary btn-sm"
                 onClick={() => void handleCheck()}
                 disabled={busy}
-                title="立即采样主机健康与变更/回滚信号并更新告警状态"
+                title="立即采样主机健康与变更信号"
               >
                 {checkBusy ? <Spinner size={14} /> : <RefreshCw size={14} />}
                 立即采样
@@ -503,13 +503,13 @@ export function AlertsOpsPanel({
                 className="btn btn-primary btn-sm"
                 onClick={() => void handleTest()}
                 disabled={busy}
-                title="真实尝试向已配置的 Webhook 投递一条测试告警并记录审计日志"
+                title="向已配置的 Webhook 投递一条测试告警"
               >
                 {testBusy ? <Spinner size={14} /> : <Send size={14} />}
                 发送测试告警
               </button>
               <span className="alerts-action-hint">
-                “立即采样”运行一次主机健康与变更信号检查；“发送测试告警”会真实尝试向已配置 Webhook 投递测试事件（不发送任意 URL，服务端记录审计日志）。
+                “立即采样”刷新主机健康与变更信号；“发送测试告警”会真实投递到已配置的 Webhook。
               </span>
             </div>
 
@@ -551,12 +551,12 @@ export function AlertsOpsPanel({
 
               <section className="alerts-panel alerts-signal-panel" aria-label="guardd 状态与变更告警信号">
                 <div className="alerts-panel-head">
-                  <h4><ShieldAlert size={14} aria-hidden="true" />guardd 状态与变更/回滚信号</h4>
+                  <h4><ShieldAlert size={14} aria-hidden="true" />guardd 状态与变更信号</h4>
                 </div>
                 <div className="alerts-guardd-head">
                   <Badge tone={guarddInfo?.tone ?? 'neutral'} dot>{guarddInfo?.badge ?? 'guardd 状态未知'}</Badge>
                   {status.signals.guarddSource && (
-                    <code className="mono alerts-guardd-source" title="guardd_direct = 直连只读查询；database_fallback = 变更/审计信号回退">{status.signals.guarddSource}</code>
+                    <code className="mono alerts-guardd-source" title="guardd_direct = 直连查询；database_fallback = 变更与审计记录">{status.signals.guarddSource}</code>
                   )}
                 </div>
                 <p className="alerts-guardd-detail">{guarddInfo?.detail}</p>
@@ -599,21 +599,21 @@ export function AlertsOpsPanel({
                     )}
                     {!guarddInfo?.live && (
                       <p className="alerts-guard-stale">
-                        当前无法直连 guardd：以上为最近一次成功观测（{timeOrDash(observedState.observedAt)}），不代表当前实时状态，也不视为已恢复正常。
+                        无法直连 guardd，以上为最近一次观测（{timeOrDash(observedState.observedAt)}），并非当前状态。
                       </p>
                     )}
                   </div>
                 ) : (
                   <p className="alerts-guard-nostate">
-                    {guarddInfo?.live ? 'guardd 直连正常，但尚未返回事务状态。' : '尚无 guardd 事务状态可展示；不会推断为正常或已恢复。'}
+                    {guarddInfo?.live ? 'guardd 直连正常，暂无事务状态。' : '暂无 guardd 事务状态。'}
                   </p>
                 )}
 
                 <p className="alerts-signal-note">
-                  {status.signals.note || '变更告警只读推导自持久化变更记录与审计日志，不修改 guardd。'}
+                  {status.signals.note || '变更告警来自变更记录与审计日志，只读。'}
                 </p>
                 <div className="alerts-signal-sources">
-                  <span>{guarddInfo?.live ? '只读通知来源（guardd 直连 + 数据库回退）' : '只读通知来源（数据库回退）'}</span>
+                  <span>{guarddInfo?.live ? '通知来源（guardd 直连 + 变更记录）' : '通知来源（变更记录）'}</span>
                   {status.signals.sources.length === 0 ? (
                     <em>未提供</em>
                   ) : (
@@ -621,7 +621,7 @@ export function AlertsOpsPanel({
                   )}
                 </div>
                 <p className="alerts-signal-foot">
-                  guardd 直连与数据库回滚信号在去重窗口内会合并重复回滚告警；guardd 状态回到 IDLE 不发送恢复告警。本卡片只读展示告警配置、条件与投递结果：不修改 guardd、不执行 VyOS 命令、不向未配置的地址投递；通知只来自上面的只读来源、guardd 状态与主机阈值采样。
+                  本卡片只读展示配置、条件与投递结果，不修改 guardd 或设备。guardd 回到 IDLE 时不发送恢复告警。
                 </p>
               </section>
             </div>
@@ -636,7 +636,7 @@ export function AlertsOpsPanel({
                 </span>
               </div>
               {status.recentDeliveries.length === 0 ? (
-                <p className="alerts-empty">暂无投递记录。发送测试告警或触发活动条件后，投递与重试结果会显示在这里。</p>
+                <p className="alerts-empty">暂无投递记录；发送测试告警后会显示在这里。</p>
               ) : (
                 <div className="table-wrap alerts-table-wrap">
                   <table className="data-table alerts-table">
@@ -684,7 +684,7 @@ export function AlertsOpsPanel({
             {status.queue.failed > 0 && (
               <p className="alerts-queue-foot">
                 <CheckCircle2 size={13} aria-hidden="true" />
-                当前有 {status.queue.failed} 条投递处于失败状态，将按重试策略继续重试；详情见上方投递历史中的错误列。
+                有 {status.queue.failed} 条投递失败，将自动重试；详情见上方投递历史。
               </p>
             )}
           </>

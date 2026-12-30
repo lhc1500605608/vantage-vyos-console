@@ -84,7 +84,7 @@ function withExpectedControls(reported: SecurityControl[]): SecurityControl[] {
   const ordered: SecurityControl[] = CONTROL_ORDER.map((id): SecurityControl => byId.get(id) ?? {
     id,
     label: CONTROL_LABELS[id] ?? id,
-    detail: '当前数据源未上报该防护状态',
+    detail: '数据源未上报状态',
     status: 'unknown',
   });
   for (const control of reported) {
@@ -94,13 +94,13 @@ function withExpectedControls(reported: SecurityControl[]): SecurityControl[] {
 }
 
 const ADVICE: Record<string, string[]> = {
-  command_and_control: ['隔离受影响终端，阻断其全部转发流量，随后再排查失陷原因。', '封禁已确认的 C2 目标地址，并在终端侧轮换可能泄露的账号凭据。', '回溯该终端最近 24 小时的会话与 DNS 查询，确认是否存在横向移动。'],
-  bruteforce: ['保持攻击来源的入站封禁，并限制管理面 SSH 的来源网段。', '检查认证日志与成功登录记录，确认没有账号被突破。', '为管理账号启用密钥登录，避免仅依赖口令认证。'],
-  recon: ['核实发起扫描的终端是否为授权资产；若是访客设备，建议暂存隔离。', '检查被扫描网段内主机是否存在未授权暴露的管理端口。', '观察同一来源在后续时间窗口内是否出现连接尝试。'],
-  malware: ['封禁对应的恶意域名与目标地址，并在终端上运行安全扫描。', '检查 IoT 设备的固件版本与默认口令，必要时将其限制在独立网段。', '排查同网段其他设备是否解析过同一恶意域名。'],
-  dns_tunnel: ['核查发起设备是否存在异常 DNS 查询，并临时隔离异常终端。', '在 DNS 转发层限制高熵长域名或未知域名的外发查询。', '结合会话流量确认是否有数据经 DNS 隧道外传。'],
-  policy: ['确认该访问是否符合业务预期；若是正常业务，可调整策略而非长期放行。', '如为攻击尝试，建议保留日志并封禁来源地址。'],
-  data_exfil: ['与数据所有者确认上传行为是否经过授权，以及目标存储是否合规。', '必要时先隔离终端，保留现场会话与日志用于取证。', '评估外发数据量、时段与目标地域，判断是否触发数据泄漏应急预案。'],
+  command_and_control: ['隔离受影响终端，阻断其转发流量。', '封禁已确认的 C2 地址，轮换可能泄露的凭据。', '回查近 24 小时会话与 DNS 查询。'],
+  bruteforce: ['保持对攻击来源的封禁，限制管理面 SSH 来源网段。', '检查认证日志，确认没有账号被突破。', '管理账号建议改用密钥登录。'],
+  recon: ['确认发起扫描的设备是否为授权资产；访客设备建议隔离。', '检查被扫描网段是否存在暴露的管理端口。', '观察同一来源是否继续尝试连接。'],
+  malware: ['封禁相关恶意域名与地址，并在终端上运行安全扫描。', '检查 IoT 设备固件与默认口令，必要时划入独立网段。', '排查同网段设备是否解析过同一域名。'],
+  dns_tunnel: ['核查发起设备是否存在异常 DNS 查询，必要时临时隔离。', '在 DNS 转发层限制高熵或未知域名的外发查询。', '结合会话流量确认是否有数据经 DNS 外传。'],
+  policy: ['确认该访问是否符合业务预期；正常业务可调整策略。', '如为攻击尝试，保留日志并封禁来源地址。'],
+  data_exfil: ['与数据所有者确认上传是否经授权、目标存储是否合规。', '必要时隔离终端，保留会话与日志用于取证。', '评估外发数据量、时段与目标地域，判断是否启动应急预案。'],
 };
 
 function isExternalIp(ip: string | null): ip is string {
@@ -181,7 +181,7 @@ export function SecurityPage() {
     setBlockError(null);
     try {
       const change = await changes.stage({ type: 'security.block_source', payload: { ip: blockIp.trim(), reason: blockReason.trim() } });
-      toast.info(`“${change.title}”已暂存，请在页面底部查看差异并应用。`, '已加入变更队列');
+      toast.info(`“${change.title}”已暂存，请在页面底部应用。`, '已加入变更队列');
       setBlockModalOpen(false);
     } catch (err) {
       setBlockError(errorMessage(err));
@@ -195,7 +195,7 @@ export function SecurityPage() {
     setActionBusy(groupId);
     try {
       const change = await changes.stage({ type: 'security.unblock_source', payload: { groupId } });
-      toast.info(`“${change.title}”已暂存，请在页面底部应用并确认。`, '已加入变更队列');
+      toast.info(`“${change.title}”已暂存，请在页面底部应用。`, '已加入变更队列');
     } catch (err) {
       toast.error(errorMessage(err), '无法暂存解除封禁');
     } finally {
@@ -213,7 +213,7 @@ export function SecurityPage() {
         const nextEvents = prev.events.map((item) => (item.id === event.id ? { ...item, resolved: !item.resolved } : item));
         return { ...prev, events: nextEvents, stats: { ...prev.stats, unresolved: nextEvents.filter((item) => !item.resolved).length } };
       });
-      toast.success(event.resolved ? '事件已重新打开并恢复为待处理。' : '事件已标记为已处理。', event.resolved ? '状态已更新' : '处置已记录');
+      toast.success(event.resolved ? '事件已重新打开。' : '事件已标记为已处理。', event.resolved ? '状态已更新' : '处置已记录');
       refetch();
     } catch (err) {
       toast.error(errorMessage(err), '更新事件状态失败');
@@ -227,12 +227,12 @@ export function SecurityPage() {
     try {
       if (kind === 'isolate' && event.clientId) {
         const change = await changes.stage({ type: 'client.block', payload: { clientId: event.clientId } });
-        toast.info(`“${change.title}”已暂存，请在页面底部查看差异并应用。`, '已加入变更队列');
+        toast.info(`“${change.title}”已暂存，请在页面底部应用。`, '已加入变更队列');
       } else {
         const ip = kind === 'source' ? event.sourceIp! : event.targetIp!;
         const reason = `${kind === 'source' ? '封禁攻击源' : '封禁外联目标'} · ${CATEGORY_LABELS[event.category] ?? event.category}`.slice(0, 40);
         const change = await changes.stage({ type: 'security.block_source', payload: { ip, reason, eventId: event.id } });
-        toast.info(`“${change.title}”已暂存，请在页面底部查看差异并应用。`, '已加入变更队列');
+        toast.info(`“${change.title}”已暂存，请在页面底部应用。`, '已加入变更队列');
       }
       closeEvent();
     } catch (err) {
@@ -324,7 +324,7 @@ export function SecurityPage() {
             <div className="events-unavailable" role="status">
               <ShieldAlert size={15} aria-hidden="true" />
               <strong>{eventsUnavailable ? '威胁事件未接入' : '暂无威胁事件'}</strong>
-              <span>{eventsUnavailable ? '实时模式尚未接入 IDS / IPS 事件源。' : '当前未检测到告警。'}</span>
+              <span>{eventsUnavailable ? '尚未接入 IDS / IPS 事件源。' : '未检测到告警。'}</span>
               <button type="button" className="btn btn-secondary btn-xs" onClick={() => void refetch()} disabled={refreshing}>
                 <RefreshCw size={13} className={refreshing ? 'spin' : undefined} />
                 重新检查
@@ -364,7 +364,7 @@ export function SecurityPage() {
                   </select>
                 </div>
                 {filteredEvents.length === 0 ? (
-                  <EmptyState icon={Search} title="没有匹配的事件" description="尝试调整严重级别、处理状态或搜索关键字。" action={<button type="button" className="btn btn-secondary btn-sm" onClick={() => { setQuery(''); setSeverity('all'); setStatus('all'); }}>清除筛选</button>} />
+                  <EmptyState icon={Search} title="没有匹配的事件" description="请调整筛选条件或搜索关键字。" action={<button type="button" className="btn btn-secondary btn-sm" onClick={() => { setQuery(''); setSeverity('all'); setStatus('all'); }}>清除筛选</button>} />
                 ) : (
                   <div className="table-wrap">
                     <table className="data-table events-table">
@@ -438,7 +438,7 @@ export function SecurityPage() {
               <div className="card-head">
                 <div>
                   <div className="card-title"><ShieldBan size={16} />活动封禁来源</div>
-                  <div className="card-sub">由本控制台管理的封禁规则组</div>
+                  <div className="card-sub">本控制台管理的封禁规则</div>
                 </div>
                 <span className="table-count">{activeBlocks.length} 个来源</span>
               </div>
@@ -446,8 +446,8 @@ export function SecurityPage() {
                 {activeBlocks.length === 0 ? (
                   <div className="blocks-empty">
                     <ShieldCheck size={16} aria-hidden="true" />
-                    <strong>当前没有控制台管理的封禁来源</strong>
-                    <span>可在威胁事件中封禁，或直接指定 IP。</span>
+                    <strong>暂无封禁来源</strong>
+                    <span>可在事件中封禁，或手动指定 IP。</span>
                     {editable && (
                       <button type="button" className="btn btn-secondary btn-xs" onClick={() => setBlockModalOpen(true)}>
                         <ShieldBan size={13} />
@@ -542,7 +542,7 @@ export function SecurityPage() {
       >
         {selectedEvent && (
           <div className="event-drawer">
-            <Notice tone={selectedEvent.severity === 'critical' || selectedEvent.severity === 'high' ? 'danger' : 'warning'} title={`${SEVERITY_META[selectedEvent.severity].label}事件 · ${selectedEvent.action === 'blocked' ? '已由防火墙阻断' : '仅产生告警，尚未自动阻断'}`} compact>
+            <Notice tone={selectedEvent.severity === 'critical' || selectedEvent.severity === 'high' ? 'danger' : 'warning'} title={`${SEVERITY_META[selectedEvent.severity].label}事件 · ${selectedEvent.action === 'blocked' ? '已由防火墙阻断' : '仅告警，未阻断'}`} compact>
               {selectedEvent.description}
             </Notice>
             <div className="flow-detail-badges">
@@ -568,16 +568,16 @@ export function SecurityPage() {
             </section>
 
             {isExternalIp(selectedEvent.sourceIp) && blockedIps.has(selectedEvent.sourceIp) && (
-              <Notice tone="success" compact title="攻击来源已被封禁">该 IP 当前位于控制台管理的封禁来源列表中，转发链与入站链均会丢弃来自它的流量。</Notice>
+              <Notice tone="success" compact title="攻击来源已被封禁">该 IP 在封禁列表中，转发链和入站链都会丢弃其流量。</Notice>
             )}
             {isExternalIp(selectedEvent.targetIp) && blockedIps.has(selectedEvent.targetIp) && (
-              <Notice tone="success" compact title="外联目标已被封禁">目标地址 <span className="mono">{selectedEvent.targetIp}</span> 当前位于封禁列表中，所有终端向该地址发起的转发流量都会被丢弃。</Notice>
+              <Notice tone="success" compact title="外联目标已被封禁">目标地址 <span className="mono">{selectedEvent.targetIp}</span> 在封禁列表中，转发到该地址的流量会被丢弃。</Notice>
             )}
 
             <section className="detail-section">
               <h4>处置建议</h4>
               <ol className="advice-list">
-                {(ADVICE[selectedEvent.category] ?? ['核实事件上下文，确认是否存在真实风险。', '根据业务影响决定是否隔离终端或封禁相关地址。', '保留审计日志并在处置后记录结论。']).map((item) => (
+                {(ADVICE[selectedEvent.category] ?? ['核实事件上下文，确认是否存在真实风险。', '视业务影响决定是否隔离终端或封禁相关地址。', '保留日志并记录处置结论。']).map((item) => (
                   <li key={item}>{item}</li>
                 ))}
               </ol>
@@ -598,7 +598,7 @@ export function SecurityPage() {
         open={blockModalOpen}
         onClose={() => { if (!blockSaving) setBlockModalOpen(false); }}
         title="快速封禁威胁来源"
-        subtitle="同时生成转发链与入站链的丢弃规则。"
+        subtitle="将生成转发链与入站链的丢弃规则。"
         icon={<ShieldBan size={20} />}
         closeDisabled={blockSaving}
         footer={

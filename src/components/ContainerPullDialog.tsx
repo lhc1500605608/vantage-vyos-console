@@ -106,7 +106,7 @@ export function ContainerPullDialog({ open, onClose, initialReference, onDone, c
     if (!canPull || startingRef.current || polling) return;
     const raw = reference.trim();
     if (!raw) {
-      setError('请输入要拉取的镜像引用，例如 nginx:1.27。');
+      setError('请输入镜像名称。');
       return;
     }
     if (raw.length > 300) {
@@ -166,7 +166,7 @@ export function ContainerPullDialog({ open, onClose, initialReference, onDone, c
       open={open}
       onClose={onClose}
       title="拉取镜像"
-      subtitle="从镜像仓库下载到本机引擎，不创建容器。"
+      subtitle="下载镜像到本机，不创建容器。"
       icon={<Download size={20} />}
       size="md"
       footer={
@@ -180,9 +180,9 @@ export function ContainerPullDialog({ open, onClose, initialReference, onDone, c
       }
     >
       <div className="pull-dialog">
-        <p className="pull-note">仅支持公开镜像，私有仓库凭据与登录暂不支持。</p>
+        <p className="pull-note">仅支持公开镜像。</p>
         {!canPull && (
-          <Notice tone="warning" compact>当前无法拉取：需要管理员账号且容器引擎可用。</Notice>
+          <Notice tone="warning" compact>当前账号无法拉取镜像。</Notice>
         )}
         <form id="container-pull-form" className="form-stack pull-form" onSubmit={(event) => void startPull(event)} noValidate>
           <label className="field">
@@ -203,7 +203,7 @@ export function ContainerPullDialog({ open, onClose, initialReference, onDone, c
               data-autofocus
             />
             <span className="field-hint">
-              例如 <code className="mono">nginx:1.27</code>、<code className="mono">ghcr.io/owner/app:latest</code>；省略标签时默认使用 <code className="mono">:latest</code>。
+              例如 <code className="mono">nginx:1.27</code>、<code className="mono">ghcr.io/owner/app:latest</code>。
             </span>
           </label>
 
@@ -244,7 +244,7 @@ export function ContainerPullDialog({ open, onClose, initialReference, onDone, c
                 <div className="pull-result">
                   <div className="pull-result-head">
                     <CheckCircle2 size={15} aria-hidden="true" />
-                    <strong>镜像已下载到本机镜像库</strong>
+                    <strong>镜像已下载</strong>
                   </div>
                   <dl className="pull-result-facts">
                     <div>

@@ -7,7 +7,7 @@ import (
 )
 
 // DisabledMessage explains that container management is an explicit opt-in on a router.
-const DisabledMessage = "本机未启用容器管理；核心路由管理不依赖 Podman。需要时请为独立服务账户配置专用 Podman socket，并显式设置 PODMAN_HOST。"
+const DisabledMessage = "本机未启用容器管理。需要时请为独立服务账户配置专用 Podman socket，并设置 PODMAN_HOST。"
 
 // DisabledBackend keeps the optional container routes well-formed while making no
 // filesystem, socket or engine calls. A live router installation defaults to this mode.

@@ -16,7 +16,7 @@ const TOOLS: Record<DiagnosticKind, { label: string; title: string; description:
 
 const ORDER: DiagnosticKind[] = ['ping', 'traceroute', 'dns', 'tcp'];
 const DNS_TYPES: DnsRecordType[] = ['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'NS'];
-const LIVE_ORIGIN_HINT = '探测由 Vantage 控制台主机发出，而非 VyOS 路由器本机；结果取决于控制台主机的网络、DNS 与防火墙。';
+const LIVE_ORIGIN_HINT = '探测由控制台主机发出，结果取决于其网络与防火墙。';
 // Environment mode is presented once in the global top bar, not repeated on every probe line.
 const probeText = (text: string): string => text
   .replace(/（演示模拟）/g, '')
@@ -92,7 +92,7 @@ export function DiagnosticsPage() {
   return (
     <div className="page diagnostics-page">
       <PageHeader title="网络诊断" description="连通性探测与网络唤醒工具" />
-      {!allowed && <Notice tone="info" compact>只读访客仅可查看，不能发起探测或发送魔术包。</Notice>}
+      {!allowed && <Notice tone="info" compact>只读访客无法发起探测或发送唤醒包。</Notice>}
 
       <section className="diag-tool-grid" aria-label="诊断工具">
         {ORDER.map((item) => {
@@ -152,14 +152,14 @@ export function DiagnosticsPage() {
               <pre className="diag-output mono" aria-label="诊断原始输出">{result.lines.length > 0 ? result.lines.map(probeText).join('\n') : '（无输出）'}</pre>
             </div>
           ) : (
-            <div className="diag-placeholder"><Activity size={24} /><strong>等待诊断请求</strong><p>填写目标并点击“{tool.button}”，结果将显示在这里。</p></div>
+            <div className="diag-placeholder"><Activity size={24} /><strong>等待诊断请求</strong><p>填写目标后点击“{tool.button}”。</p></div>
           )}
         </section>
 
         <aside className="card diag-history">
           <div className="card-head"><div><h2>最近探测</h2><p>本次会话 · 最多保留 8 条</p></div><Badge tone="neutral">{history.length}</Badge></div>
           {history.length === 0 ? (
-            <div className="diag-history-empty"><ShieldCheck size={22} /><p>尚无探测记录</p></div>
+            <div className="diag-history-empty"><ShieldCheck size={22} /><p>暂无探测记录。</p></div>
           ) : (
             <div className="diag-history-list">
               {history.map((item, index) => (
@@ -171,14 +171,14 @@ export function DiagnosticsPage() {
               ))}
             </div>
           )}
-          <div className="diag-history-note"><ShieldCheck size={14} aria-hidden="true" /><span>只读执行，不修改路由器或 Vantage 配置；目标与结果摘要写入操作审计。</span></div>
+          <div className="diag-history-note"><ShieldCheck size={14} aria-hidden="true" /><span>只读操作，不修改配置；探测目标与结果摘要会记入审计日志。</span></div>
         </aside>
       </div>
 
       <section className="card diag-wol" aria-label="Wake-on-LAN 网络唤醒">
         <div className="diag-wol-head">
           <span className="diag-terminal-mark"><Power size={18} /></span>
-          <div><h2>Wake-on-LAN 网络唤醒</h2><p>向同一二层网络内的网卡发送标准 102 字节 UDP 魔术包。</p></div>
+          <div><h2>Wake-on-LAN 网络唤醒</h2><p>向同一二层网络内的网卡发送 UDP 魔术包。</p></div>
         </div>
         <form className="diag-wol-form" onSubmit={(event) => void sendWake(event)}>
           <label className="field">
@@ -197,13 +197,13 @@ export function DiagnosticsPage() {
             <strong>{probeText(wolResult.summary)}</strong>
             <span className="mono">
               {wolResult.mac} → {wolResult.broadcast}:{wolResult.port}
-              {!wolResult.simulated && ` · ${wolResult.bytesSent} 字节已交给 UDP 套接字`}
+              {!wolResult.simulated && ` · 已发送 ${wolResult.bytesSent} 字节`}
               {' · '}{wolResult.durationMs} ms
             </span>
             {wolResult.warning && <p>{probeText(wolResult.warning)}</p>}
           </div>
         )}
-        <p className="diag-wol-note"><ShieldCheck size={13} aria-hidden="true" /> 仅管理员与操作员可用；UDP 无回执，发送成功不代表设备已开机。</p>
+        <p className="diag-wol-note"><ShieldCheck size={13} aria-hidden="true" /> UDP 无回执，发送成功不代表设备已开机。</p>
       </section>
     </div>
   );

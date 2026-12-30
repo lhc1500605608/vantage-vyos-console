@@ -309,7 +309,7 @@ func TestLiveServiceReadEndpoints(t *testing.T) {
 	if fw.BlockedToday != nil || fw.TotalHits != nil || fw.Stateful != nil {
 		t.Fatalf("live firewall telemetry must be null")
 	}
-	if len(fw.Aliases) != 4 || len(fw.Notices) != 2 || !strings.Contains(fw.Notices[1], "规则来自 VyOS running config") {
+	if len(fw.Aliases) != 4 || len(fw.Notices) != 2 || !strings.Contains(fw.Notices[1], "规则来自 VyOS 配置") {
 		t.Fatalf("unexpected firewall notices/aliases: %v / %d", fw.Notices, len(fw.Aliases))
 	}
 	for _, alias := range fw.Aliases {

@@ -147,7 +147,7 @@ export function RoutingPage() {
         type: 'route.add',
         payload: { destination: destination.trim(), nextHop: nextHop.trim(), description: description.trim() || undefined },
       });
-      toast.info(`“${change.title}”已暂存，请在页面底部应用更改。`, '已加入变更队列');
+      toast.info(`“${change.title}”已暂存，请在页面底部应用。`, '已加入变更队列');
       setModalOpen(false);
     } catch (err) {
       setFormError(errorMessage(err));
@@ -161,7 +161,7 @@ export function RoutingPage() {
     setToggling(route.destination);
     try {
       const change = await changes.stage({ type: 'route.toggle', payload: { destination: route.destination, enabled } });
-      toast.info(`“${change.title}”已暂存，请在页面底部应用更改。`, '已加入变更队列');
+      toast.info(`“${change.title}”已暂存，请在页面底部应用。`, '已加入变更队列');
     } catch (err) {
       toast.error(errorMessage(err), '无法暂存更改');
     } finally {
@@ -174,7 +174,7 @@ export function RoutingPage() {
     setDeleting(true);
     try {
       const change = await changes.stage({ type: 'route.delete', payload: { destination: deleteTarget.destination } });
-      toast.info(`“${change.title}”已暂存，请在页面底部应用更改。`, '已加入变更队列');
+      toast.info(`“${change.title}”已暂存，请在页面底部应用。`, '已加入变更队列');
       setDeleteTarget(null);
     } catch (err) {
       toast.error(errorMessage(err), '无法暂存删除');
@@ -187,7 +187,7 @@ export function RoutingPage() {
     <div className="page routing-page">
       <PageHeader
         title="路由管理"
-        description="查看内核实际路由，管理静态路由配置。"
+        description="查看内核路由，管理静态路由。"
         actions={
           <>
             <button type="button" className="btn btn-secondary" onClick={refetch} disabled={refreshing}>
@@ -223,7 +223,7 @@ export function RoutingPage() {
             <span className="sec-stat">
               <span>配置的默认网关</span>
               <strong className="mono">{stats.gateway ? stats.gateway.nextHop : '未配置'}</strong>
-              <em>仅统计可写静态配置</em>
+              <em>仅统计静态配置</em>
             </span>
             <span className="sec-stat">
               <span>内核实际路由</span>
@@ -238,10 +238,10 @@ export function RoutingPage() {
                 <div className="card-title"><RouteIcon size={16} />内核实际路由表</div>
                 <div className="card-sub">
                   {demoMode
-                    ? '演示环境不提供内核路由表；下方静态路由为示例配置。'
+                    ? '演示模式不提供内核路由表。'
                     : kernelAvailable
-                      ? `来自内核转发表（hostfacts）· IPv4/IPv6 · 全部路由表 · 共 ${kernelRoutes.length} 条`
-                      : '内核路由表未采集（运行态来源不可用）；不代表设备没有路由。'}
+                      ? `IPv4/IPv6 · 共 ${kernelRoutes.length} 条`
+                      : '未读取到内核路由表。'}
                 </div>
               </div>
               {kernelAvailable && kernelRoutes.length > 0 && (
@@ -262,8 +262,8 @@ export function RoutingPage() {
                       <Switch
                         checked={showAuxiliary}
                         onChange={setShowAuxiliary}
-                        label="显示本地/辅助路由表项"
-                        title="显示 local 表、broadcast/local/unreachable 等本地或特殊类型表项"
+                        label="显示本地/辅助表项"
+                        title="显示本地地址、广播、不可达等辅助表项"
                       />
                       <span>显示本地/辅助表项（{kernelStats.auxiliary}）</span>
                     </div>
@@ -284,24 +284,24 @@ export function RoutingPage() {
               <EmptyState
                 compact
                 icon={RouteIcon}
-                title="演示环境不采集内核路由表"
-                description="演示数据仅包含静态路由配置；内核实际路由（默认/直连/动态/静态、IPv4/IPv6）只在 live 模式从主机内核读取。"
+                title="演示模式不提供内核路由表"
+                description="仅展示静态路由配置。"
               />
             ) : !kernelAvailable ? (
               <EmptyState
                 icon={RouteIcon}
-                title="内核路由表未采集"
+                title="未读取到内核路由表"
                 description={
                   kernelModelKnown
-                    ? '未能读取内核路由表（hostfacts 未返回可用数据）。这不代表设备没有路由：直连、动态或内核表转发仍然可能存在。下方静态路由配置仍可管理。'
-                    : '当前后端未提供内核路由表（旧版本或运行态来源未接入）。这不代表设备没有路由；下方静态路由配置仍可管理。'
+                    ? '未读取到内核路由表，不代表设备没有路由。'
+                    : '当前版本未提供内核路由表。'
                 }
               />
             ) : kernelRoutes.length === 0 ? (
               <EmptyState
                 icon={RouteIcon}
                 title="内核路由表为空"
-                description="已成功读取内核路由表，但其中没有任何条目。"
+                description="内核路由表中没有条目。"
               />
             ) : (
               <>
@@ -320,11 +320,11 @@ export function RoutingPage() {
                   <EmptyState
                     compact
                     icon={RouteIcon}
-                    title="当前筛选下没有内核路由"
+                    title="当前筛选无匹配路由"
                     description={
                       kernelStats.auxiliary > 0 && !showAuxiliary
-                        ? `该地址族在当前视图中没有主路由；可能有 ${kernelStats.auxiliary} 条本地/辅助表项被隐藏，可打开「显示本地/辅助表项」查看。`
-                        : '该地址族在当前筛选条件下没有条目；可切换地址族或打开本地/辅助表项。'
+                        ? `有 ${kernelStats.auxiliary} 条本地/辅助表项被隐藏，可打开「显示本地/辅助表项」查看。`
+                        : '可切换地址族或显示本地/辅助表项。'
                     }
                   />
                 ) : (
@@ -400,8 +400,8 @@ export function RoutingPage() {
                 <div className="table-footnote">
                   <span>
                     {showAuxiliary
-                      ? `共 ${kernelRoutes.length} 条内核路由，当前显示 ${visibleKernelRoutes.length} 条。`
-                      : `主路由（main/自定义表）${kernelStats.primary} 条；本地/辅助表项 ${kernelStats.auxiliary} 条${showAuxiliary ? '已显示' : '已隐藏'}。`}
+                      ? `显示 ${visibleKernelRoutes.length} / ${kernelRoutes.length} 条。`
+                      : `主路由 ${kernelStats.primary} 条；本地/辅助表项 ${kernelStats.auxiliary} 条${showAuxiliary ? '已显示' : '已隐藏'}。`}
                   </span>
                 </div>
               </>
@@ -415,9 +415,9 @@ export function RoutingPage() {
                 <div className="card-sub">
                   {data.mode === 'live'
                     ? kernelModelKnown
-                      ? '仅展示 VyOS 运行配置中的可写静态路由；实际生效情况以上方内核路由表为准。'
-                      : '仅展示运行配置中的静态路由'
-                    : '停用的路由保留但不参与转发'}
+                      ? '仅显示运行配置中的静态路由；实际生效以上方内核路由表为准。'
+                      : '仅显示运行配置中的静态路由。'
+                    : '停用的路由不参与转发。'}
                 </div>
               </div>
               <span className="table-count">{routes.length} 条记录</span>
@@ -425,13 +425,13 @@ export function RoutingPage() {
             {routes.length === 0 ? (
               <EmptyState
                 icon={RouteIcon}
-                title="尚未配置静态路由"
+                title="暂无静态路由"
                 description={
                   kernelAvailable && kernelRoutes.length > 0
-                    ? '运行配置中没有静态路由条目。设备的实际路由见上方内核路由表（直连、动态或静态学习）。'
-                    : '运行配置中没有静态路由条目。可添加目标网段与下一跳；设备仍可能通过直连或动态路由协议转发。'
+                    ? '实际路由见上方内核路由表。'
+                    : '可添加目标网段与下一跳。'
                 }
-                action={editable ? <button type="button" className="btn btn-primary" onClick={openModal}><Plus size={15} />添加第一条路由</button> : undefined}
+                action={editable ? <button type="button" className="btn btn-primary" onClick={openModal}><Plus size={15} />添加静态路由</button> : undefined}
               />
             ) : (
               <div className="table-wrap">
@@ -506,7 +506,7 @@ export function RoutingPage() {
         open={modalOpen}
         onClose={() => { if (!saving) setModalOpen(false); }}
         title="添加静态路由"
-        subtitle="暂存后需应用并确认生效。"
+        subtitle="暂存后应用生效。"
         icon={<RouteIcon size={20} />}
         closeDisabled={saving}
         footer={
@@ -533,7 +533,7 @@ export function RoutingPage() {
                 autoComplete="off"
                 disabled={saving}
               />
-              <span className="field-hint">IPv4 CIDR，主机位将归一化为网络地址</span>
+              <span className="field-hint">IPv4 CIDR，主机位会自动归零。</span>
             </label>
             <label className="field">
               <span className="field-label">下一跳 <em>*</em></span>
@@ -546,7 +546,7 @@ export function RoutingPage() {
                 autoComplete="off"
                 disabled={saving}
               />
-              <span className="field-hint">直连或可达的单播 IPv4 地址</span>
+              <span className="field-hint">直连或可达的 IPv4 地址。</span>
             </label>
           </div>
           <label className="field">
@@ -559,11 +559,11 @@ export function RoutingPage() {
               maxLength={60}
               disabled={saving}
             />
-            <span className="field-hint">可选，最多 60 个字符</span>
+            <span className="field-hint">最多 60 个字符。</span>
           </label>
           {formError && <Notice tone="danger">{formError}</Notice>}
           <Notice tone="info" compact>
-            此处只写入可管理的静态路由配置；内核实际路由表中的直连、动态与本地表项为只读观测，不在此修改。
+            仅修改静态路由配置，内核路由为只读。
           </Notice>
         </form>
       </Modal>
@@ -573,7 +573,7 @@ export function RoutingPage() {
         title="暂存删除静态路由？"
         description={
           deleteTarget ? (
-            <>将移除目标网段 <strong className="mono">{deleteTarget.destination}</strong>（下一跳 <span className="mono">{deleteTarget.nextHop}</span>）的静态路由，应用前不影响转发。</>
+            <>将暂存删除目标网段 <strong className="mono">{deleteTarget.destination}</strong>（下一跳 <span className="mono">{deleteTarget.nextHop}</span>）的静态路由，应用前不影响转发。</>
           ) : undefined
         }
         confirmLabel="暂存删除"

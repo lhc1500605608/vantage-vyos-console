@@ -133,7 +133,7 @@ func detectWanVersionProfile(version string, config configMap) WanVersionProfile
 		Era:             "unknown",
 		ExpectedDialect: "unknown",
 		Warnings:        []string{},
-		Notice:          "版本与语法证据仅用于说明兼容性，不代表已通过真实 VyOS 写入验证；WAN 保持只读，不迁移或改写配置。",
+		Notice:          "版本与语法仅作兼容性提示；配置只读，不自动迁移。",
 	}
 	if observed != "" {
 		profile.VersionSource = "vyos_info"
@@ -152,14 +152,14 @@ func detectWanVersionProfile(version string, config configMap) WanVersionProfile
 	if profile.ExpectedDialect != "unknown" {
 		if pppoeCount > 0 && profile.ConfigDialect != "not_configured" && profile.ConfigDialect != "unknown" && profile.ConfigDialect != profile.ExpectedDialect {
 			profile.DialectConflict = true
-			profile.Warnings = append(profile.Warnings, "版本预期为 "+profile.ExpectedDialect+" 语法，但运行配置呈现 "+profile.ConfigDialect+" 特征；本控制台仅按原配置只读展示，不执行语法迁移。")
+			profile.Warnings = append(profile.Warnings, "版本预期为 "+profile.ExpectedDialect+" 语法，但配置呈现 "+profile.ConfigDialect+" 特征；仅只读展示，不迁移。")
 		}
 	}
 	if profile.VersionSource != "vyos_info" {
-		profile.Warnings = append(profile.Warnings, "未取得 VyOS 版本：语法预期未知，仅能依据运行配置中的已知字段作提示，不推断版本特性。")
+		profile.Warnings = append(profile.Warnings, "未取得 VyOS 版本，仅按配置字段提示，不推断版本特性。")
 	}
 	if pppoeCount > 0 && profile.ConfigDialect == "unknown" {
-		profile.Warnings = append(profile.Warnings, "发现 PPPoE 会话，但未识别到可判定新旧语法的字段；该证据不足，不能确认版本兼容性。")
+		profile.Warnings = append(profile.Warnings, "发现 PPPoE 会话，但无法判定语法版本。")
 	}
 	return profile
 }

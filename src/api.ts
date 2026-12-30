@@ -40,7 +40,7 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
     response = await fetch(`/api${path}`, { method, headers, body, credentials: 'same-origin', signal: options.signal });
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') throw error;
-    throw new ApiRequestError(0, 'NETWORK_ERROR', '无法连接控制台服务，请检查服务是否正在运行。');
+    throw new ApiRequestError(0, 'NETWORK_ERROR', '无法连接控制台服务。');
   }
   const contentType = response.headers.get('content-type') ?? '';
   const payload = contentType.includes('application/json') ? await response.json().catch(() => null) : null;
@@ -93,7 +93,7 @@ export async function downloadBackupCiphertext(name: string, expectedSize?: numb
     });
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') throw error;
-    throw new ApiRequestError(0, 'NETWORK_ERROR', '无法连接控制台服务，请检查服务是否正在运行。');
+    throw new ApiRequestError(0, 'NETWORK_ERROR', '无法连接控制台服务。');
   }
   if (!response.ok) {
     const contentType = response.headers.get('content-type') ?? '';
@@ -108,13 +108,13 @@ export async function downloadBackupCiphertext(name: string, expectedSize?: numb
   }
   const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
   if (!contentType.startsWith('application/octet-stream')) {
-    throw new ApiRequestError(502, 'BACKUP_DOWNLOAD_INTEGRITY', '下载响应的内容类型不是加密备份密文，已取消保存。');
+    throw new ApiRequestError(502, 'BACKUP_DOWNLOAD_INTEGRITY', '下载内容不是有效的加密备份，已取消保存。');
   }
   const disposition = (response.headers.get('content-disposition') ?? '').trim();
   const dispositionMatch = /^attachment\s*;\s*filename="?([^";]+)"?/i.exec(disposition);
   const filename = dispositionMatch?.[1];
   if (!filename || filename !== name || !MANAGED_BACKUP_NAME.test(filename)) {
-    throw new ApiRequestError(502, 'BACKUP_DOWNLOAD_INTEGRITY', '下载响应的附件名与请求的受管备份不一致，已取消保存。');
+    throw new ApiRequestError(502, 'BACKUP_DOWNLOAD_INTEGRITY', '下载的备份与所选文件不一致，已取消保存。');
   }
   const blob = await response.blob();
   const declaredLength = response.headers.get('content-length');
@@ -123,13 +123,13 @@ export async function downloadBackupCiphertext(name: string, expectedSize?: numb
     || (declaredLength !== null && Number.isFinite(Number(declaredLength)) && blob.size !== Number(declaredLength))
     || (expectedSize !== undefined && blob.size !== expectedSize)
   ) {
-    throw new ApiRequestError(502, 'BACKUP_DOWNLOAD_INTEGRITY', '下载的备份密文大小校验失败，已取消保存。');
+    throw new ApiRequestError(502, 'BACKUP_DOWNLOAD_INTEGRITY', '备份大小校验失败，已取消保存。');
   }
   const head = new Uint8Array(await blob.slice(0, BACKUP_FILE_MAGIC.length).arrayBuffer());
   const magicValid = head.length === BACKUP_FILE_MAGIC.length
     && Array.from(head).every((byte, index) => byte === BACKUP_FILE_MAGIC.charCodeAt(index));
   if (!magicValid) {
-    throw new ApiRequestError(502, 'BACKUP_DOWNLOAD_INTEGRITY', '下载的备份文件头无效，已取消保存。');
+    throw new ApiRequestError(502, 'BACKUP_DOWNLOAD_INTEGRITY', '备份文件格式无效，已取消保存。');
   }
   const url = URL.createObjectURL(blob);
   try {

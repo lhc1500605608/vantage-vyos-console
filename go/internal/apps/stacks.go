@@ -126,7 +126,7 @@ func NewStacksService(backend containers.Backend, opts StackOptions) (*StacksSer
 		}
 		if IsEncryptedValue(yamlText) {
 			if opts.Cipher == nil {
-				return nil, fmt.Errorf("无法解密已加密的持久化数据：检测到已加密数据，但未配置 VANTAGE_DATA_KEY。请设置与加密时相同的 VANTAGE_DATA_KEY 后重启服务；不会回退为明文读取。")
+				return nil, fmt.Errorf("无法解密已加密数据：未配置 VANTAGE_DATA_KEY。请设置与加密时相同的密钥并重启；不会回退为明文。")
 			}
 			decrypted, decryptErr := opts.Cipher.Decrypt(yamlText)
 			if decryptErr != nil {
@@ -226,7 +226,7 @@ func (s *StacksService) Validate(input ValidateInput) containers.ComposeValidati
 	if len(refs) > 0 {
 		vaultAvailable := s.opts.Secrets != nil && s.opts.Secrets.Available()
 		if !vaultAvailable {
-			result.Warnings = append(result.Warnings, fmt.Sprintf("密钥库不可用：未配置有效的 VANTAGE_DATA_KEY，无法解析引用的密钥 %s；部署前请配置数据加密密钥并定义这些密钥。", strings.Join(refs, "、")))
+			result.Warnings = append(result.Warnings, fmt.Sprintf("密钥库不可用：未配置有效的 VANTAGE_DATA_KEY，无法解析密钥 %s；请配置数据密钥并定义后再部署。", strings.Join(refs, "、")))
 		} else {
 			for _, name := range refs {
 				has, hasErr := s.opts.Secrets.Has(name)
@@ -423,7 +423,7 @@ func assertNoSamplePlaceholders(services []compose.Service, resolved map[string]
 		}
 		for key, value := range environment {
 			if strings.Contains(value, "change-this-database-password") || strings.Contains(value, "change-this-redis-password") {
-				affected = append(affected, fmt.Sprintf("服务 %s 的环境变量 %s", service.Name, key))
+				affected = append(affected, fmt.Sprintf("服务 %s 的变量 %s", service.Name, key))
 				break
 			}
 		}
@@ -432,9 +432,9 @@ func assertNoSamplePlaceholders(services []compose.Service, resolved map[string]
 		return nil
 	}
 	if source == "raw" {
-		return model.NewAppError(400, "VALIDATION_ERROR", fmt.Sprintf("%s 仍包含示例占位密码，请先修改为强密码后再部署（不要使用 change-this-database-password 或 change-this-redis-password）。", strings.Join(affected, "、")))
+		return model.NewAppError(400, "VALIDATION_ERROR", fmt.Sprintf("%s 仍包含示例占位密码，请改为强密码后再部署。", strings.Join(affected, "、")))
 	}
-	return model.NewAppError(400, "VALIDATION_ERROR", fmt.Sprintf("%s 经密钥库解析后仍包含示例占位密码，请更换为强密码后再部署。", strings.Join(affected, "、")))
+	return model.NewAppError(400, "VALIDATION_ERROR", fmt.Sprintf("%s 经密钥库解析后仍包含示例占位密码，请更换强密码后再部署。", strings.Join(affected, "、")))
 }
 
 func (s *StacksService) requireStored(name string) (*StoredStack, error) {
@@ -639,7 +639,7 @@ func (s *StacksService) Get(ctx context.Context, name string) (containers.Compos
 
 func (s *StacksService) validateAgainstEngine(parsed *compose.Parsed, snapshot containers.DockerSnapshot, redeploy bool) error {
 	if !snapshot.Engine.Available {
-		return model.NewAppError(503, "CONTAINER_ENGINE_UNAVAILABLE", "容器引擎当前不可用，无法部署 Compose 栈。")
+		return model.NewAppError(503, "CONTAINER_ENGINE_UNAVAILABLE", "引擎不可用，无法部署 Compose 栈。")
 	}
 	for _, service := range parsed.Services {
 		name := stackContainerName(parsed.Name, service.Name)
@@ -654,13 +654,13 @@ func (s *StacksService) validateAgainstEngine(parsed *compose.Parsed, snapshot c
 		for _, port := range service.Ports {
 			key := fmt.Sprintf("%s:%d", port.Protocol, port.HostPort)
 			if localConflict, exists := seenPorts[key]; exists {
-				return model.NewAppError(409, "STACK_PORT_CONFLICT", fmt.Sprintf("栈内主机端口 %d/%s 被 %s 与 %s 重复使用。", port.HostPort, port.Protocol, localConflict, service.Name))
+				return model.NewAppError(409, "STACK_PORT_CONFLICT", fmt.Sprintf("栈内主机端口 %d/%s 重复：%s、%s。", port.HostPort, port.Protocol, localConflict, service.Name))
 			}
 			seenPorts[key] = service.Name
 			for _, existing := range snapshot.Containers {
 				for _, binding := range existing.Ports {
 					if binding.HostPort == port.HostPort && binding.Protocol == port.Protocol {
-						return model.NewAppError(409, "STACK_PORT_CONFLICT", fmt.Sprintf("主机端口 %d/%s 已被容器 %s 占用（包括停止容器保留的映射）。", port.HostPort, port.Protocol, existing.Name))
+						return model.NewAppError(409, "STACK_PORT_CONFLICT", fmt.Sprintf("主机端口 %d/%s 已被容器 %s 占用（停止后仍保留映射）。", port.HostPort, port.Protocol, existing.Name))
 					}
 				}
 			}
@@ -766,7 +766,7 @@ func (s *StacksService) createResources(ctx context.Context, stored StoredStack,
 			return cause
 		}
 		safeDetail := containers.ClipRunes(scrubSecretValues(appErrorMessage(cause), secrets), 240)
-		return model.NewAppError(502, "STACK_DEPLOY_FAILED", fmt.Sprintf("Compose 栈部署失败，已回滚本次创建的容器与资源：%s", safeDetail))
+		return model.NewAppError(502, "STACK_DEPLOY_FAILED", fmt.Sprintf("部署失败，已回滚本次创建的容器与资源：%s", safeDetail))
 	}
 	hasNetwork := func(name string) bool {
 		for _, existing := range snapshot.Networks {
@@ -828,7 +828,7 @@ func (s *StacksService) Deploy(ctx context.Context, input DeployInput) (containe
 	}
 	for _, existing := range s.stacks {
 		if existing.Name == input.Name {
-			return containers.ComposeStack{}, model.NewAppError(409, "STACK_EXISTS", fmt.Sprintf("Compose 栈 %s 已存在；请编辑后重新部署或先下线。", input.Name))
+			return containers.ComposeStack{}, model.NewAppError(409, "STACK_EXISTS", fmt.Sprintf("Compose 栈 %s 已存在，请编辑后重新部署或先下线。", input.Name))
 		}
 	}
 	parsed, err := compose.Parse(input.ComposeYAML, input.Name)
@@ -968,7 +968,7 @@ func (s *StacksService) containersByService(ctx context.Context, stored StoredSt
 			}
 		}
 		if id == "" {
-			return nil, model.NewAppError(409, "STACK_SERVICE_MISSING", fmt.Sprintf("服务 %s 的容器不存在；请重新部署栈。", service.Name))
+			return nil, model.NewAppError(409, "STACK_SERVICE_MISSING", fmt.Sprintf("服务 %s 的容器不存在，请重新部署。", service.Name))
 		}
 		result[service.Name] = id
 	}

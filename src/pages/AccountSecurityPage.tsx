@@ -85,7 +85,7 @@ export function AccountSecurityPage() {
     setSetup(null);
     setEnableCode('');
     setEnableError(null);
-    setSetupError('绑定密钥已过期，请重新生成绑定密钥。');
+    setSetupError('绑定密钥已过期，请重新生成。');
   }, [setup, now]);
 
   useEffect(
@@ -146,13 +146,13 @@ export function AccountSecurityPage() {
       } catch { ok = false; } finally { area.remove(); }
     }
     if (!ok) {
-      toast.error('浏览器禁止自动复制，请长按/手动选择绑定密钥文本后复制。', '复制失败');
+      toast.error('无法自动复制，请手动选择文本复制。', '复制失败');
       return;
     }
     setCopied(kind);
     if (copiedTimerRef.current) window.clearTimeout(copiedTimerRef.current);
     copiedTimerRef.current = window.setTimeout(() => setCopied((current) => (current === kind ? null : current)), 2200);
-    toast.info(kind === 'secret' ? '绑定密钥已复制，请立即粘贴到身份验证器，勿留存于不安全位置。' : 'otpauth 链接已复制，请勿分享给他人。');
+    toast.info(kind === 'secret' ? '绑定密钥已复制，请粘贴到身份验证器。' : '链接已复制，请勿分享。');
   };
 
   const startSetup = async () => {
@@ -200,12 +200,12 @@ export function AccountSecurityPage() {
       setSetup(null);
       setEnableCode('');
       setEnableError(null);
-      setSetupError('绑定密钥已过期，请重新生成绑定密钥。');
+      setSetupError('绑定密钥已过期，请重新生成。');
       return;
     }
     const code = enableCode.trim();
     if (!/^\d{6}$/.test(code)) {
-      setEnableError('请输入身份验证器中为 Vantage 生成的 6 位数字动态码。');
+      setEnableError('请输入 6 位动态码。');
       enableInputRef.current?.focus();
       return;
     }
@@ -229,16 +229,16 @@ export function AccountSecurityPage() {
       } : previous);
       if (result.recoveryCodes?.length) issueRecoveryCodes(result.recoveryCodes, result.recoveryCodes.length);
       setNotice(result.recoveryCodes?.length
-        ? '双因素认证已启用。一次性恢复码已在下方显示，请立即离线保存；离开或确认保存后无法再次查看。'
-        : '双因素认证已启用。下次登录时需使用身份验证器动态码或已注册的通行密钥完成验证。');
-      toast.success('双因素认证已启用，下次登录及高风险操作需要动态码。', 'MFA 已启用');
+        ? '双因素认证已启用，请立即离线保存恢复码；确认保存后将不再显示。'
+        : '双因素认证已启用。');
+      toast.success('双因素认证已启用，下次登录需动态码。', 'MFA 已启用');
       await refreshUser().catch(() => undefined);
       refetch();
     } catch (err) {
       setEnableCode('');
       if (err instanceof ApiRequestError && err.code === 'MFA_SETUP_EXPIRED') {
         setSetup(null);
-        setSetupError('绑定密钥已过期或已失效，请重新生成绑定密钥。');
+        setSetupError('绑定密钥已过期或失效，请重新生成。');
       } else if (err instanceof ApiRequestError && err.code === 'MFA_ALREADY_ENABLED') {
         setSetup(null);
         setData((previous) => previous ? {
@@ -269,7 +269,7 @@ export function AccountSecurityPage() {
     }
     const code = disableCode.trim();
     if (!/^\d{6}$/.test(code)) {
-      setDisableError('请输入身份验证器中的 6 位数字动态码。');
+      setDisableError('请输入 6 位动态码。');
       return;
     }
     disableBusyRef.current = true;
@@ -295,9 +295,9 @@ export function AccountSecurityPage() {
       } : previous);
       if (!stillEnabled) setRecoveryCodes(null);
       setNotice(stillEnabled
-        ? '身份验证器（TOTP）已停用，当前会话保持不变。已注册的通行密钥仍启用多因素认证，恢复码继续有效；如需完全停用，请移除全部通行密钥。'
-        : '双因素认证已停用，恢复码已全部失效，当前会话保持不变。下次登录仅需用户名与密码；如需重新启用，请重新生成绑定密钥。');
-      toast.success(stillEnabled ? '身份验证器已停用，已注册的通行密钥仍保持启用。' : '双因素认证已停用，当前会话保留。', stillEnabled ? 'TOTP 已停用' : 'MFA 已停用');
+        ? '身份验证器已停用，通行密钥仍有效。'
+        : '身份验证器已停用，恢复码已失效；当前会话保留，之后仅凭密码登录。');
+      toast.success(stillEnabled ? '身份验证器已停用。' : '身份验证器已停用，当前会话保留。', stillEnabled ? 'TOTP 已停用' : 'MFA 已停用');
       await refreshUser().catch(() => undefined);
       refetch();
     } catch (err) {
@@ -333,8 +333,8 @@ export function AccountSecurityPage() {
         <div className="identity-enforcement" role="alert">
           <AlertTriangle size={20} aria-hidden="true" />
           <div>
-            <strong>当前安全策略要求先绑定多因素认证</strong>
-            <p>完成绑定前，受保护资源的访问将受限。请绑定身份验证器（TOTP）或添加通行密钥。</p>
+            <strong>需要先绑定多因素认证</strong>
+            <p>绑定身份验证器或通行密钥后方可使用受保护功能。</p>
           </div>
         </div>
       )}
@@ -406,8 +406,8 @@ export function AccountSecurityPage() {
             </div>
             <p className="identity-account-policy">
               {enrollmentRequired
-                ? '安全策略：当前账号必须先完成多因素认证绑定。'
-                : '安全策略：当前账号可自行启用多因素认证。'}
+                ? '当前要求绑定多因素认证。'
+                : '可自行启用多因素认证。'}
             </p>
           </section>
         </aside>
@@ -438,7 +438,7 @@ export function AccountSecurityPage() {
           {statusError && status && (
             <div className="identity-inline-alert is-warning" role="status">
               <AlertTriangle size={15} aria-hidden="true" />
-              <div>刷新 MFA 状态失败：{statusError} 当前显示上次读取的数据。</div>
+              <div>刷新失败，当前显示上次状态：{statusError}</div>
             </div>
           )}
 
@@ -464,7 +464,7 @@ export function AccountSecurityPage() {
                     <AlertTriangle size={15} aria-hidden="true" />
                     <div>
                       <strong>身份验证器服务不可用</strong>
-                      <p>服务端未配置有效的 <code>VANTAGE_DATA_KEY</code>，暂时无法绑定、校验或停用 TOTP。{totpEnabled ? '已注册的通行密钥与恢复码仍可登录。' : '可先添加通行密钥启用多因素认证。'}</p>
+                      <p>身份验证器服务暂不可用，请联系管理员。{totpEnabled ? '通行密钥与恢复码仍可使用。' : '可先添加通行密钥。'}</p>
                     </div>
                   </div>
                 )}
@@ -475,14 +475,14 @@ export function AccountSecurityPage() {
                       <CheckCircle2 size={18} aria-hidden="true" />
                       <div>
                         <strong>双因素认证已启用</strong>
-                        <p>下次登录时需输入 6 位动态码{passkeyCount > 0 ? '或使用已注册的通行密钥' : ''}；应用高风险变更时也需验证当期动态码，同一动态码仅可使用一次。</p>
+                        <p>登录和高风险操作需验证动态码，同一动态码仅可使用一次。</p>
                       </div>
                     </div>
                     {status.available && (
                       <form id="mfa-disable-form" className="identity-totp-disable-form" onSubmit={(event) => void handleDisable(event)} noValidate>
                         <div className="identity-form-head">
                           <div className="identity-subtitle"><LockKeyhole size={14} aria-hidden="true" /> 停用身份验证器 <span className="identity-subtitle-note">需要验证当前密码与动态码</span></div>
-                          <p>停用 TOTP 后当前会话保持登录。{passkeyCount > 0 ? '已注册的通行密钥仍启用多因素认证，恢复码继续有效。' : '恢复码将同时失效，之后仅凭密码即可登录。'}</p>
+                          <p>停用后当前会话保留。{passkeyCount > 0 ? '通行密钥仍启用多因素认证。' : '恢复码同时失效，之后仅凭密码登录。'}</p>
                         </div>
                         <div className="identity-form-grid">
                           <label className="id-field" htmlFor="mfa-disable-password">
@@ -526,7 +526,7 @@ export function AccountSecurityPage() {
                               disabled={disableBusy}
                               aria-describedby="mfa-disable-code-hint"
                             />
-                            <span className="id-field-hint" id="mfa-disable-code-hint">输入当前 6 位动态码，每个动态码仅可使用一次。</span>
+                            <span className="id-field-hint" id="mfa-disable-code-hint">输入当前 6 位动态码。</span>
                           </label>
                         </div>
                         {disableError && (
@@ -552,7 +552,7 @@ export function AccountSecurityPage() {
                         <p>
                           {status.enabled
                             ? '已启用多因素认证，可绑定 TOTP 作为备用方式。'
-                            : '生成一次性 Base32 密钥，在验证器应用中添加后输入 6 位动态码。'}
+                            : '生成密钥并在身份验证器中添加，然后输入 6 位动态码。'}
                         </p>
                       </div>
                       <button type="button" className="id-btn primary" onClick={() => void startSetup()} disabled={setupBusy}>
@@ -563,7 +563,7 @@ export function AccountSecurityPage() {
 
                     <div className="identity-inline-alert is-info" role="note">
                       <ShieldAlert size={15} aria-hidden="true" />
-                      <div><strong>启用后的影响</strong> 下次登录及高风险变更需验证动态码，同一动态码不可重复使用。</div>
+                      <div><strong>启用后</strong> 登录和高风险操作需验证动态码。</div>
                     </div>
 
                     {setupError && (
@@ -584,10 +584,10 @@ export function AccountSecurityPage() {
                                 <Clock3 size={12} aria-hidden="true" /> 绑定密钥剩余有效时间 <code className="id-mono">{formatCountdown(setupRemaining)}</code>
                               </span>
                             </div>
-                            <p>用身份验证器扫描下方二维码；无法扫码时可手动输入密钥，类型选择“基于时间（TOTP）”。</p>
+                            <p>用身份验证器扫码，或手动输入绑定密钥。</p>
                             <div className="identity-totp-qr" aria-label="MFA TOTP 二维码">
                               <QRCodeSVG value={setup.otpauthUri} size={176} level="M" marginSize={2} />
-                              <span>二维码与密钥仅显示一次，请勿截图或分享</span>
+                              <span>仅显示一次，请勿截图或分享</span>
                             </div>
                             <div className="identity-secret-box">
                               <div className="identity-secret-label">
@@ -611,10 +611,10 @@ export function AccountSecurityPage() {
                                   {copied === 'uri' ? '已复制' : '复制链接'}
                                 </button>
                               </div>
-                              <span className="id-field-hint">与绑定密钥同等敏感，请勿分享。</span>
+                              <span className="id-field-hint">与绑定密钥同样敏感，请勿分享。</span>
                             </details>
                             <p className="identity-secret-warning">
-                              <ShieldAlert size={13} aria-hidden="true" /> 密钥仅显示一次，请勿截图、转发或保存在浏览器中。
+                              <ShieldAlert size={13} aria-hidden="true" /> 密钥仅显示一次，请勿截图或转发。
                             </p>
                           </div>
                         </div>
@@ -624,7 +624,7 @@ export function AccountSecurityPage() {
                           <div className="identity-step-body">
                             <form id="mfa-enable-form" className="identity-totp-enable-form" onSubmit={(event) => void handleEnable(event)} noValidate>
                               <div className="identity-step-title"><strong>输入动态码完成验证</strong></div>
-                              <p>输入当前 6 位动态码；验证通过后立即生效，首次绑定将同时生成恢复码。服务器接受相邻时间窗口（±30秒）；若因时钟偏差失败，请同步浏览器所在设备与手机的系统时间，或等待下一个30秒动态码。</p>
+                              <p>输入当前 6 位动态码，首次绑定会同时生成恢复码。若提示无效，请校准手机时间或等待下一个动态码。</p>
                               <label className="id-field" htmlFor="mfa-setup-code">
                                 <span className="id-field-label">6 位动态验证码 <em>*</em></span>
                                 <input
@@ -697,16 +697,16 @@ export function AccountSecurityPage() {
                 </header>
                 <ul className="identity-guide-list">
                   <li>
-                    <strong>使用恢复码登录：</strong>在登录页选择“使用恢复码”，每枚仅可使用一次且只在生成时显示，遗失后可在本页重新生成。
+                    <strong>使用恢复码登录：</strong>在登录页选择“使用恢复码”。每枚仅可使用一次，可在本页重新生成。
                   </li>
                   <li>
-                    <strong>由其他管理员重置：</strong>联系管理员在“用户与权限”中执行“重置 MFA”，将清除原 TOTP、全部通行密钥与恢复码并撤销会话；之后用密码重新登录并重新绑定。
+                    <strong>由其他管理员重置：</strong>在“用户与权限”中重置 MFA，会清除原认证方式和全部会话。之后重新登录并绑定。
                   </li>
                   <li>
-                    <strong>没有其他可用管理员：</strong>需在服务器上按引导密码轮换流程恢复管理员访问，再重新登录并重新绑定。
+                    <strong>没有其他可用管理员：</strong>在服务器上按引导密码轮换流程恢复访问。
                   </li>
                   <li>
-                    <strong>仍在登录状态：</strong>更换验证器可先停用 TOTP 再用新设备绑定；更换通行密钥可先添加新密钥再移除旧设备。无法验证时请联系管理员重置。
+                    <strong>更换认证方式：</strong>更换验证器先停用 TOTP，再绑定新设备；更换通行密钥先添加新密钥，再移除旧设备。
                   </li>
                 </ul>
                 {user?.role === 'admin' && (

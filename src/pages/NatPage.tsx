@@ -201,7 +201,7 @@ export function NatPage() {
     <div className="page nat-page">
       <PageHeader
         title="NAT 与端口转发"
-        description="管理端口转发，只读查看源 NAT 与多 WAN 摘要。"
+        description="管理端口转发，查看源 NAT 与多 WAN 摘要。"
         actions={
           <>
             <button type="button" className="btn btn-secondary" onClick={refetch} disabled={refreshing}>
@@ -243,7 +243,7 @@ export function NatPage() {
               <span className="sec-stat">
                 <span>MASQUERADE 摘要</span>
                 <strong>{data.masquerade.enabled ? 'MASQUERADE' : '未启用'}</strong>
-                {data.masquerade.enabled && data.masquerade.interfaceName && <em>{data.masquerade.interfaceName} · 兼容只读摘要</em>}
+                {data.masquerade.enabled && data.masquerade.interfaceName && <em>{data.masquerade.interfaceName}</em>}
               </span>
             )}
             <span className="sec-stat">
@@ -256,7 +256,7 @@ export function NatPage() {
             <div className="card-head">
               <div>
                 <div className="card-title"><ArrowLeftRight size={16} />目的 NAT 规则</div>
-                <div className="card-sub">启停与删除均进入变更队列</div>
+                <div className="card-sub">启停与删除需应用后生效</div>
               </div>
               <span className="table-count">{rules.length} 条记录</span>
             </div>
@@ -264,7 +264,7 @@ export function NatPage() {
               <EmptyState
                 icon={ArrowLeftRight}
                 title="尚未配置端口转发"
-                description="将入站端口映射到内部主机或服务。"
+                description="映射入站端口到内部主机。"
                 action={editable ? <button type="button" className="btn btn-primary" onClick={openModal}><Plus size={15} />添加端口转发</button> : undefined}
               />
             ) : (
@@ -355,7 +355,7 @@ export function NatPage() {
               </div>
             )}
             <div className="table-footnote">
-              <span>修改前请确认内部服务已监听目标端口，且防火墙已放行入站。</span>
+              <span>请确认内部服务已监听目标端口，且防火墙已放行入站。</span>
             </div>
           </section>
 
@@ -363,8 +363,8 @@ export function NatPage() {
             <section className="card table-card nat-source-card" aria-label="Source NAT 规则（只读）">
               <div className="card-head">
                 <div>
-                  <div className="card-title"><Lock size={16} />Source NAT 规则（只读观测）</div>
-                  <div className="card-sub">完整列出运行配置中的 nat source rule（含禁用规则）；只读观测，不提供新增/启停/删除，不进入变更队列。</div>
+                  <div className="card-title"><Lock size={16} />源 NAT 规则（只读）</div>
+                  <div className="card-sub">来自运行配置，含禁用规则；仅只读查看。</div>
                 </div>
                 <div className="nat-source-head-meta">
                   <Badge tone="neutral"><Lock size={12} /> 只读</Badge>
@@ -389,7 +389,7 @@ export function NatPage() {
                       </span>
                     ))}
                   </div>
-                  <span className="nat-wan-note">仅由已启用的源 NAT 规则汇总（禁用规则不计入）；不代表 WAN 链路或内核路由可用性，实际路由见「路由管理」的内核路由表。</span>
+                  <span className="nat-wan-note">仅汇总已启用的源 NAT 规则；实际路由以「路由管理」为准。</span>
                 </div>
               )}
 
@@ -398,14 +398,14 @@ export function NatPage() {
                   compact
                   icon={Lock}
                   title="未发现 Source NAT 规则"
-                  description={data.sourceNotice || '运行配置中没有 nat source rule 条目；源 NAT 只读观测不会虚构规则，也不代表没有其他出站转换方式。'}
+                  description={data.sourceNotice || '运行配置中没有源 NAT 规则。'}
                 />
               ) : (
                 <>
                   <div className="nat-source-facts" aria-label="源 NAT 统计">
                     <span className="nat-source-fact"><em>总数</em><strong>{sourceStats.total}</strong></span>
                     <span className="nat-source-fact"><em>启用</em><strong>{sourceStats.enabled}</strong></span>
-                    <span className="nat-source-fact"><em>禁用（仍列出）</em><strong>{sourceStats.disabled}</strong></span>
+                    <span className="nat-source-fact"><em>禁用</em><strong>{sourceStats.disabled}</strong></span>
                     <span className="nat-source-fact"><em>MASQUERADE</em><strong>{sourceStats.masquerade}</strong></span>
                     <span className={sourceStats.withUnsupported > 0 ? 'nat-source-fact is-warning' : 'nat-source-fact'}>
                       <em>含未结构化属性</em><strong>{sourceStats.withUnsupported}</strong>
@@ -429,7 +429,7 @@ export function NatPage() {
                           const unsupported = Array.isArray(rule.unsupported) ? rule.unsupported : [];
                           const outboundText = rule.outboundInterface
                             ? `${rule.outboundInterfaceKind === 'group' ? '@' : ''}${rule.outboundInterface}`
-                            : '未结构化/未提供';
+                            : '未提供';
                           return (
                             <tr key={rule.id} data-source-rule={rule.id} className={cx(!rule.enabled && 'row-muted')}>
                               <td>
@@ -438,7 +438,7 @@ export function NatPage() {
                                   <div>
                                     <strong>{rule.description || `源 NAT 规则 #${rule.id}`}</strong>
                                     <span className="nat-source-tags">
-                                      <Badge tone={rule.enabled ? 'success' : 'neutral'} dot>{rule.enabled ? '启用' : '禁用（仍列出）'}</Badge>
+                                      <Badge tone={rule.enabled ? 'success' : 'neutral'} dot>{rule.enabled ? '启用' : '禁用'}</Badge>
                                       {rule.log && <Badge tone="neutral">记录日志</Badge>}
                                       {rule.translationAddress === 'masquerade' && <Badge tone="info">MASQUERADE</Badge>}
                                     </span>
@@ -475,18 +475,18 @@ export function NatPage() {
                                   ) : rule.translationAddress ? (
                                     <code className="mono cell-strong">{rule.translationAddress}</code>
                                   ) : (
-                                    <span className="cell-muted">未结构化（见右侧）</span>
+                                    <span className="cell-muted">未提供</span>
                                   )}
                                   {rule.translationPort && <span className="mono nat-source-port">:{rule.translationPort}</span>}
                                 </div>
                               </td>
                               <td>
                                 <div className="nat-source-limits">
-                                  <span className="nat-readonly-tag" title={rule.readOnlyReason || '源 NAT 只读：本控制台不写入 source NAT'}>
+                                  <span className="nat-readonly-tag" title={rule.readOnlyReason || '源 NAT 仅只读展示'}>
                                     <Lock size={11} aria-hidden="true" /> 只读
                                   </span>
                                   {unsupported.length === 0 ? (
-                                    <span className="cell-muted nat-source-note">无未结构化项</span>
+                                    <span className="cell-muted nat-source-note">无</span>
                                   ) : (
                                     <span className="nat-source-unsupported">
                                       {unsupported.map((code) => <code key={code} className="mono">{code}</code>)}
@@ -501,7 +501,7 @@ export function NatPage() {
                     </table>
                   </div>
                   <div className="table-footnote">
-                    <span>只读观测：源 NAT 规则（含禁用）全部来自 VyOS 运行配置，本控制台不会生成任何 nat source 写操作；存在未结构化项时不会猜测其转换或匹配条件，请以 VyOS 配置为准。</span>
+                    <span>源 NAT 规则来自 VyOS 运行配置，仅只读展示；未结构化项请以 VyOS 为准。</span>
                   </div>
                 </>
               )}
@@ -514,7 +514,7 @@ export function NatPage() {
         open={modalOpen}
         onClose={() => { if (!saving) setModalOpen(false); }}
         title="添加端口转发"
-        subtitle="将入站接口的外部端口映射到内部主机。"
+        subtitle="映射外部端口到内部主机。"
         icon={<ArrowLeftRight size={20} />}
         size="lg"
         closeDisabled={saving}
@@ -573,17 +573,17 @@ export function NatPage() {
             <label className="field">
               <span className="field-label">内部地址 <em>*</em></span>
               <input className="input mono" value={form.internalAddress} onChange={(event) => updateForm('internalAddress', event.target.value)} placeholder="172.16.30.10" spellCheck={false} disabled={saving} />
-              <span className="field-hint">建议使用已规划静态地址或 DHCP 静态分配的服务地址</span>
+              <span className="field-hint">建议使用静态地址或 DHCP 保留地址</span>
             </label>
             <label className="field">
               <span className="field-label">来源限制</span>
               <input className="input mono" value={form.sourceCidr} onChange={(event) => updateForm('sourceCidr', event.target.value)} placeholder="留空表示任意来源" spellCheck={false} disabled={saving} />
-              <span className="field-hint">可填 IPv4 CIDR，例如 203.0.113.0/24</span>
+              <span className="field-hint">IPv4 CIDR，例如 203.0.113.0/24</span>
             </label>
           </div>
           {formError && <Notice tone="danger">{formError}</Notice>}
           <Notice tone="warning" compact>
-            端口映射会暴露内部服务，请确认目标服务具备强认证，避免映射管理端口。
+            端口映射会暴露内部服务，请确认其具备强认证，勿映射管理端口。
           </Notice>
         </form>
       </Modal>
@@ -593,7 +593,7 @@ export function NatPage() {
         title="暂存删除端口转发？"
         description={
           deleteTarget ? (
-            <>将移除规则 <strong>#{deleteTarget.id} {deleteTarget.description}</strong>，停止 <span className="mono">{deleteTarget.inboundInterface}:{deleteTarget.externalPort}/{deleteTarget.protocol.toUpperCase()}</span> 到 <span className="mono">{deleteTarget.internalAddress}:{deleteTarget.internalPort}</span> 的映射。更改在应用前不会生效。</>
+            <>将删除规则 <strong>#{deleteTarget.id} {deleteTarget.description}</strong>，停止 <span className="mono">{deleteTarget.inboundInterface}:{deleteTarget.externalPort}/{deleteTarget.protocol.toUpperCase()}</span> 到 <span className="mono">{deleteTarget.internalAddress}:{deleteTarget.internalPort}</span> 的映射。应用前不生效。</>
           ) : undefined
         }
         confirmLabel="暂存删除"

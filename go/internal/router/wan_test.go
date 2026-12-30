@@ -291,7 +291,7 @@ func TestLiveWanProductionTopology(t *testing.T) {
 	}
 
 	joined := strings.Join(data.Notices, "\n")
-	for _, want := range []string{"变更中心", "guardd", "多 WAN 判定：true", "启用 PPPoE 会话 1 个（<2）", "存在多个内核默认出口"} {
+	for _, want := range []string{"变更中心", "多 WAN：是", "启用 PPPoE 会话 1 个（<2）", "存在多个内核默认出口"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("notices missing %q:\n%s", want, joined)
 		}
@@ -349,7 +349,7 @@ func TestWanHTTPDemoAuthAndShape(t *testing.T) {
 	if !ok || len(notices) == 0 {
 		t.Errorf("demo notices must explain unmodeled WAN: %v", payload["notices"])
 	}
-	if !strings.Contains(string(body), "演示模式未对多 WAN / PPPoE 会话建模") {
+	if !strings.Contains(string(body), "演示模式未模拟多 WAN / PPPoE 会话") {
 		t.Errorf("demo notice text missing: %s", body)
 	}
 }
@@ -463,7 +463,7 @@ func TestLiveWanWithoutFactsFallsBackToUnknown(t *testing.T) {
 	}
 
 	joined := strings.Join(data.Notices, "\n")
-	for _, want := range []string{"hostfacts", "多 WAN 判定：false", "内核路由表不可用"} {
+	for _, want := range []string{"未采集到接口运行态", "多 WAN：否", "内核路由表不可用"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("fallback notices missing %q:\n%s", want, joined)
 		}
@@ -500,7 +500,7 @@ func TestWanHealthRules(t *testing.T) {
 		wantReasonContain string
 	}{
 		{name: "disabled", enabled: false, runtimeAvailable: true, infos: nil, wantHealth: WanHealthDisabled, wantRuntimeAvail: false, wantDisconnected: 0, wantReasonContain: "禁用"},
-		{name: "runtime unavailable", enabled: true, runtimeAvailable: false, infos: nil, wantHealth: WanHealthUnknown, wantRuntimeAvail: false, wantDisconnected: 0, wantReasonContain: "hostfacts"},
+		{name: "runtime unavailable", enabled: true, runtimeAvailable: false, infos: nil, wantHealth: WanHealthUnknown, wantRuntimeAvail: false, wantDisconnected: 0, wantReasonContain: "未采集到接口运行态"},
 		{name: "interface absent", enabled: true, runtimeAvailable: true, infos: nil, wantHealth: WanHealthUnknown, wantRuntimeAvail: false, wantDisconnected: 0, wantReasonContain: "未观测"},
 		{name: "link up linklocal only", enabled: true, runtimeAvailable: true, infos: []InterfaceInfo{linkLocalOnly}, wantHealth: WanHealthDialingOrDown, wantRuntimeAvail: true, wantUp: changes.Ptr(true), wantDisconnected: 1, wantReasonContain: "全局"},
 		{name: "link up global ipv6", enabled: true, runtimeAvailable: true, infos: []InterfaceInfo{globalV6}, wantHealth: WanHealthConnected, wantRuntimeAvail: true, wantUp: changes.Ptr(true), wantDisconnected: 0},
@@ -581,7 +581,7 @@ func TestWanMultiDefaultRoutes(t *testing.T) {
 		t.Errorf("both sessions should be marked defaultEgress: pppoe0=%v pppoe1=%v", p0.DefaultEgress, p1.DefaultEgress)
 	}
 	notice := strings.Join(data.Notices, "\n")
-	if !strings.Contains(notice, "多 WAN 判定：true") || !strings.Contains(notice, "启用 PPPoE 会话 1 个（<2）") || !strings.Contains(notice, "存在多个内核默认出口") {
+	if !strings.Contains(notice, "多 WAN：是") || !strings.Contains(notice, "启用 PPPoE 会话 1 个（<2）") || !strings.Contains(notice, "存在多个内核默认出口") {
 		t.Errorf("multi-WAN explanation missing: %s", notice)
 	}
 
@@ -598,7 +598,7 @@ func TestWanMultiDefaultRoutes(t *testing.T) {
 	if !singleP0.DefaultEgress || singleP1.DefaultEgress {
 		t.Errorf("defaultEgress flags mismatch: pppoe0=%v pppoe1=%v", singleP0.DefaultEgress, singleP1.DefaultEgress)
 	}
-	if !strings.Contains(strings.Join(single.Notices, "\n"), "多 WAN 判定：false") {
+	if !strings.Contains(strings.Join(single.Notices, "\n"), "多 WAN：否") {
 		t.Errorf("false multi-WAN explanation missing: %v", single.Notices)
 	}
 

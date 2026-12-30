@@ -283,12 +283,12 @@ func (s *LiveService) Routes(ctx context.Context) (*RouteData, error) {
 	kernelRoutes, available, routeErrors := kernelRoutesFromFacts(snapshot, haveFacts)
 	notices := []string{}
 	if available {
-		notices = append(notices, "routes 为运行配置中的静态路由（写模型）；kernelRoutes 来自内核实际路由表（hostfacts 只读采集，含 IPv4/IPv6 默认、直连、静态与动态路由）。")
+		notices = append(notices, "静态路由来自配置；内核路由表为只读采集，含 IPv4/IPv6 默认、直连、静态与动态路由。")
 		if len(routeErrors) > 0 {
 			notices = append(notices, "部分内核路由表读取失败："+strings.Join(routeErrors, "；"))
 		}
 	} else {
-		notices = append(notices, "routes 为运行配置中的静态路由（写模型）；未采集到内核实际路由表，kernelRoutes 为空且 routeTableAvailable=false。")
+		notices = append(notices, "静态路由来自配置；未采集到内核路由表。")
 	}
 	return &RouteData{
 		Mode: changes.ModeLive, Routes: parseRoutes(config),
@@ -314,7 +314,7 @@ func (s *LiveService) Firewall(ctx context.Context) (*FirewallData, error) {
 			blockedToday = changes.Ptr(insights.Totals.Blocked)
 		}
 	}
-	notices := append(parseNotices, "规则来自 VyOS running config；命中计数、连接跟踪与实时状态需要额外的遥测数据源。")
+	notices := append(parseNotices, "规则来自 VyOS 配置；命中计数与连接状态需接入遥测数据。")
 	return &FirewallData{
 		Mode: changes.ModeLive, Chains: chains, Aliases: aliases,
 		BlockedToday: blockedToday, TotalHits: nil, Stateful: nil, Notices: notices,
@@ -329,9 +329,9 @@ func (s *LiveService) Nat(ctx context.Context) (*NatData, error) {
 	}
 	rules, masquerade := parseNat(config)
 	sourceRules := parseSourceNatRules(config)
-	sourceNotice := "源 NAT 规则仅支持只读查看：本控制台只写入目的 NAT（端口转发），不会生成或修改任何 source NAT 规则；unsupported 列出未在模型中呈现的复杂属性（仅字段名）。"
+	sourceNotice := "source NAT 规则仅只读展示；本控制台只写目的 NAT（端口转发），不支持修改 source NAT。"
 	if len(sourceRules) == 0 {
-		sourceNotice = "运行配置中未发现 source NAT 规则（仅支持只读查看）。"
+		sourceNotice = "未发现 source NAT 规则（只读）。"
 	}
 	return &NatData{
 		Mode: changes.ModeLive, Rules: rules, Masquerade: masquerade,
@@ -357,9 +357,9 @@ func (s *LiveService) Clients(ctx context.Context) (*ClientData, error) {
 	quarantined := quarantinedClientIDs(chains)
 	leaseAvailable := haveFacts && snapshot.Leases.Available
 	neighborAvailable := haveFacts && snapshot.Neighbors.Available
-	notice := "终端由 Kea 活动租约与内核 ARP/邻居表（hostfacts）合并而成；online 表示存在活动租约或邻居表项，不代表可达性探测；厂商、流量与离线历史未采集。"
+	notice := "终端来自 Kea 租约与 ARP/邻居表；在线仅表示存在租约或邻居表项，不代表可达。厂商、流量与离线历史未采集。"
 	if !leaseAvailable && !neighborAvailable {
-		notice = "实时模式尚未采集到 Kea 租约 / ARP 邻居数据（hostfacts），因此不会展示虚构的终端列表。可先通过流量审计查看已采集到的源地址。"
+		notice = "未采集到 Kea 租约或 ARP 邻居数据；可通过流量审计查看已采集的源地址。"
 	}
 	var collectedAt *int64
 	if haveFacts && !snapshot.CollectedAt.IsZero() {
@@ -385,9 +385,9 @@ func (s *LiveService) DHCP(ctx context.Context) (*DhcpData, error) {
 	parsed := parseDhcp(config)
 	leaseObs := observeLeases(snapshot, haveFacts)
 	dnsUpstreams := s.obs.enrichDNSUpstreams(ctx, parsed.DNSUpstreams)
-	notice := "实时模式从运行配置读取地址池、静态分配与 DNS 上游；活动租约来自 Kea 租约文件（hostfacts）。DNS 上游状态来自受控解析探测，失败或未探测时状态为 down/unknown 且利用率保持未知。"
+	notice := "地址池、静态分配与 DNS 上游来自配置，活动租约来自 Kea；DNS 上游状态来自解析探测，失败或未探测时显示 down/unknown。"
 	if !leaseObs.available {
-		notice = "实时模式从运行配置读取地址池、静态分配与 DNS 上游；未采集到 Kea 租约数据，活动租约为空且租约容量利用率未知（null）。"
+		notice = "地址池、静态分配与 DNS 上游来自配置；未采集到 Kea 租约数据。"
 	}
 	return &DhcpData{
 		DhcpData: changes.DhcpData{
@@ -463,7 +463,7 @@ func (s *LiveService) Security(ctx context.Context) (*SecurityData, error) {
 			{ID: "ips", Label: "入侵防御签名", Detail: "需要接入 IDS / IPS 事件源", Status: "unknown"},
 			{ID: "baseline", Label: "异常流量基线", Detail: baselineDetail, Status: baselineStatus},
 		},
-		Notices: []string{"实时模式仅展示由本控制台创建并带 [VP:sec:*] 标记的封禁规则组；IDS / IPS 告警事件需要接入独立事件源，本版本未采集。"},
+		Notices: []string{"仅展示由本控制台创建的 [VP:sec:*] 封禁规则组；IDS/IPS 事件需接入独立事件源。"},
 	}, nil
 }
 
@@ -509,9 +509,9 @@ func (s *LiveService) System(ctx context.Context) (*SystemData, error) {
 	} else if s.httpIngest {
 		collectorStatus, collectorDetail = "running", "HTTP 流记录接入已启用"
 	}
-	notice := "系统健康指标来自 hostfacts 对运行主机的只读采集（iproute2/procfs/sysfs/statfs/systemctl）；未采集到的指标保持 null 而不是 0，服务状态基于实际观测或标为 unknown。"
+	notice := "健康指标为只读采集，未采集时显示为空；服务状态未观测时标记为 unknown。"
 	if !haveFacts {
-		notice = "实时模式未采集到本机运行态（hostfacts 不可用），相关指标显示为「未采集」而不是模拟值；服务状态未观测时标为 unknown。"
+		notice = "未采集到本机运行态，相关指标显示为空，服务状态为 unknown。"
 	}
 	confirmSeconds, _ := changes.ConfirmWindow(changes.ModeLive, s.confirmSeconds)
 	return &SystemData{
@@ -523,7 +523,7 @@ func (s *LiveService) System(ctx context.Context) (*SystemData, error) {
 			{Name: "dhcp", Label: "DHCP 服务", Status: dhcpStatus, Detail: dhcpDetail},
 			{Name: "dns", Label: "DNS 转发", Status: dnsStatus, Detail: dnsDetail},
 			{Name: "flow-collector", Label: "流量审计采集", Status: collectorStatus, Detail: collectorDetail},
-			{Name: "config", Label: "配置保存", Status: "running", Detail: "确认保留后调用 /config-file save"},
+			{Name: "config", Label: "配置保存", Status: "running", Detail: "确认保留后保存配置"},
 		},
 		Storage: StorageInfo{
 			FlowRecords: flowCount, AuditLogs: auditLogs, RetentionDays: settings.RetentionDays,

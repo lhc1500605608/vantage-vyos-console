@@ -35,7 +35,7 @@ type NameCheck = { ok: true; value: string } | { ok: false; error: string };
 function validatePasskeyName(raw: string, emptyMessage: string): NameCheck {
   const trimmed = raw.trim();
   if (!trimmed) return { ok: false, error: emptyMessage };
-  if (trimmed.length > PASSKEY_NAME_MAX) return { ok: false, error: `通行密钥名称不能超过 ${PASSKEY_NAME_MAX} 个字符。` };
+  if (trimmed.length > PASSKEY_NAME_MAX) return { ok: false, error: `名称不能超过 ${PASSKEY_NAME_MAX} 个字符。` };
   return { ok: true, value: trimmed };
 }
 
@@ -279,7 +279,7 @@ export function PasskeyPanel({ totpEnabled, passkeyCount, onRecoveryCodesIssued,
           <span className="identity-section-icon" aria-hidden="true"><Fingerprint size={18} /></span>
           <div>
             <h2 id="passkey-panel-title">通行密钥</h2>
-            <p>使用设备生物识别、系统 PIN 或硬件安全密钥登录，无需输入密码，也不受钓鱼页面欺骗。</p>
+            <p>使用生物识别、系统 PIN 或安全密钥登录。</p>
           </div>
         </div>
         <span className={`identity-tag ${listAvailable ? '' : 'is-muted'}`}>
@@ -305,21 +305,21 @@ export function PasskeyPanel({ totpEnabled, passkeyCount, onRecoveryCodesIssued,
       ) : !serviceEnabled ? (
         <div className="identity-inline-alert is-info" role="note">
           <AlertTriangle size={15} aria-hidden="true" />
-          <div>通行密钥当前未启用。管理员在服务端启用 WebAuthn 并配置依赖方信息后，刷新本页即可注册通行密钥。</div>
+          <div>通行密钥服务未启用，请联系管理员。</div>
         </div>
       ) : (
         <>
           {!supported && (
             <div className="identity-inline-alert is-warning" role="note">
               <AlertTriangle size={15} aria-hidden="true" />
-              <div>{typeof window !== 'undefined' && !window.isSecureContext ? '当前通过 HTTP/IP 明文访问；Chrome 的 WebAuthn/Passkey 只在 HTTPS 或 localhost 安全上下文可用。请改用 HTTPS（受信域名证书）或 localhost 访问，HTTP 局域网环境请使用密码+TOTP/恢复码。' : '当前浏览器或访问环境不支持通行密钥，无法在本机添加或使用通行密钥。你仍可管理已注册的设备。'}</div>
+              <div>{typeof window !== 'undefined' && !window.isSecureContext ? '当前是 HTTP/IP 明文访问，Passkey 需改用 HTTPS 访问。' : '当前浏览器不支持通行密钥，已注册设备仍可管理。'}</div>
             </div>
           )}
 
           {serviceError && (
             <div className="identity-inline-alert is-warning" role="status">
               <AlertTriangle size={15} aria-hidden="true" />
-              <div>刷新通行密钥服务状态失败：{serviceError} 当前显示的是上次读取的数据。</div>
+              <div>刷新失败，当前显示上次状态：{serviceError}</div>
             </div>
           )}
 
@@ -340,7 +340,7 @@ export function PasskeyPanel({ totpEnabled, passkeyCount, onRecoveryCodesIssued,
           ) : list && !listAvailable ? (
             <div className="identity-inline-alert is-warning" role="note">
               <AlertTriangle size={15} aria-hidden="true" />
-              <div>通行密钥服务当前不可用，暂时无法添加或使用通行密钥。请稍后刷新重试，或使用 TOTP 身份验证器登录。</div>
+              <div>通行密钥服务暂不可用，请稍后重试或使用 TOTP 登录。</div>
             </div>
           ) : list ? (
             <>
@@ -372,7 +372,7 @@ export function PasskeyPanel({ totpEnabled, passkeyCount, onRecoveryCodesIssued,
                   {addBusy ? '正在等待通行密钥…' : '添加通行密钥'}
                 </button>
               </form>
-              <p className="id-field-hint passkey-add-hint" id="passkey-name-hint">点击后浏览器会提示创建通行密钥；私钥仅保存在你的设备或密码管理器中，不会上传到服务器。</p>
+              <p className="id-field-hint passkey-add-hint" id="passkey-name-hint">按浏览器提示创建，私钥保存在你的设备或密码管理器中。</p>
               {addError && (
                 <div className="identity-inline-alert is-danger" role="alert">
                   <AlertTriangle size={15} aria-hidden="true" />
@@ -383,7 +383,7 @@ export function PasskeyPanel({ totpEnabled, passkeyCount, onRecoveryCodesIssued,
               {listError && (
                 <div className="identity-inline-alert is-warning" role="status">
                   <AlertTriangle size={15} aria-hidden="true" />
-                  <div>刷新通行密钥列表失败：{listError} 当前显示的是上次读取的数据。</div>
+                  <div>刷新失败，当前显示上次列表：{listError}</div>
                 </div>
               )}
 
@@ -392,7 +392,7 @@ export function PasskeyPanel({ totpEnabled, passkeyCount, onRecoveryCodesIssued,
                   <span className="passkey-empty-icon" aria-hidden="true"><Fingerprint size={20} /></span>
                   <div>
                     <strong>尚未添加通行密钥</strong>
-                    <p>在上方输入名称并添加。添加成功后，可在登录页直接使用通行密钥登录；首个通行密钥还会同时生成恢复码。</p>
+                    <p>输入名称并添加。首个通行密钥会同时生成恢复码。</p>
                   </div>
                 </div>
               ) : (
@@ -509,8 +509,8 @@ export function PasskeyPanel({ totpEnabled, passkeyCount, onRecoveryCodesIssued,
                                 <strong>移除通行密钥“{credential.name}”</strong>
                                 <p>
                                   {isLastFactor
-                                    ? '这是当前账号最后一个可用的认证因素。移除后双因素认证将被停用，全部恢复码同时失效，下次登录仅需密码。'
-                                    : '移除后该设备将无法再用于登录；其他已注册的认证方式保持可用。'}
+                                    ? '这是最后一个认证因素。移除后双因素认证将停用，恢复码失效，仅凭密码登录。'
+                                    : '移除后该设备将无法用于登录。'}
                                 </p>
                               </div>
                             </div>

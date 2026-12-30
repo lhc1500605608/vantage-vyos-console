@@ -161,10 +161,10 @@ func parseWanMatcher(raw any) WanBalanceMatcher {
 // rule N inbound-interface/interface.../source/destination/failover/exclude/limit.
 func parseWanLoadBalancing(config configMap) WanLoadBalancing {
 	out := WanLoadBalancing{ReadOnly: true, Configured: false, InterfaceHealth: []WanInterfaceHealth{}, Rules: []WanBalanceRule{}, Unsupported: []string{},
-		Notice: "只读解析 VyOS load-balancing wan；不修改探测目标、脚本、权重、主备或会话表。"}
+		Notice: "只读展示 VyOS load-balancing wan 配置。"}
 	wan := asObj(asObj(config["load-balancing"])["wan"])
 	if len(wan) == 0 {
-		out.Notice = "运行配置中未发现 load-balancing wan；仅只读观测，不提供负载均衡写入。"
+		out.Notice = "未配置 load-balancing wan。"
 		return out
 	}
 	out.Configured = true

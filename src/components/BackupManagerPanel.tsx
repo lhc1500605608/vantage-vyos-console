@@ -35,8 +35,8 @@ interface ActionNotice {
 
 const STATE_META: Record<BackupState, { label: string; tone: string }> = {
   enabled: { label: '已启用', tone: 'success' },
-  disabled: { label: '未配置禁用', tone: 'neutral' },
-  legacy: { label: '旧后端不可用', tone: 'neutral' },
+  disabled: { label: '未启用', tone: 'neutral' },
+  legacy: { label: '不可用', tone: 'neutral' },
   unreachable: { label: '备份服务不可用', tone: 'warning' },
 };
 
@@ -46,7 +46,7 @@ const VERIFY_REASON_LABELS: Record<string, string> = {
   not_regular: '不是普通文件',
   size_mismatch: '大小与清单不一致',
   too_large: '超过大小上限',
-  decrypt_failed: '解密失败（口令不匹配或密文损坏）',
+  decrypt_failed: '解密失败',
   invalid_file: '文件格式无效',
 };
 
@@ -99,10 +99,10 @@ function backupErrorNotice(error: unknown, action: ActionKind): ActionNotice {
   const fallbackTitle = action === 'run'
     ? '立即备份失败'
     : action === 'verify'
-      ? '校验全部失败'
+      ? '校验失败'
       : action === 'download'
         ? '下载密文失败'
-        : '读取加密备份状态失败';
+        : '读取备份状态失败';
   if (!(error instanceof ApiRequestError)) {
     return { tone: 'danger', title: fallbackTitle, message: errorMessage(error) };
   }
@@ -111,73 +111,73 @@ function backupErrorNotice(error: unknown, action: ActionKind): ActionNotice {
     case 'BACKUP_BUSY':
       return {
         tone: 'warning',
-        title: '已有备份任务正在运行（HTTP 409）',
-        message: `${detail || '已有备份任务正在运行，请稍后再试。'} 请等待当前任务结束后再操作；状态会自动刷新。`,
+        title: '已有备份任务正在运行',
+        message: `${detail || '已有备份任务正在运行。'} 请等待当前任务结束，状态会自动刷新。`,
       };
     case 'BACKUP_DISABLED':
       return {
         tone: 'warning',
-        title: 'Web 加密备份未启用（HTTP 503）',
-        message: `${detail || 'Web 加密备份未启用。'} 请由管理员在 guardd 的 root 环境（guardd.env）配置 VANTAGE_BACKUP_PASSPHRASE_FILE（或 VANTAGE_BACKUP_PASSPHRASE）与 VANTAGE_BACKUP_DIR 后重启 guardd；Web 不接收也不回显口令。`,
+        title: 'Web 加密备份未启用',
+        message: `${detail || 'Web 加密备份未启用。'} 请管理员在 guardd.env 中配置 VANTAGE_BACKUP_PASSPHRASE_FILE（或 VANTAGE_BACKUP_PASSPHRASE）和 VANTAGE_BACKUP_DIR 后重启 guardd；口令不会在 Web 输入或显示。`,
       };
     case 'BACKUP_UNAVAILABLE':
       return {
         tone: 'warning',
-        title: 'guardd 备份服务不可用（HTTP 503）',
-        message: `${detail || 'guardd 备份服务暂不可用。'} 请检查 guardd 是否运行以及 API 的 VANTAGE_GUARD_SOCKET 配置。`,
+        title: '备份服务不可用',
+        message: `${detail || 'guardd 备份服务暂不可用。'} 请检查 guardd 是否运行及 VANTAGE_GUARD_SOCKET 配置。`,
       };
     case 'BACKUP_TIMEOUT':
       return {
         tone: 'warning',
-        title: '备份操作超时（HTTP 504）',
-        message: `${detail || '备份操作超时。'} guardd 可能仍在执行；请稍后刷新状态确认最近操作结果，避免立即重复提交。`,
+        title: '备份操作超时',
+        message: `${detail || '备份操作超时。'} guardd 可能仍在执行，请稍后刷新查看结果，避免重复提交。`,
       };
     case 'BACKUP_CANCELED':
-      return { tone: 'warning', title: '备份操作已取消（HTTP 503）', message: detail || '备份操作已取消，可稍后重试。' };
+      return { tone: 'warning', title: '备份操作已取消', message: detail || '可稍后重试。' };
     case 'BACKUP_DOWNLOAD_INTEGRITY':
       return {
         tone: 'danger',
-        title: '下载的密文未通过完整性校验',
-        message: `${detail || '下载的备份密文完整性校验失败。'} 未保存任何文件，请重试；若持续失败请使用 CLI 校验。`,
+        title: '下载密文校验失败',
+        message: `${detail || '备份密文完整性校验失败。'} 未保存文件，请重试；持续失败请用 CLI 校验。`,
       };
     case 'BACKUP_FILE_UNSAFE':
       return {
         tone: 'danger',
-        title: '备份文件未通过服务端安全检查（HTTP 409）',
-        message: detail || '备份文件未通过安全检查，已拒绝读取。',
+        title: '备份文件未通过安全检查',
+        message: detail || '已拒绝读取该文件。',
       };
     case 'BACKUP_NOT_FOUND':
       return {
         tone: 'warning',
-        title: '未找到受管备份（HTTP 404）',
-        message: `${detail || '未找到受管的加密备份。'} 可能已被 CLI 清理；请刷新备份列表。`,
+        title: '未找到备份',
+        message: `${detail || '未找到该备份。'} 可能已被 CLI 清理，请刷新列表。`,
       };
     case 'BACKUP_TOO_MANY':
       return {
         tone: 'warning',
-        title: '备份数量超过 Web 校验上限（HTTP 422）',
-        message: `${detail || '受管备份数量超过单次校验上限。'} 请使用主机终端 CLI 校验（见下方参考）。`,
+        title: '备份数量超过校验上限',
+        message: `${detail || '受管备份数量超过单次校验上限。'} 请使用主机终端 CLI 校验。`,
       };
     case 'BACKUP_INVALID_NAME':
     case 'BACKUP_INVALID_REQUEST':
-      return { tone: 'danger', title: '备份请求无效（HTTP 400）', message: detail || '备份请求无效。' };
+      return { tone: 'danger', title: '备份请求无效', message: detail || '备份请求无效。' };
     case 'BACKUP_FAILED':
       return {
         tone: 'danger',
-        title: `${fallbackTitle}（HTTP 502）`,
-        message: `${detail || '备份操作失败。'} 请在下方“最近操作”中确认 guardd 记录的结果。`,
+        title: fallbackTitle,
+        message: `${detail || '备份操作失败。'} 请在“最近操作”中查看结果。`,
       };
     case 'NETWORK_ERROR':
       return { tone: 'danger', title: fallbackTitle, message: detail };
     default:
       if (error.status === 403) {
-        return { tone: 'danger', title: '仅管理员可管理加密备份', message: detail || '当前账号无权访问加密备份管理接口。' };
+        return { tone: 'danger', title: '仅管理员可管理加密备份', message: detail || '当前账号无权访问。' };
       }
       if (error.status === 404) {
         return {
           tone: 'warning',
-          title: '当前后端未提供加密备份管理接口',
-          message: '当前后端版本未注册 /api/backups 路由；可继续使用下方 CLI 参考。',
+          title: '当前后端不支持加密备份管理',
+          message: '可继续使用下方 CLI 参考。',
         };
       }
       return { tone: 'danger', title: fallbackTitle, message: detail };
@@ -210,7 +210,7 @@ function operationDetail(operation: BackupLastOperation): string {
     if (operation.verified !== undefined && operation.verified !== null) parts.push(`通过 ${operation.verified} 份`);
     if (operation.failed !== undefined && operation.failed !== null) parts.push(`失败 ${operation.failed} 份`);
   }
-  return parts.length > 0 ? parts.join(' · ') : '本次操作未记录计数明细。';
+  return parts.length > 0 ? parts.join(' · ') : '无计数记录。';
 }
 
 /**
@@ -244,9 +244,9 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
       setLoadErrorStatus(statusCode);
       setLoadError(
         statusCode === 404
-          ? '当前后端未提供加密备份管理接口（/api/backups/status 返回 404）。'
+          ? '当前后端不支持加密备份管理。'
           : statusCode === 403
-            ? '当前账号无权读取加密备份管理状态（仅管理员可访问）。'
+            ? '仅管理员可查看备份状态。'
             : errorMessage(err),
       );
     } finally {
@@ -281,7 +281,7 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
   const lastOperationMeta = status?.lastOperation ? operationMeta(status.lastOperation) : null;
 
   const lockedReason = !usable
-    ? '加密备份未启用或不可用，操作已禁用'
+    ? '加密备份未启用或不可用'
     : busyAction === 'run'
       ? '正在执行备份…'
       : busyAction === 'verify'
@@ -289,7 +289,7 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
         : downloading
           ? '正在下载密文…'
           : status?.busy
-            ? 'guardd 报告已有备份任务正在运行（busy），请稍后重试'
+            ? '已有备份任务正在运行，请稍后重试'
             : '';
   const actionLocked = Boolean(lockedReason);
 
@@ -319,7 +319,7 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
       setActionNotice({
         tone: 'success',
         title: '加密备份已创建',
-        message: `已生成 ${result.name}（${formatBytes(result.size)}），快照 ${result.snapshot || '未记录'}；保留 ${result.kept} 份，清理 ${result.pruned} 份，跳过 ${result.skipped} 份（保留策略 ${result.retention} 份）。`,
+        message: `已生成 ${result.name}（${formatBytes(result.size)}），快照 ${result.snapshot || '未记录'}；保留 ${result.kept} 份（策略 ${result.retention} 份），清理 ${result.pruned} 份，跳过 ${result.skipped} 份。`,
       });
       toast.success(`已创建 ${result.name}：保留 ${result.kept} 份，清理 ${result.pruned} 份。`, '加密备份完成');
       await fetchStatus(true);
@@ -343,13 +343,13 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
       const bad = !result.ok || result.failed > 0;
       setActionNotice({
         tone: bad ? 'danger' : result.total === 0 ? 'info' : 'success',
-        title: bad ? '校验完成 · 存在失败项' : '校验完成 · 全部通过',
+        title: bad ? '校验发现失败项' : '校验完成',
         message: result.total === 0
-          ? '当前没有受管备份可校验（共 0 份）。'
-          : `共 ${result.total} 份，通过 ${result.passed} 份，失败 ${result.failed} 份；逐项结果见下方校验结果。`,
+          ? '没有可校验的备份。'
+          : `共 ${result.total} 份：通过 ${result.passed} 份，失败 ${result.failed} 份，明细见下方。`,
       });
-      if (bad) toast.error(`校验失败 ${result.failed} 份（共 ${result.total} 份），请查看失败行。`, '备份校验存在失败');
-      else toast.success(result.total === 0 ? '当前没有受管备份可校验。' : `已校验 ${result.total} 份，全部通过。`, '备份校验完成');
+      if (bad) toast.error(`校验失败 ${result.failed} 份（共 ${result.total} 份），请查看失败项。`, '备份校验失败');
+      else toast.success(result.total === 0 ? '没有可校验的备份。' : `已校验 ${result.total} 份，全部通过。`, '备份校验完成');
       await fetchStatus(true);
     } catch (err) {
       applyActionError(err, 'verify');
@@ -367,7 +367,7 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
     setActionNotice(null);
     try {
       const result = await downloadBackupCiphertext(entry.name, entry.size);
-      toast.success(`已开始下载密文 ${result.name}（${formatBytes(result.size)}）；文件仅含密文，解密需在主机侧使用口令。`, '下载已开始');
+      toast.success(`已开始下载 ${result.name}（${formatBytes(result.size)}）；文件仅含密文，需在主机侧用口令解密。`, '开始下载');
     } catch (err) {
       applyActionError(err, 'download');
     } finally {
@@ -386,7 +386,7 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
       <div className="card-head">
         <div>
           <div className="card-title"><HardDrive size={16} aria-hidden="true" />加密备份管理</div>
-          <div className="card-sub">由 guardd 创建并校验原生配置快照的加密备份；Web 仅触发操作与下载密文，恢复仅限 CLI</div>
+          <div className="card-sub">创建、校验加密配置备份并下载密文；恢复仅限 CLI</div>
         </div>
         <div className="backup-head-actions">
           {status && <Badge tone={stateMeta.tone} dot>{stateMeta.label}</Badge>}
@@ -395,7 +395,7 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
             className="btn btn-secondary btn-sm"
             onClick={() => void fetchStatus(true)}
             disabled={loading || refreshing || busyAction !== null}
-            title="刷新加密备份状态、条目与最近操作结果"
+            title="刷新备份状态与最近操作"
           >
             <RefreshCw size={14} className={refreshing ? 'spin' : undefined} />
             刷新
@@ -407,7 +407,7 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
         <p className="backup-boundary">
           <LockKeyhole size={13} aria-hidden="true" />
           <span>
-            <strong>配置边界：</strong>口令与备份目录只由 root 在 guardd.env 配置（<code>VANTAGE_BACKUP_PASSPHRASE_FILE</code> 或 <code>VANTAGE_BACKUP_PASSPHRASE</code>、<code>VANTAGE_BACKUP_DIR</code>）；Web 不接收、不保存、不回显口令，页面只展示元数据与密文下载。
+            <strong>配置边界：</strong>口令与备份目录由 root 在 guardd.env 配置（<code>VANTAGE_BACKUP_PASSPHRASE_FILE</code> 或 <code>VANTAGE_BACKUP_PASSPHRASE</code>、<code>VANTAGE_BACKUP_DIR</code>）；Web 不接收、不保存、不回显口令。
           </span>
         </p>
 
@@ -418,11 +418,11 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
             <EmptyState
               compact
               icon={FileArchive}
-              title="加密备份管理不可用（当前后端未提供接口）"
-              description={<>{loadError} 下方仍保留主机终端 CLI 参考；本页不会反复重试不存在的接口。</>}
+              title="加密备份管理不可用"
+              description={<>{loadError} 可参考下方 CLI。</>}
             />
           ) : (
-            <Notice tone={loadErrorStatus === 403 ? 'warning' : 'danger'} compact title="读取加密备份状态失败">
+            <Notice tone={loadErrorStatus === 403 ? 'warning' : 'danger'} compact title="读取备份状态失败">
               {loadError}
               <div className="backup-retry-row">
                 <button type="button" className="btn btn-secondary btn-sm" onClick={() => void fetchStatus(false)}>
@@ -436,26 +436,26 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
         {status && (
           <>
             {loadError && (
-              <Notice tone="warning" compact title="刷新加密备份状态失败">
-                {loadError} 已保留上次读取的备份状态与条目，可能不是最新。
+              <Notice tone="warning" compact title="刷新备份状态失败">
+                {loadError} 当前显示的是上次读取的状态。
               </Notice>
             )}
 
             {state === 'disabled' && (
               <Notice tone="info" compact title="Web 加密备份未启用">
                 {status.notice && <span>{status.notice} </span>}
-                请由管理员在 guardd 的 root 环境（如 <code>deploy/go/guardd.env</code>）配置 <code>VANTAGE_BACKUP_PASSPHRASE_FILE</code>（推荐，owner-only 0600 文件）或 <code>VANTAGE_BACKUP_PASSPHRASE</code>，并配置 <code>VANTAGE_BACKUP_DIR</code> 后重启 guardd；Web 不接收口令输入。
+                请管理员在 guardd.env 中配置 <code>VANTAGE_BACKUP_PASSPHRASE_FILE</code>（推荐，仅 root 可读的 0600 文件）或 <code>VANTAGE_BACKUP_PASSPHRASE</code>，以及 <code>VANTAGE_BACKUP_DIR</code>，然后重启 guardd。
               </Notice>
             )}
             {state === 'legacy' && (
-              <Notice tone="info" compact title="加密备份管理不可用（旧后端或权限受限）">
-                {status.notice || '当前 guardd 不支持或拒绝 Web 加密备份操作，请升级 guardd 或检查 API socket 授权。'}
-                {' '}不影响下方 CLI 参考的使用。
+              <Notice tone="info" compact title="加密备份管理不可用">
+                {status.notice || '当前 guardd 不支持或拒绝了备份操作，请升级 guardd 或检查 API socket 授权。'}
+                {' '}不影响下方 CLI 参考。
               </Notice>
             )}
             {state === 'unreachable' && (
               <Notice tone="warning" compact title="无法使用加密备份管理">
-                {status.notice || '无法连接 guardd 备份服务，请检查 guardd 是否运行以及 VANTAGE_GUARD_SOCKET 配置。'}
+                {status.notice || '无法连接 guardd 备份服务，请检查 guardd 是否运行及 VANTAGE_GUARD_SOCKET 配置。'}
               </Notice>
             )}
 
@@ -510,7 +510,7 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
                   <p className="backup-last-op-detail">{operationDetail(status.lastOperation)}</p>
                 </>
               ) : (
-                <p className="backup-last-op-detail">guardd 本次启动以来尚未执行备份或校验；记录只保留最近一次操作。</p>
+                <p className="backup-last-op-detail">尚无备份或校验记录。</p>
               )}
             </div>
 
@@ -520,7 +520,7 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
                 className="btn btn-primary btn-sm"
                 onClick={() => void handleRun()}
                 disabled={actionLocked}
-                title={actionLocked ? lockedReason : '由 guardd 立即创建一份新的加密备份，成功后按保留策略清理受管旧备份并自动校验格式'}
+                title={actionLocked ? lockedReason : '立即创建一份加密备份，并按保留策略清理旧备份'}
               >
                 {busyAction === 'run' ? <Spinner size={14} /> : <HardDrive size={14} />}
                 {busyAction === 'run' ? '正在备份…' : '立即备份'}
@@ -530,7 +530,7 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
                 className="btn btn-secondary btn-sm"
                 onClick={() => void handleVerify()}
                 disabled={actionLocked}
-                title={actionLocked ? lockedReason : '在 guardd 内存中认证解密全部受管备份；不写文件、不改变配置或 guardd 状态'}
+                title={actionLocked ? lockedReason : '校验全部备份：在内存中解密验证，不写入文件'}
               >
                 {busyAction === 'verify' ? <Spinner size={14} /> : <ListChecks size={14} />}
                 {busyAction === 'verify' ? '正在校验…' : '校验全部'}
@@ -538,14 +538,14 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
               <span className="backup-action-hint">
                 {actionLocked
                   ? `${lockedReason}。${status.busy && busyAction === null && !downloading ? '完成后会自动刷新状态。' : ''}`
-                  : '“立即备份”创建后自动应用保留策略；“校验全部”只做内存认证解密，不修改配置。'}
+                  : '“立即备份”会清理超出保留份数的旧备份；“校验全部”不修改配置。'}
               </span>
             </div>
 
             {status.busy && busyAction === null && !downloading && (
               <p className="backup-busy-reason" role="status">
                 <Spinner size={13} />
-                guardd 报告已有备份任务正在运行（busy）：备份、校验与下载已禁用；状态每 8 秒自动刷新，也可手动刷新。
+                已有备份任务正在运行，备份、校验与下载暂时禁用；状态会自动刷新。
               </p>
             )}
 
@@ -558,7 +558,7 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
             {verifyResult && (
               <div className={`backup-verify-result ${verifyBad ? 'is-failed' : 'is-ok'}`} role="status" data-verify-failed={String(verifyResult.failed)}>
                 <div className="backup-verify-head">
-                  <h4><ListChecks size={14} aria-hidden="true" />最近一次 Web 校验结果</h4>
+                  <h4><ListChecks size={14} aria-hidden="true" />最近校验结果</h4>
                   <div className="backup-verify-counts">
                     <Badge tone={verifyBad ? 'danger' : 'success'} dot>
                       {verifyBad ? '存在失败项' : verifyResult.total === 0 ? '无可校验备份' : '全部通过'}
@@ -567,9 +567,9 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
                   </div>
                 </div>
                 {verifyResult.total === 0 ? (
-                  <p className="backup-verify-ok">当前没有受管备份可供校验。</p>
+                  <p className="backup-verify-ok">没有可校验的备份。</p>
                 ) : verifyResult.failed === 0 ? (
-                  <p className="backup-verify-ok">全部受管备份已在 guardd 内存中通过认证解密；未写入文件，也未改变配置或 guardd 状态。</p>
+                  <p className="backup-verify-ok">所有备份校验通过，未写入文件或修改配置。</p>
                 ) : (
                   <ul className="backup-verify-failures">
                     {verifyResult.results.filter((item) => !item.ok).map((item) => (
@@ -594,7 +594,7 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
                 </span>
               </div>
               {entries.length === 0 ? (
-                <p className="backup-empty">尚无受管备份。启用 Web 加密备份后点击“立即备份”创建第一份密文备份。</p>
+                <p className="backup-empty">尚无备份，启用后可点击“立即备份”创建。</p>
               ) : (
                 <div className="table-wrap backup-table-wrap">
                   <table className="data-table backup-table">
@@ -634,7 +634,7 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
                               className="btn btn-secondary btn-sm"
                               onClick={() => void handleDownload(entry)}
                               disabled={actionLocked}
-                              title={actionLocked ? lockedReason : '通过同源认证 Cookie 下载该备份的加密密文（.vngbak），不含明文与口令'}
+                              title={actionLocked ? lockedReason : '下载该备份的密文（.vngbak），不含明文与口令'}
                             >
                               {downloading === entry.name ? <Spinner size={14} /> : <Download size={14} />}
                               {downloading === entry.name ? '下载中…' : '下载密文'}
@@ -649,7 +649,7 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
               <p className="backup-table-note">
                 <Info size={13} aria-hidden="true" />
                 <span>
-                  格式 <code>v{entries[0]?.formatVersion ?? '—'}</code> 为加密备份容器版本；完整性由服务端在下载时校验文件大小、文件头与 SHA-256，全部通过后才触发浏览器保存；“校验全部”另外在 guardd 内存中认证解密，不写任何文件。
+                  格式 <code>v{entries[0]?.formatVersion ?? '—'}</code> 为备份容器版本；下载时会校验完整性，通过后才保存；“校验全部”在内存中校验，不写文件。
                 </span>
               </p>
             </section>
@@ -657,7 +657,7 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
             <p className="backup-restore-note">
               <Terminal size={13} aria-hidden="true" />
               <span>
-                <strong>恢复仅 CLI：</strong>请先停止 guardd，再由 root 在主机执行 <code>vantage-ctl backup restore FILE --yes --passphrase-file …</code>。本页不提供 Web 恢复、删除或单独清理按钮；旧备份仅由“立即备份”成功后按保留策略自动清理。
+                <strong>恢复仅限 CLI：</strong>请先停止 guardd，再由 root 在主机执行 <code>vantage-ctl backup restore FILE --yes --passphrase-file …</code>。本页不提供恢复、删除或单独清理；旧备份由“立即备份”按保留策略自动清理。
               </span>
             </p>
           </>

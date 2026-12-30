@@ -67,18 +67,18 @@ func (c *AppCenter) validateRegistryInstall(input RegistryInstallInput) (validat
 	input.InstanceName = strings.TrimSpace(input.InstanceName)
 	parts := strings.Split(input.Repository, "/")
 	if len(parts) != 2 || !registry.ValidRepositoryPart(parts[0]) || !registry.ValidRepositoryPart(parts[1]) {
-		return validated, "", "", nil, nil, nil, nil, registryValidation("镜像仓库名称须为 Docker Hub 的 namespace/name 格式。")
+		return validated, "", "", nil, nil, nil, nil, registryValidation("镜像仓库须为 Docker Hub 的 namespace/name 格式。")
 	}
 	if !registry.ValidTag(input.Tag) {
-		return validated, "", "", nil, nil, nil, nil, registryValidation("镜像标签格式无效。")
+		return validated, "", "", nil, nil, nil, nil, registryValidation("镜像标签无效。")
 	}
 	if !slugRe.MatchString(input.InstanceName) || strings.HasSuffix(input.InstanceName, "-") {
-		return validated, "", "", nil, nil, nil, nil, registryValidation("实例标识须为小写字母开头，仅含小写字母、数字、短横线，长度 2–24。")
+		return validated, "", "", nil, nil, nil, nil, registryValidation("实例标识须以小写字母开头，仅含小写字母、数字、短横线，长度 2–24。")
 	}
 	bindRaw := c.cfg.DefaultBindIP
 	if input.BindIP != nil {
 		if utf8.RuneCountInString(strings.TrimSpace(*input.BindIP)) > 15 {
-			return validated, "", "", nil, nil, nil, nil, registryValidation("监听地址 bindIp 无效。")
+			return validated, "", "", nil, nil, nil, nil, registryValidation("监听地址无效。")
 		}
 		bindRaw = *input.BindIP
 	}
@@ -99,13 +99,13 @@ func (c *AppCenter) validateRegistryInstall(input RegistryInstallInput) (validat
 	env = map[string]string{}
 	for _, item := range input.Env {
 		if !registryEnvKeyRe.MatchString(item.Key) {
-			return validated, "", "", nil, nil, nil, nil, registryValidation("环境变量名须以字母或下划线开头，仅含字母、数字、下划线，最长 128 个字符。")
+			return validated, "", "", nil, nil, nil, nil, registryValidation("环境变量名须以字母或下划线开头，仅含字母、数字、下划线，最长 128 字符。")
 		}
 		if _, exists := env[item.Key]; exists {
 			return validated, "", "", nil, nil, nil, nil, registryValidation(fmt.Sprintf("环境变量 %s 重复。", item.Key))
 		}
 		if utf8.RuneCountInString(item.Value) > maxRegistryEnvValue || strings.ContainsRune(item.Value, 0) {
-			return validated, "", "", nil, nil, nil, nil, registryValidation(fmt.Sprintf("环境变量 %s 的值超过 %d 个字符或包含非法空字节。", item.Key, maxRegistryEnvValue))
+			return validated, "", "", nil, nil, nil, nil, registryValidation(fmt.Sprintf("环境变量 %s 的值超过 %d 字符或含空字节。", item.Key, maxRegistryEnvValue))
 		}
 		env[item.Key] = item.Value
 	}
@@ -118,19 +118,19 @@ func (c *AppCenter) validateRegistryInstall(input RegistryInstallInput) (validat
 			protocol = "tcp"
 		}
 		if protocol != "tcp" && protocol != "udp" {
-			return validated, "", "", nil, nil, nil, nil, registryValidation("端口协议仅支持 tcp 或 udp。")
+			return validated, "", "", nil, nil, nil, nil, registryValidation("协议仅支持 tcp 或 udp。")
 		}
 		if port.HostPort < 1 || port.HostPort > 65535 || port.ContainerPort < 1 || port.ContainerPort > 65535 {
-			return validated, "", "", nil, nil, nil, nil, registryValidation("主机端口与容器端口必须在 1–65535 之间。")
+			return validated, "", "", nil, nil, nil, nil, registryValidation("主机端口与容器端口须在 1–65535 之间。")
 		}
 		binding := fmt.Sprintf("%d/%s", port.HostPort, protocol)
 		if seenBindings[binding] {
-			return validated, "", "", nil, nil, nil, nil, registryValidation(fmt.Sprintf("主机端口 %s 在本次安装中重复映射。", binding))
+			return validated, "", "", nil, nil, nil, nil, registryValidation(fmt.Sprintf("主机端口 %s 重复映射。", binding))
 		}
 		seenBindings[binding] = true
 		target := fmt.Sprintf("%d/%s", port.ContainerPort, protocol)
 		if seenContainerPorts[target] {
-			return validated, "", "", nil, nil, nil, nil, registryValidation(fmt.Sprintf("容器端口 %s 在本次安装中重复映射。", target))
+			return validated, "", "", nil, nil, nil, nil, registryValidation(fmt.Sprintf("容器端口 %s 重复映射。", target))
 		}
 		seenContainerPorts[target] = true
 		ports = append(ports, containers.InstalledAppPort{Name: "port-" + strconv.Itoa(port.ContainerPort), HostPort: port.HostPort, ContainerPort: port.ContainerPort, Protocol: protocol, HostIP: containers.Ptr(bindIP)})
@@ -140,19 +140,19 @@ func (c *AppCenter) validateRegistryInstall(input RegistryInstallInput) (validat
 	seenVolumes := map[string]bool{}
 	for _, volume := range input.Volumes {
 		if !registryVolRe.MatchString(volume.Name) || strings.HasSuffix(volume.Name, "-") {
-			return validated, "", "", nil, nil, nil, nil, registryValidation("命名卷短名须以小写字母开头，仅含小写字母、数字、短横线，最长 16 个字符。")
+			return validated, "", "", nil, nil, nil, nil, registryValidation("卷短名须以小写字母开头，仅含小写字母、数字、短横线，最长 16 字符。")
 		}
 		if seenVolumes[volume.Name] {
-			return validated, "", "", nil, nil, nil, nil, registryValidation(fmt.Sprintf("命名卷短名 %s 重复。", volume.Name))
+			return validated, "", "", nil, nil, nil, nil, registryValidation(fmt.Sprintf("卷短名 %s 重复。", volume.Name))
 		}
 		seenVolumes[volume.Name] = true
 		fullName := "vantage-" + input.InstanceName + "-" + volume.Name
 		if !networkNameRe.MatchString(fullName) {
-			return validated, "", "", nil, nil, nil, nil, registryValidation(fmt.Sprintf("命名卷 %s 超过容器引擎长度限制。", fullName))
+			return validated, "", "", nil, nil, nil, nil, registryValidation(fmt.Sprintf("命名卷 %s 过长。", fullName))
 		}
 		mountPath := volume.ContainerPath
 		if len(mountPath) == 0 || len(mountPath) > 255 || !strings.HasPrefix(mountPath, "/") || path.Clean(mountPath) != mountPath || mountPath == "/" || strings.ContainsAny(mountPath, "\x00:\r\n\t ") {
-			return validated, "", "", nil, nil, nil, nil, registryValidation("容器内卷路径须为规范化绝对路径（如 /data），不能为根目录或包含冒号、空白、控制字符及 ..。")
+			return validated, "", "", nil, nil, nil, nil, registryValidation("卷路径须为规范绝对路径（如 /data），不能为根目录，也不能含冒号、空白、控制字符或 ..。")
 		}
 		volumes = append(volumes, containers.VolumeMount{Name: fullName, MountPath: mountPath})
 		volumeNames = append(volumeNames, fullName)
@@ -200,13 +200,13 @@ func (c *AppCenter) InstallRegistry(ctx context.Context, input RegistryInstallIn
 		return containers.InstalledApp{}, err
 	}
 	if !snapshot.Engine.Available {
-		return containers.InstalledApp{}, model.NewAppError(503, "CONTAINER_ENGINE_UNAVAILABLE", "容器引擎当前不可用，无法安装镜像。")
+		return containers.InstalledApp{}, model.NewAppError(503, "CONTAINER_ENGINE_UNAVAILABLE", "引擎不可用，无法安装镜像。")
 	}
 	instance := validated.InstanceName
 	containerName := "vantage-" + instance
 	for _, existing := range snapshot.Containers {
 		if existing.Labels["vantage.instance"] == instance || existing.Name == containerName {
-			return containers.InstalledApp{}, model.NewAppError(409, "APP_INSTANCE_EXISTS", fmt.Sprintf("实例标识 %s 已被使用，请换一个名称。", instance))
+			return containers.InstalledApp{}, model.NewAppError(409, "APP_INSTANCE_EXISTS", fmt.Sprintf("实例标识 %s 已被使用，请更换。", instance))
 		}
 		if existing.Labels["vantage.volumes"] != "" {
 			for _, volume := range volumes {
@@ -220,14 +220,14 @@ func (c *AppCenter) InstallRegistry(ctx context.Context, input RegistryInstallIn
 	}
 	for _, existing := range snapshot.Containers {
 		if existing.State == containers.StateRemoving {
-			return containers.InstalledApp{}, model.NewAppError(409, "CONTAINER_BUSY", "有容器正在移除，请稍后重试。")
+			return containers.InstalledApp{}, model.NewAppError(409, "CONTAINER_BUSY", "有容器正在移除，请稍后再试。")
 		}
 	}
 	for _, port := range ports {
 		for _, existing := range snapshot.Containers {
 			for _, bound := range existing.Ports {
 				if bound.HostPort == port.HostPort && bound.Protocol == port.Protocol {
-					return containers.InstalledApp{}, model.NewAppError(409, "APP_PORT_CONFLICT", fmt.Sprintf("主机端口 %d/%s 已被容器 %s 占用（即使已停止也会保留端口映射）。", port.HostPort, port.Protocol, existing.Name))
+					return containers.InstalledApp{}, model.NewAppError(409, "APP_PORT_CONFLICT", fmt.Sprintf("主机端口 %d/%s 已被容器 %s 占用（停止后仍保留映射）。", port.HostPort, port.Protocol, existing.Name))
 				}
 			}
 		}
@@ -248,5 +248,5 @@ func (c *AppCenter) InstallRegistry(ctx context.Context, input RegistryInstallIn
 			return app, nil
 		}
 	}
-	return containers.InstalledApp{}, model.NewAppError(502, "APP_STATE_MISMATCH", "容器已创建，但未能在引擎状态中找到它，请刷新容器列表。")
+	return containers.InstalledApp{}, model.NewAppError(502, "APP_STATE_MISMATCH", "容器已创建，但未在引擎状态中找到；请刷新后重试。")
 }

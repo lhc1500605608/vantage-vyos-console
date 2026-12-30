@@ -126,22 +126,22 @@ export function SecretsPage() {
     if (savingRef.current) return;
     const secretName = name.trim();
     if (!SECRET_NAME_PATTERN.test(secretName)) {
-      setFormError('密钥名称无效：必须以小写字母开头，仅包含小写字母、数字、下划线，长度 2–64（例如 db_password）。');
+      setFormError('名称需以小写字母开头，仅含小写字母、数字、下划线，长度 2–64。');
       nameRef.current?.focus();
       return;
     }
     if (value.length < 1 || value.length > SECRET_VALUE_MAX) {
-      setFormError(`请输入密钥值，长度需在 1–${SECRET_VALUE_MAX} 个字符之间。`);
+      setFormError(`密钥值长度需在 1–${SECRET_VALUE_MAX} 个字符之间。`);
       valueRef.current?.focus();
       return;
     }
     if (INVALID_VALUE_CHARS.test(value)) {
-      setFormError('密钥值不能包含 NUL 或其他控制字符。');
+      setFormError('密钥值不能包含 NUL 等控制字符。');
       valueRef.current?.focus();
       return;
     }
     if (!available) {
-      setFormError('密钥库当前不可用，无法保存密钥。请先配置有效的 VANTAGE_DATA_KEY 并重启服务。');
+      setFormError('密钥库不可用，请先配置有效的 VANTAGE_DATA_KEY 并重启服务。');
       return;
     }
     savingRef.current = true;
@@ -162,8 +162,8 @@ export function SecretsPage() {
       });
       toast.success(
         result.created
-          ? `已创建密钥“${secretName}”，密钥值不会再次显示。`
-          : `已轮换密钥“${secretName}”。请重新部署引用它的 Compose 栈，使新值在部署时注入生效。`,
+          ? `已创建密钥“${secretName}”，值不会再次显示。`
+          : `已轮换密钥“${secretName}”，请重新部署引用它的 Compose 栈以使新值生效。`,
         result.created ? '密钥已创建' : '密钥已轮换',
       );
       refetchSecrets();
@@ -211,7 +211,7 @@ export function SecretsPage() {
         setValue('');
         setFormError(null);
       }
-      toast.success(`已删除密钥“${target.name}”。引用它的 Compose 栈在重新创建同名密钥前将无法部署。`, '密钥已删除');
+      toast.success(`已删除密钥“${target.name}”，引用它的 Compose 栈将无法部署，直到重新创建同名密钥。`, '密钥已删除');
       refetchSecrets();
       refetchStacks();
     } catch (err) {
@@ -269,23 +269,23 @@ export function SecretsPage() {
         <>
           {error && (
             <Notice tone="warning" compact title="刷新密钥库失败">
-              {error} 当前显示上次读取的数据。
+              {error} 当前显示的是上次读取的数据。
             </Notice>
           )}
 
           {!data.available && (
             <Notice tone="warning" title="密钥库尚未启用">
-              未配置有效的 <code>VANTAGE_DATA_KEY</code>，暂时无法创建、轮换或解析密钥。请配置环境变量并重启服务。
+              未配置有效的 <code>VANTAGE_DATA_KEY</code>，暂时无法创建、轮换或使用密钥。请配置后重启服务。
             </Notice>
           )}
 
           <div className="secrets-guide">
             <Notice tone="info" compact title="引用方式">
               <p>
-                在 Compose 的 <code>environment</code> 中使用 <code>{'${SECRET:name}'}</code>；名称以小写字母开头，仅含小写字母、数字、下划线，长度 2–64。
+                在 Compose 的 <code>environment</code> 中用 <code>{'${SECRET:name}'}</code> 引用。
               </p>
               <p>
-                部署时在内存中注入，YAML 与数据库只保存引用。轮换后需重新部署引用它的栈才会生效。
+                部署时注入，YAML 与数据库只保存引用；轮换后需重新部署栈才会生效。
               </p>
               <SecretExample />
             </Notice>
@@ -334,7 +334,7 @@ export function SecretsPage() {
 
                 {rotating && (
                   <Notice tone="warning" compact>
-                    名称“{trimmedName}”已存在，保存将覆盖并轮换该密钥；旧值无法找回，需重新部署引用它的栈。
+                    名称“{trimmedName}”已存在，保存将覆盖旧值且无法恢复；之后需重新部署引用它的栈。
                   </Notice>
                 )}
 
@@ -353,7 +353,7 @@ export function SecretsPage() {
                       setValue(event.target.value);
                       if (formError) setFormError(null);
                     }}
-                    placeholder={'输入密钥值，或粘贴多行 PEM 证书/私钥；保存后不再显示'}
+                    placeholder={'输入密钥值或粘贴 PEM 内容；保存后不再显示'}
                     rows={5}
                     wrap="off"
                     maxLength={SECRET_VALUE_MAX}
@@ -365,7 +365,7 @@ export function SecretsPage() {
                     aria-describedby="secret-value-hint"
                   />
                   <span className="field-hint" id="secret-value-hint">
-                    1–{SECRET_VALUE_MAX} 个字符，支持空格、制表符与多行 PEM；仅当前表单可见，保存后立即清除且不再回显。
+                    1–{SECRET_VALUE_MAX} 个字符，支持多行 PEM；保存后会清除，不再显示。
                   </span>
                 </label>
 
@@ -410,7 +410,7 @@ export function SecretsPage() {
                   <EmptyState
                     icon={LockKeyhole}
                     title="密钥库为空"
-                    description="保存后可在 Compose 的 environment 中通过 ${SECRET:名称} 引用。"
+                    description="还没有密钥。创建后可在 Compose 中引用。"
                   />
                 </div>
               ) : (
@@ -488,7 +488,7 @@ export function SecretsPage() {
         open={Boolean(deleteTarget)}
         onClose={closeDelete}
         title={deleteTarget ? `删除密钥 ${deleteTarget.name}？` : '删除密钥？'}
-        description="删除后密文与元数据立即移除且无法恢复；引用它的 Compose 栈将无法部署。"
+        description="删除后无法恢复；引用它的 Compose 栈将无法部署。"
         confirmLabel="确认删除"
         cancelLabel="取消"
         tone="danger"

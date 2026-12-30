@@ -131,7 +131,7 @@ export function HostHealthDetails({ health, compact = false }: { health: HealthD
   const edac = edacSummary(health.edac);
   rows.push({
     label: '内存纠错（EDAC）',
-    value: edac === '未采集' ? '未采集（硬件不支持或不可读）' : edac,
+    value: edac,
     mono: edac !== '未采集',
   });
   const edacControllers = edacControllerSummary(health.edac);

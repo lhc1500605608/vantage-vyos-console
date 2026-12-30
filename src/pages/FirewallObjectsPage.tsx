@@ -34,7 +34,7 @@ const TYPE_META: Record<FirewallAliasType, { label: string; vyos: string; icon: 
     vyos: 'port-group',
     icon: Hash,
     tone: 'amber',
-    hint: '单个端口或 start-end 范围。',
+    hint: '单个端口或起止范围。',
     placeholder: '80\n443\n8080-8443',
   },
   mac: {
@@ -42,7 +42,7 @@ const TYPE_META: Record<FirewallAliasType, { label: string; vyos: string; icon: 
     vyos: 'mac-group',
     icon: Fingerprint,
     tone: 'violet',
-    hint: '单播 MAC 地址，按设备网卡匹配。',
+    hint: '单播 MAC 地址。',
     placeholder: 'A8:60:B6:1C:4E:21',
   },
 };
@@ -121,7 +121,7 @@ export function FirewallObjectsPage() {
     try {
       const payload = { name: name.trim(), type, description: description.trim(), members };
       const change = await changes.stage({ type: editing ? 'firewall.alias.update' : 'firewall.alias.add', payload });
-      toast.info(`“${change.title}”已暂存，请在页面底部核对差异并应用。`, '已加入变更队列');
+      toast.info(`“${change.title}”已暂存，请在页面底部应用。`, '已加入变更队列');
       setModalOpen(false);
       setEditing(null);
     } catch (err) {
@@ -136,7 +136,7 @@ export function FirewallObjectsPage() {
     setDeleting(true);
     try {
       const change = await changes.stage({ type: 'firewall.alias.delete', payload: { name: deleteTarget.name } });
-      toast.info(`“${change.title}”已暂存，请在页面底部核对差异并应用。`, '已加入变更队列');
+      toast.info(`“${change.title}”已暂存，请在页面底部应用。`, '已加入变更队列');
       setDeleteTarget(null);
     } catch (err) {
       toast.error(errorMessage(err), '无法暂存删除');
@@ -158,7 +158,7 @@ export function FirewallObjectsPage() {
           </>
         }
       />
-      {loading && !data && <LoadingState label="正在读取防火墙对象库…" rows={4} />}
+      {loading && !data && <LoadingState label="正在加载防火墙对象…" rows={4} />}
       {error && !data && <ErrorState message={error} onRetry={refetch} />}
       {data && (
         <>
@@ -171,7 +171,7 @@ export function FirewallObjectsPage() {
               <input className="input objects-search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="搜索对象名称、描述或成员…" aria-label="搜索防火墙对象" />
             </div>
             {filtered.length === 0 ? (
-              <EmptyState icon={Boxes} title={aliases.length === 0 ? '对象库为空' : '没有匹配的对象'} description={aliases.length === 0 ? '创建第一个地址或端口对象，然后在过滤规则中引用它。' : '尝试清除搜索关键字或切换对象类型。'} action={editable && aliases.length === 0 ? <button type="button" className="btn btn-primary" onClick={openCreate}><Plus size={15} />新建对象</button> : undefined} />
+              <EmptyState icon={Boxes} title={aliases.length === 0 ? '对象库为空' : '没有匹配的对象'} description={aliases.length === 0 ? '创建地址或端口对象，即可在过滤规则中引用。' : '请调整搜索条件或对象类型。'} action={editable && aliases.length === 0 ? <button type="button" className="btn btn-primary" onClick={openCreate}><Plus size={15} />新建对象</button> : undefined} />
             ) : (
               <div className="objects-grid">
                 {filtered.map((alias) => {
@@ -201,7 +201,7 @@ export function FirewallObjectsPage() {
               </div>
             )}
             <div className="fw-foot">
-              <div className="fw-foot-note"><ShieldCheck size={14} /><span>所有对象变更均需暂存、管理员应用并限时确认。</span></div>
+              <div className="fw-foot-note"><ShieldCheck size={14} /><span>对象变更需暂存并应用后生效。</span></div>
               <Link to="/firewall" className="btn btn-secondary btn-sm"><ShieldCheck size={14} /> 去规则页引用对象</Link>
             </div>
           </section>
@@ -219,14 +219,14 @@ export function FirewallObjectsPage() {
             <label className="field">
               <span className="field-label">对象名称 <em>*</em></span>
               <input className="input mono" value={name} onChange={(event) => setName(event.target.value)} disabled={saving || Boolean(editing)} placeholder="例如 OFFICE_NETS" maxLength={40} data-autofocus />
-              <span className="field-hint">字母开头，可含字母、数字、下划线、连字符和点，最多 40 字符</span>
+              <span className="field-hint">字母开头，可含字母、数字、_ - .，最多 40 字符。</span>
             </label>
             <label className="field">
               <span className="field-label">对象类型 <em>*</em></span>
               <select className="select" value={type} onChange={(event) => setType(event.target.value as FirewallAliasType)} disabled={saving || Boolean(editing)}>
                 {TYPE_ORDER.map((item) => <option key={item} value={item}>{TYPE_META[item].label}（{TYPE_META[item].vyos}）</option>)}
               </select>
-              <span className="field-hint">对应 VyOS group 节点，创建后不可更改</span>
+              <span className="field-hint">创建后不可更改。</span>
             </label>
           </div>
           <label className="field">
@@ -236,15 +236,15 @@ export function FirewallObjectsPage() {
           <label className="field">
             <span className="field-label">成员列表 <em>*</em></span>
             <textarea className="input mono object-members-input" rows={8} value={membersText} onChange={(event) => setMembersText(event.target.value)} placeholder={meta.placeholder} disabled={saving} spellCheck={false} />
-            <span className="field-hint">{meta.hint} 每行一个或逗号分隔，自动去重并规范化。</span>
+            <span className="field-hint">{meta.hint} 每行一个或逗号分隔。</span>
           </label>
-          {editing && editing.usedBy > 0 && <Notice tone="warning" compact>该对象正被 {editing.usedBy} 条规则引用，成员变更需经管理员应用并确认后生效。</Notice>}
+          {editing && editing.usedBy > 0 && <Notice tone="warning" compact>该对象正被 {editing.usedBy} 条规则引用，变更需应用后生效。</Notice>}
           {formError && <Notice tone="danger">{formError}</Notice>}
-          <Notice tone="info" compact>对象需被规则引用并由管理员应用后生效。</Notice>
+          <Notice tone="info" compact>对象需被规则引用并应用后生效。</Notice>
         </form>
       </Modal>
 
-      <ConfirmDialog open={Boolean(deleteTarget)} title="暂存删除防火墙对象？" description={deleteTarget ? <>将删除 {TYPE_META[deleteTarget.type].label} <strong className="mono">{deleteTarget.name}</strong>（{deleteTarget.members.length} 个成员）。当前没有规则引用它。</> : undefined} confirmLabel="暂存删除" busy={deleting} onClose={() => { if (!deleting) setDeleteTarget(null); }} onConfirm={() => void handleDelete()} />
+      <ConfirmDialog open={Boolean(deleteTarget)} title="暂存删除防火墙对象？" description={deleteTarget ? <>将删除 {TYPE_META[deleteTarget.type].label} <strong className="mono">{deleteTarget.name}</strong>（{deleteTarget.members.length} 个成员）。该对象未被规则引用。</> : undefined} confirmLabel="暂存删除" busy={deleting} onClose={() => { if (!deleting) setDeleteTarget(null); }} onConfirm={() => void handleDelete()} />
     </div>
   );
 }

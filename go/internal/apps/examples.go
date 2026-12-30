@@ -10,7 +10,7 @@ func Examples() []containers.ComposeExample {
 		{
 			ID:          "n8n-postgres",
 			Title:       "n8n + PostgreSQL 自动化栈",
-			Description: "演示多服务依赖、私有数据库网络、命名卷与健康检查。端口默认仅绑定 127.0.0.1；部署前必须将示例占位密码 change-this-database-password 修改为强密码。",
+			Description: "n8n + PostgreSQL 示例，带持久化卷与健康检查。端口仅绑定 127.0.0.1；部署前必须将 change-this-database-password 改为强密码。",
 			Tags:        []string{"多服务", "数据库", "自动化"},
 			ComposeYAML: `services:
   postgres:
@@ -63,7 +63,7 @@ volumes:
 		{
 			ID:          "redis-stack",
 			Title:       "Redis Stack 缓存与可视化",
-			Description: "带持久化与密码认证的 Redis 缓存，附带 RedisInsight 可视化界面与真实健康检查示例。端口默认仅绑定 127.0.0.1；部署前必须将 REDIS_ARGS 中的示例占位密码 change-this-redis-password 修改为强密码。",
+			Description: "Redis Stack 示例，含 RedisInsight 与健康检查。端口仅绑定 127.0.0.1；部署前必须将 REDIS_ARGS 中的 change-this-redis-password 改为强密码。",
 			Tags:        []string{"缓存", "健康检查", "单服务"},
 			ComposeYAML: `services:
   redis:
@@ -90,7 +90,7 @@ volumes:
 		{
 			ID:          "uptime-kuma-compose",
 			Title:       "Uptime Kuma 可用性监控",
-			Description: "最小的生产式 Compose：固定重启策略、仅绑定 127.0.0.1 的端口映射、持久化数据卷与容器名称标签。",
+			Description: "单服务示例：仅绑定 127.0.0.1，数据持久化，自动重启。",
 			Tags:        []string{"监控", "单服务", "入门"},
 			ComposeYAML: `services:
   uptime-kuma:

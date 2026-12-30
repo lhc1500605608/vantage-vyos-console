@@ -22,7 +22,7 @@ const (
 )
 
 func vaultUnavailable() error {
-	return model.NewAppError(503, "SECRET_VAULT_UNAVAILABLE", "密钥库不可用：未配置有效的 VANTAGE_DATA_KEY，无法加密或解析密钥。请配置数据加密密钥后重启服务。")
+	return model.NewAppError(503, "SECRET_VAULT_UNAVAILABLE", "密钥库不可用：未配置有效的 VANTAGE_DATA_KEY，请配置后重启服务。")
 }
 
 func sanitizeForMessage(text string) string {
@@ -258,7 +258,7 @@ func (v *Vault) valueFor(name string) (string, error) {
 	}
 	value, err := DecryptSecretWithContext(ciphertext, v.key, VaultContext)
 	if err != nil {
-		return "", model.NewAppError(503, "SECRET_VAULT_UNAVAILABLE", "密钥库条目 "+name+" 无法使用当前 VANTAGE_DATA_KEY 解密，请检查数据密钥或重新保存该密钥。")
+		return "", model.NewAppError(503, "SECRET_VAULT_UNAVAILABLE", "密钥 "+name+" 无法用当前 VANTAGE_DATA_KEY 解密，请检查数据密钥或重新保存。")
 	}
 	return value, nil
 }

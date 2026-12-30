@@ -103,7 +103,7 @@ export function DhcpPage() {
         ? { label: `全部探测通过（${dnsProbed}）`, tone: 'success' }
         : { label: `${dnsHealthy} / ${dnsProbed} 探测通过`, tone: 'warning' };
   const dnsSub = data?.mode === 'live'
-    ? '仅纯 IPv4/IPv6 上游执行受控 DNS 解析探测（最近一次结果，失败含缓存）；DoH/DoT 不探测，状态标为未知；24h 查询量未采集。'
+    ? '仅对纯 IPv4/IPv6 上游做 DNS 探测，显示最近一次结果；DoH/DoT 不探测，状态未知。'
     : '健康度与延迟取最近一次探测结果';
 
   const poolStats = useMemo(() => {
@@ -130,7 +130,7 @@ export function DhcpPage() {
   const utilizationCapacity = summary && summary.capacity !== null && summary.capacity !== undefined ? summary.capacity : totalCapacity;
   const utilizationHint = summary
     ? !summary.available
-      ? 'Kea 租约数据不可用'
+      ? '租约数据不可用'
       : summary.active === null || summary.active === undefined
         ? '活动租约数未采集'
         : summary.capacity === null || summary.capacity === undefined || summary.capacity <= 0
@@ -185,7 +185,7 @@ export function DhcpPage() {
           subnet: selectedPool.subnet,
         },
       });
-      toast.info(`“${change.title}”已暂存，请在页面底部应用更改。`, '已加入变更队列');
+      toast.info(`“${change.title}”已暂存，请在页面底部应用。`, '已加入变更队列');
       setModalOpen(false);
       refetch();
     } catch (err) {
@@ -200,7 +200,7 @@ export function DhcpPage() {
     setDeleting(true);
     try {
       const change = await changes.stage({ type: 'dhcp.reservation.delete', payload: { id: deleteTarget.id } });
-      toast.info(`“${change.title}”已暂存，请在页面底部应用更改。`, '已加入变更队列');
+      toast.info(`“${change.title}”已暂存，请在页面底部应用。`, '已加入变更队列');
       setDeleteTarget(null);
     } catch (err) {
       toast.error(errorMessage(err), '无法暂存删除');
@@ -251,7 +251,7 @@ export function DhcpPage() {
                 summary.available && (summary.expired !== null || summary.declined !== null) ? (
                   <em>已过期 {summary.expired ?? '未采集'} · 已拒绝 {summary.declined ?? '未采集'}</em>
                 ) : !summary.available ? (
-                  <em>Kea 租约数据不可用</em>
+                  <em>租约数据不可用</em>
                 ) : null
               ) : expiredLeases.length > 0 ? <em>{expiredLeases.length} 条已过期</em> : null}
             </span>
@@ -277,7 +277,7 @@ export function DhcpPage() {
                     ? '未探测'
                     : <>{dnsHealthy}<small> / {dnsProbed} 探测通过</small></>}
               </strong>
-              {upstreams.length > 0 && dnsUnknown > 0 && <em>{dnsUnknown} 个状态未知（未主动探测）</em>}
+              {upstreams.length > 0 && dnsUnknown > 0 && <em>{dnsUnknown} 个未探测</em>}
               {dnsProbed > 0 && dnsDown + dnsDegraded > 0 && <em>{dnsDown + dnsDegraded} 个解析失败/延迟偏高</em>}
             </span>
           </section>
@@ -290,10 +290,10 @@ export function DhcpPage() {
                   <div className="card-sub">
                     {summary
                       ? summary.available && summary.source === 'kea'
-                        ? '来自 Kea 当前活动租约（kea-leases4.csv / kea-leases6.csv 只读解析）；过期/拒绝记录仅计数不列明细'
-                        : 'Kea 租约数据源不可用（未读取到 kea-leases4/6.csv）；不显示虚构租约'
+                        ? '来自当前活动租约；过期或拒绝的记录只计数、不列明细。'
+                        : '未读取到租约数据。'
                       : data.mode === 'live'
-                        ? '未接入 DHCP 活动租约数据源'
+                        ? '未接入 DHCP 租约数据源。'
                         : '当前与历史租约记录'}
                   </div>
                 </div>
@@ -316,28 +316,28 @@ export function DhcpPage() {
                 summary ? (
                   <EmptyState
                     icon={Server}
-                    title={summary.available ? '当前没有活动租约' : '未读取到 Kea 租约数据'}
+                    title={summary.available ? '当前没有活动租约' : '未读取到租约数据'}
                     description={
                       summary.available
-                        ? `Kea 租约数据已读取（状态 source=${summary.source}），当前没有活动租约${summary.expired !== null && summary.expired !== undefined && summary.expired > 0 ? `；另有 ${summary.expired} 条已过期/回收记录未列入` : ''}。`
-                        : '需要 VyOS 上可读的 Kea 租约文件（/run/kea/kea-leases4.csv 或 kea-leases6.csv）。未读取到数据时利用率显示为「未采集」，不会展示虚构租约或计数。'
+                        ? `已读取租约数据（来源 ${summary.source}），当前没有活动租约${summary.expired !== null && summary.expired !== undefined && summary.expired > 0 ? `；另有 ${summary.expired} 条已过期或回收记录未列出` : ''}。`
+                        : '未读取到租约数据，利用率显示为“未采集”。'
                     }
                   />
                 ) : (
                   <EmptyState
                     icon={Server}
                     title="尚无租约记录"
-                    description={data.mode === 'live' ? '尚未接入 DHCP 活动租约数据源。' : '当前没有 DHCP 客户端获取过地址。'}
+                    description={data.mode === 'live' ? '尚未接入 DHCP 租约数据源。' : '当前没有客户端获取过地址。'}
                   />
                 )
               ) : filteredLeases.length === 0 ? (
                 <EmptyState
                   icon={Search}
-                  title={filter === 'expired' && summary ? '已过期租约不列表明细' : '没有匹配的租约'}
+                  title={filter === 'expired' && summary ? '已过期租约仅计数' : '没有匹配的租约'}
                   description={
                     filter === 'expired' && summary
-                      ? `Kea 摘要显示 ${summary.expired ?? '未采集'} 条已过期/回收租约；本表仅展示当前活动租约。`
-                      : '尝试更换关键字或切换状态筛选条件。'
+                      ? `已过期或回收 ${summary.expired ?? '未采集'} 条，仅显示活动租约。`
+                      : '可更换关键字或切换筛选。'
                   }
                   compact
                 />
@@ -376,7 +376,7 @@ export function DhcpPage() {
                     : summary
                       ? summary.available
                         ? `共 ${leases.length} 条当前活动租约${summary.collectedAt !== null && summary.collectedAt !== undefined ? ` · 采集于 ${formatDateTime(summary.collectedAt, true)}` : ''}`
-                        : '租约数据未读取（未采集），不显示虚构计数'
+                        : '租约数据未采集。'
                       : `共 ${leases.length} 条租约记录`}
                 </span>
               </div>
@@ -391,7 +391,7 @@ export function DhcpPage() {
                   </div>
                 </div>
                 <div className="card-body pools-body">
-                  {pools.length === 0 && <EmptyState compact icon={HardDrive} title="未发现 DHCP 地址池" description="运行配置中没有 shared-network-name / subnet 节点。" />}
+                  {pools.length === 0 && <EmptyState compact icon={HardDrive} title="暂无 DHCP 地址池" description="运行配置中没有地址池。" />}
                   {poolStats.map(({ pool, active, capacity, percent }) => (
                     <div key={pool.id} className="pool-item">
                       <div className="pool-head">
@@ -429,7 +429,7 @@ export function DhcpPage() {
                   )}
                 </div>
                 <div className="reservation-list">
-                  {reservations.length === 0 && <EmptyState compact icon={LockKeyhole} title="暂无静态分配" description="为关键设备添加固定 IP 与 MAC 的绑定关系。" />}
+                  {reservations.length === 0 && <EmptyState compact icon={LockKeyhole} title="暂无静态分配" description="可添加固定 IP 与 MAC 绑定。" />}
                   {reservations.map((reservation) => (
                     <div key={reservation.id} className="reservation-item">
                       <span className="reservation-icon"><LockKeyhole size={15} /></span>
@@ -466,7 +466,7 @@ export function DhcpPage() {
               </Badge>
             </div>
             <div className="card-body dns-grid">
-              {upstreams.length === 0 && <EmptyState compact icon={Globe2} title="未发现 DNS 上游" description="运行配置中没有 service dns forwarding name-server 节点。" />}
+              {upstreams.length === 0 && <EmptyState compact icon={Globe2} title="暂无 DNS 上游" description="运行配置中没有 DNS 上游。" />}
               {upstreams.map((upstream) => {
                 const meta = dnsStatusMeta(upstream.status);
                 const latencyKnown = upstream.latencyMs !== null && upstream.latencyMs !== undefined;
@@ -497,7 +497,7 @@ export function DhcpPage() {
                       <div className="dns-probe-meta">
                         {upstream.detail && <span>{upstream.detail}</span>}
                         {!upstream.detail && upstream.status === 'unknown' && (
-                          <span>{upstream.probe === 'none' ? '未主动探测（DoH/DoT 或非纯 IP 上游），状态未知，不计入健康统计' : '探测未执行，状态未知'}</span>
+                          <span>{upstream.probe === 'none' ? 'DoH/DoT 或非纯 IP 上游不探测。' : '探测未执行。'}</span>
                         )}
                         {lastChecked && <em>探测于 {formatDateTime(upstream.lastCheckedAt, true)}</em>}
                       </div>
@@ -533,7 +533,7 @@ export function DhcpPage() {
             <label className="field">
               <span className="field-label">主机名 <em>*</em></span>
               <input className="input" value={hostname} onChange={(event) => setHostname(event.target.value)} placeholder="例如：finance-nas" maxLength={32} data-autofocus disabled={saving} spellCheck={false} />
-              <span className="field-hint">字母、数字与连字符，不能以连字符开头或结尾</span>
+              <span className="field-hint">字母、数字与连字符，首尾不能为连字符。</span>
             </label>
             <label className="field">
               <span className="field-label">所属地址池 <em>*</em></span>
@@ -546,17 +546,17 @@ export function DhcpPage() {
             <label className="field">
               <span className="field-label">保留 IP 地址 <em>*</em></span>
               <input className="input mono" value={ip} onChange={(event) => setIp(event.target.value)} placeholder={selectedPool ? selectedPool.rangeStart : '10.10.10.50'} spellCheck={false} disabled={saving} />
-              <span className="field-hint">{selectedPool ? `须位于 ${selectedPool.subnet} 内，且不能是网关 ${selectedPool.gateway} 或已被活动租约占用` : '请选择地址池'}</span>
+              <span className="field-hint">{selectedPool ? `位于 ${selectedPool.subnet} 内，不能是网关 ${selectedPool.gateway} 或已租用地址。` : '请选择地址池。'}</span>
             </label>
             <label className="field">
               <span className="field-label">MAC 地址 <em>*</em></span>
               <input className="input mono" value={mac} onChange={(event) => setMac(event.target.value)} placeholder="A8:60:B6:1C:4E:21" spellCheck={false} disabled={saving} />
-              <span className="field-hint">支持冒号、连字符或纯十六进制格式，将自动标准化</span>
+              <span className="field-hint">支持冒号、连字符或纯十六进制格式。</span>
             </label>
           </div>
           {formError && <Notice tone="danger">{formError}</Notice>}
           <Notice tone="info" compact>
-            应用并确认后，客户端重新获取租约时生效。
+            应用后，客户端下次续租时生效。
           </Notice>
         </form>
       </Modal>
@@ -566,7 +566,7 @@ export function DhcpPage() {
         title="暂存删除静态地址分配？"
         description={
           deleteTarget ? (
-            <>将移除 <strong>{deleteTarget.hostname}</strong> 的固定地址绑定（<span className="mono">{deleteTarget.ip} · {deleteTarget.mac}</span>）。设备下次续租时可能获得动态地址，更改在应用前不会生效。</>
+            <>将暂存删除 <strong>{deleteTarget.hostname}</strong> 的固定地址绑定（<span className="mono">{deleteTarget.ip} · {deleteTarget.mac}</span>）。应用前不生效，设备续租时可能获得动态地址。</>
           ) : undefined
         }
         confirmLabel="暂存删除"

@@ -146,10 +146,10 @@ function ruleIsLocked(rule: FirewallRule, family: RuleFamily): boolean {
 function ruleLockReason(rule: FirewallRule, family: RuleFamily): string {
   const reason = typeof rule.readOnlyReason === 'string' ? rule.readOnlyReason.trim() : '';
   if (reason) return reason;
-  if (family === 'ipv6' || rule.family === 'ipv6') return 'IPv6 规则仅提供只读镜像，本版本不支持在此编辑。';
+  if (family === 'ipv6' || rule.family === 'ipv6') return 'IPv6 规则当前只读。';
   const codes = Array.isArray(rule.unsupported) ? rule.unsupported : [];
-  if (codes.length > 0) return `包含无法无损重建的条件（${codes.join('、')}），已锁定以避免静默丢失。`;
-  if (rule.readOnly === true) return '该规则无法被无损重建，已锁定编辑。';
+  if (codes.length > 0) return `含不支持的条件（${codes.join('、')}），已锁定。`;
+  if (rule.readOnly === true) return '该规则含不支持的条件，已锁定编辑。';
   return '';
 }
 
@@ -400,12 +400,12 @@ export function FirewallPage() {
     event.preventDefault();
     if (!editable) return;
     if (!draft.description.trim()) {
-      setFormError('请填写规则名称，便于日后审计与排障。');
+      setFormError('请填写规则名称。');
       return;
     }
     const inboundName = draft.inboundInterface.trim();
     if (!draft.inboundInterfaceGroup && inboundName && !/^[A-Za-z][A-Za-z0-9_.-]*$/.test(inboundName)) {
-      setFormError('入站接口名需以字母开头，只能包含字母、数字以及 _ . -。');
+      setFormError('接口名需以字母开头，可含字母、数字、_ . -。');
       return;
     }
     setSaving(true);
@@ -442,7 +442,7 @@ export function FirewallPage() {
         if (draft.icmpTypeName) fields.icmpTypeName = draft.icmpTypeName;
       }
       const change = await changes.stage(editTarget ? { type: 'firewall.rule.edit', payload: { ...fields, id: editTarget.id } } : { type: 'firewall.rule.add', payload: fields });
-      toast.info(`“${change.title}”已暂存，请在页面底部查看差异并应用。`, '已加入变更队列');
+      toast.info(`“${change.title}”已暂存，请在页面底部应用。`, '已加入变更队列');
       setModalOpen(false);
       setEditTarget(null);
     } catch (err) {
@@ -457,7 +457,7 @@ export function FirewallPage() {
     setDefaultBusy(true);
     try {
       const change = await changes.stage({ type: 'firewall.chain.default.set', payload: { chain: activeChain, defaultAction: next } });
-      toast.info(`“${change.title}”已暂存，请在页面底部查看差异并应用。`, '已加入变更队列');
+      toast.info(`“${change.title}”已暂存，请在页面底部应用。`, '已加入变更队列');
     } catch (err) {
       toast.error(errorMessage(err), '无法暂存默认动作');
     } finally {
@@ -471,7 +471,7 @@ export function FirewallPage() {
     setToggling(key);
     try {
       const change = await changes.stage({ type: 'firewall.rule.toggle', payload: { chain: targetChain, id: rule.id, enabled } });
-      toast.info(`“${change.title}”已暂存，请在页面底部查看差异并应用。`, '已加入变更队列');
+      toast.info(`“${change.title}”已暂存，请在页面底部应用。`, '已加入变更队列');
     } catch (err) {
       toast.error(errorMessage(err), '无法暂存更改');
     } finally {
@@ -484,7 +484,7 @@ export function FirewallPage() {
     setDeleting(true);
     try {
       const change = await changes.stage({ type: 'firewall.rule.delete', payload: { chain: deleteTarget.chain, id: deleteTarget.rule.id } });
-      toast.info(`“${change.title}”已暂存，请在页面底部查看差异并应用。`, '已加入变更队列');
+      toast.info(`“${change.title}”已暂存，请在页面底部应用。`, '已加入变更队列');
       setDeleteTarget(null);
     } catch (err) {
       toast.error(errorMessage(err), '无法暂存删除');
@@ -512,7 +512,7 @@ export function FirewallPage() {
               className="btn btn-primary"
               onClick={openModal}
               disabled={!editable || loading || activeFamily === 'ipv6'}
-              title={!editable ? '只读访客无法新建规则' : activeFamily === 'ipv6' ? 'IPv6 规则仅只读展示；新规则始终写入 IPv4，请切回 IPv4 视图' : undefined}
+              title={!editable ? '只读访客无法新建规则' : activeFamily === 'ipv6' ? 'IPv6 只读，请切回 IPv4 新建规则' : undefined}
             >
               <Plus size={16} />
               新建规则
@@ -522,7 +522,7 @@ export function FirewallPage() {
       />
 
       {data?.notices?.map((notice) => <Notice key={notice} tone="info">{notice}</Notice>)}
-      {loading && !data && <LoadingState label="正在读取防火墙规则链…" rows={5} />}
+      {loading && !data && <LoadingState label="正在加载防火墙规则…" rows={5} />}
       {error && !data && <ErrorState message={error} onRetry={refetch} />}
 
       {data && (
@@ -553,7 +553,7 @@ export function FirewallPage() {
                 <span className="fw-summary-sep" aria-hidden="true">·</span>
                 <span className="fw-summary-item">
                   <span>只读锁定</span>
-                  <strong title="因无法无损重建或属于 IPv6 只读镜像而被锁定、在此不可编辑的 IPv4 规则数">{formatCount(totals.locked)}</strong>
+                  <strong title="已锁定、不可编辑的 IPv4 规则数">{formatCount(totals.locked)}</strong>
                 </span>
                 <span className="fw-summary-sep" aria-hidden="true">·</span>
                 <span className="fw-summary-item">
@@ -573,13 +573,13 @@ export function FirewallPage() {
                 className="segmented-sm"
                 options={[
                   { value: 'ipv4', label: 'IPv4（可写）', count: totals.ipv4Rules },
-                  { value: 'ipv6', label: 'IPv6（只读镜像）', count: totals.ipv6Rules },
+                  { value: 'ipv6', label: 'IPv6（只读）', count: totals.ipv6Rules },
                 ]}
               />
               <span className="fw-family-note">
                 {activeFamily === 'ipv6'
-                  ? 'IPv6 过滤链为内核配置的只读镜像：可查看匹配条件，但不能在此新建、编辑、启停或删除；IPv6 写入请使用 VyOS 配置。'
-                  : `IPv4 规则可写。另有 ${formatCount(totals.ipv6Rules)} 条 IPv6 规则仅只读展示${totals.locked > 0 ? `；${formatCount(totals.locked)} 条 IPv4 规则因无法无损重建已锁定，编辑会丢条件故被禁止` : ''}。`}
+                  ? 'IPv6 防火墙当前只读。'
+                  : `IPv4 规则可编辑；另有 ${formatCount(totals.ipv6Rules)} 条 IPv6 规则只读${totals.locked > 0 ? `；${formatCount(totals.locked)} 条 IPv4 规则含不支持条件，已锁定` : ''}。`}
               </span>
             </div>
           )}
@@ -600,7 +600,7 @@ export function FirewallPage() {
                 <span>当前链默认动作</span>
                 <Badge tone={defaultActionTone(currentDefaultAction)} dot>{defaultActionLabel(currentDefaultAction)}</Badge>
                 {activeFamily === 'ipv6' && (
-                  <span className="fw-lock-tag" title="IPv6 默认动作来自运行配置只读镜像，无法在此修改">
+                  <span className="fw-lock-tag" title="IPv6 默认动作只读">
                     <Lock size={11} aria-hidden="true" /> 只读
                   </span>
                 )}
@@ -611,7 +611,7 @@ export function FirewallPage() {
                     value={chain?.defaultAction === 'accept' ? 'accept' : 'drop'}
                     onChange={(event) => void handleDefaultAction(event.target.value as 'accept' | 'drop')}
                     disabled={defaultBusy || Boolean(changes.state?.staged.length) || Boolean(changes.state?.pendingConfirm)}
-                    title="修改默认动作会暂存为受控变更"
+                    title="修改默认动作需暂存后应用"
                   >
                     <option value="drop">设为默认丢弃</option>
                     <option value="accept">设为默认允许</option>
@@ -639,8 +639,8 @@ export function FirewallPage() {
                   title={ipv6Chain?.configured ? `IPv6 ${CHAIN_META[activeChain].label}链暂无规则` : `未配置 IPv6 ${CHAIN_META[activeChain].label}过滤链`}
                   description={
                     ipv6Chain?.configured
-                      ? `IPv6 链未命中任何规则时执行「${defaultActionLabel(currentDefaultAction)}」。IPv6 仅只读展示，无法在此新建规则。`
-                      : 'VyOS 运行配置中没有该 IPv6 filter 链（configured=false）。IPv6 规则在本版本仅供只读查看，无法新建或编辑。'
+                      ? `未命中任何规则时执行「${defaultActionLabel(currentDefaultAction)}」。IPv6 当前只读。`
+                      : '未配置该 IPv6 过滤链。IPv6 当前只读。'
                   }
                 />
               ) : (
@@ -718,7 +718,7 @@ export function FirewallPage() {
                               )}
                               {unsupportedCodes.length > 0 && (
                                 <span className="fw-unsupported-codes">
-                                  无法无损重建：{unsupportedCodes.map((code) => <code key={code} className="mono">{code}</code>)}
+                                  不支持的条件：{unsupportedCodes.map((code) => <code key={code} className="mono">{code}</code>)}
                                 </span>
                               )}
                             </div>
@@ -733,7 +733,7 @@ export function FirewallPage() {
                           <td>
                             <div className="hit-cell">
                               <strong>{rule.hits === null ? '未采集' : `${formatCount(rule.hits)} 次`}</strong>
-                              <span>{rule.bytes === null ? '流量计数未采集' : formatBytes(rule.bytes)}</span>
+                              <span>{rule.bytes === null ? '流量未采集' : formatBytes(rule.bytes)}</span>
                             </div>
                           </td>
                           <td>
@@ -747,7 +747,7 @@ export function FirewallPage() {
                               <button
                                 type="button"
                                 className="icon-btn"
-                                title={locked ? `已锁定，无法编辑：${lockReason}` : rule.managedBy ? '托管规则请先在对应页面解除' : editable ? '编辑规则（原地替换匹配条件）' : '只读访客无法编辑'}
+                                title={locked ? `已锁定，无法编辑：${lockReason}` : rule.managedBy ? '托管规则请先在对应页面解除' : editable ? '编辑规则' : '只读访客无法编辑'}
                                 aria-label={`编辑防火墙规则 #${rule.id} ${rule.description}`}
                                 onClick={() => openFromRule(rule, true)}
                                 disabled={!editable || Boolean(rule.managedBy) || locked}
@@ -757,7 +757,7 @@ export function FirewallPage() {
                               <button
                                 type="button"
                                 className="icon-btn"
-                                title={locked ? '已锁定，无法复制：复制会生成丢弃不可表达条件的新规则' : editable ? '复制规则为新规则' : '只读访客无法复制'}
+                                title={locked ? '已锁定，无法复制' : editable ? '复制规则' : '只读访客无法复制'}
                                 aria-label={`复制防火墙规则 #${rule.id} ${rule.description}`}
                                 onClick={() => openFromRule(rule, false)}
                                 disabled={!editable || locked}
@@ -792,7 +792,7 @@ export function FirewallPage() {
         open={modalOpen}
         onClose={() => { if (!saving) setModalOpen(false); }}
         title={editTarget ? `编辑防火墙规则 #${editTarget.id}` : '新建防火墙规则'}
-        subtitle={editTarget ? '编辑会整条替换该 IPv4 规则；已有入站接口、限速、连接状态等条件将原样保留并提交。' : '新规则写入 IPv4 filter；IPv6 规则为只读镜像。'}
+        subtitle={editTarget ? '保存后将整条替换该 IPv4 规则；已有入站接口、限速、连接状态等条件会原样保留。' : '新规则写入 IPv4，IPv6 当前只读。'}
         icon={editTarget ? <Pencil size={20} /> : <ShieldCheck size={20} />}
         size="lg"
         closeDisabled={saving}
@@ -828,7 +828,7 @@ export function FirewallPage() {
                 <option value="any">任意协议</option>
                 <option value="tcp">TCP</option>
                 <option value="udp">UDP</option>
-                <option value="tcp_udp">TCP + UDP（同一规则匹配两种协议）</option>
+                <option value="tcp_udp">TCP + UDP</option>
                 <option value="icmp">ICMP</option>
               </select>
             </label>
@@ -846,7 +846,7 @@ export function FirewallPage() {
               list="fw-inbound-interface-options"
               value={draft.inboundInterface}
               onChange={(event) => updateDraft('inboundInterface', event.target.value)}
-              placeholder="例如 br0、eth3、pppoe1（留空表示任意入站接口）"
+              placeholder="例如 br0、eth3、pppoe1（留空不限）"
               maxLength={64}
               spellCheck={false}
               autoComplete="off"
@@ -857,8 +857,8 @@ export function FirewallPage() {
             </datalist>
             <span className="field-hint">
               {draft.inboundInterfaceGroup
-                ? `该规则使用入站接口组 @${draft.inboundInterfaceGroup}，将原样保留（名称与接口组不能同时设置）。`
-                : `对应 VyOS 的 inbound-interface name：仅匹配从该接口进入的流量。可从实际接口中选择，也可手动输入；留空表示不限。`}
+                ? `使用入站接口组 @${draft.inboundInterfaceGroup}，将原样保留。`
+                : '仅匹配从该接口进入的流量，留空不限。'}
             </span>
           </label>
 
@@ -891,7 +891,7 @@ export function FirewallPage() {
               <Lock size={13} aria-hidden="true" />
               <div>
                 <strong>{editTarget ? '将原样保留的已有条件' : '将随副本保留的条件'}</strong>
-                <span>{preservedEntries.join('；')}。本表单不修改这些条件，暂存时按原值提交，避免静默丢失。</span>
+                <span>{preservedEntries.join('；')}。这些条件将原样提交。</span>
               </div>
             </div>
           )}
@@ -951,7 +951,7 @@ export function FirewallPage() {
         title="暂存删除防火墙规则？"
         description={
           deleteTarget ? (
-            <>将从 <strong>{CHAIN_META[deleteTarget.chain].label}链（IPv4）</strong> 删除规则 <strong>#{deleteTarget.rule.id} {deleteTarget.rule.description}</strong>。删除会先进入待应用队列，确认前现有策略继续生效。</>
+            <>将从 <strong>{CHAIN_META[deleteTarget.chain].label}链（IPv4）</strong> 删除规则 <strong>#{deleteTarget.rule.id} {deleteTarget.rule.description}</strong>。删除会先暂存，应用前现有策略继续生效。</>
           ) : undefined
         }
         confirmLabel="暂存删除"
@@ -969,7 +969,7 @@ export function FirewallPage() {
               <span>·</span>
               <span>{deleteTarget.rule.enabled ? '当前启用' : '当前已停用'}</span>
             </div>
-            <p className="fw-confirm-label">以下为该规则实际生效的关键条件，请确认不是你要保留的放行/拦截规则：</p>
+            <p className="fw-confirm-label">请确认该规则的关键条件：</p>
             <dl className="fw-confirm-conditions">
               {ruleConditionEntries(deleteTarget.rule).map((entry) => (
                 <div key={entry.label}>
@@ -980,7 +980,7 @@ export function FirewallPage() {
             </dl>
             {(deleteTarget.rule.managedBy === 'security' || deleteTarget.rule.managedBy === 'client') && (
               <Notice tone="warning" compact>
-                该规则由{deleteTarget.rule.managedBy === 'security' ? '安全封禁' : '终端隔离'}创建。单独删除后，对应的封禁或隔离状态可能不完整；建议在对应页面执行解除操作。
+                该规则由{deleteTarget.rule.managedBy === 'security' ? '安全封禁' : '终端隔离'}创建，单独删除可能导致状态不一致；建议在对应页面解除。
               </Notice>
             )}
           </div>

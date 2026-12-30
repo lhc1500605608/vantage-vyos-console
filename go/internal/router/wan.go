@@ -26,10 +26,10 @@ const (
 )
 
 const (
-	wanCapabilityReason      = "WAN 态势接口为只读：不支持新增、修改或删除 PPPoE 会话，不支持拨号/断开、默认路由切换或负载均衡配置。"
-	wanObservationNotice     = "WAN 态势读取 VyOS running config 的 interfaces pppoe；运行态复用 hostfacts 的接口合并结果与速率，不执行额外命令；认证信息仅返回是否已配置，用户名、密码与密钥值绝不返回。已有会话的说明、MTU 与启停只能另行暂存到变更中心，经差异确认、guardd 提交确认或自动回滚后才生效。"
-	wanLiveCapabilityReason  = "支持已有 PPPoE 会话的说明、MTU 与启用状态编辑（经变更中心与 guardd）。当前 Vault 不可用，不支持新建会话；支持删除已禁用会话。仍不支持明文认证凭据、拨号/断开、默认路由、源接口、IPv6配置或负载均衡写入。"
-	wanVaultCapabilityReason = "支持已有 PPPoE 会话的说明、MTU 与启用状态编辑，可由管理员引用 Vault 密钥新建禁用会话（凭据仅 apply 时解析），并可删除已禁用会话。不支持删除启用中会话、读取或明文写回凭据、在线修改 MTU、默认路由、IPv6 或负载均衡写入。"
+	wanCapabilityReason      = "WAN 态势只读：不支持写入 PPPoE 会话、拨号或负载均衡配置。"
+	wanObservationNotice     = "会话来自 VyOS 配置，运行态为只读采集；认证仅显示是否已配置。会话的说明、MTU 与启停经变更中心提交并确认后生效。"
+	wanLiveCapabilityReason  = "支持编辑已有会话的说明、MTU 与启用状态，支持删除已禁用会话；当前 Vault 不可用，不能新建会话。不支持拨号、明文凭据、默认路由、源接口、IPv6 或负载均衡写入。"
+	wanVaultCapabilityReason = "支持编辑会话的说明、MTU 与启用状态，可由管理员用 Vault 密钥新建禁用会话，并可删除已禁用会话。不支持在线修改 MTU、明文凭据、默认路由、IPv6 或负载均衡写入。"
 )
 
 // WanCapabilities separates the narrow, controlled write slice from capabilities
@@ -543,27 +543,27 @@ func hasGlobalWanAddress(raw []InterfaceAddress) bool {
 
 func classifyWanHealth(session WanSession, runtime WanRuntime, info *InterfaceInfo, runtimeAvailable bool) (string, []string) {
 	if !session.Enabled {
-		return WanHealthDisabled, []string{"配置中已禁用该 PPPoE 会话（disable）"}
+		return WanHealthDisabled, []string{"会话已禁用。"}
 	}
 	if !runtime.Available || info == nil {
 		if !runtimeAvailable {
-			return WanHealthUnknown, []string{"未采集到本机接口运行态（hostfacts 不可用或 interfaces 段不可读），无法判断链路与拨号状态"}
+			return WanHealthUnknown, []string{"未采集到接口运行态，无法判断链路与拨号状态。"}
 		}
-		return WanHealthUnknown, []string{"运行态未观测到该接口（内核中未发现对应设备，可能尚未发起拨号）"}
+		return WanHealthUnknown, []string{"未观测到该接口，可能尚未拨号。"}
 	}
 	if runtime.Up != nil && *runtime.Up {
 		if hasGlobalWanAddress(info.RuntimeAddresses) {
 			return WanHealthConnected, []string{}
 		}
-		return WanHealthDialingOrDown, []string{"接口已 UP，但未获得非链路本地的全局 IPv4/IPv6 地址（可能正在拨号或地址尚未就绪）"}
+		return WanHealthDialingOrDown, []string{"接口已 UP，但未获得全局 IPv4/IPv6 地址，可能正在拨号。"}
 	}
 	if runtime.Up != nil && !*runtime.Up {
 		if runtime.OperState != nil && *runtime.OperState != "" {
-			return WanHealthDisconnected, []string{fmt.Sprintf("接口运行态为 DOWN（operState=%s），未连接", *runtime.OperState)}
+			return WanHealthDisconnected, []string{fmt.Sprintf("接口为 DOWN（operState=%s），未连接。", *runtime.OperState)}
 		}
-		return WanHealthDisconnected, []string{"接口运行态为 DOWN，未连接"}
+		return WanHealthDisconnected, []string{"接口为 DOWN，未连接。"}
 	}
-	return WanHealthDialingOrDown, []string{"接口存在但无法确认 UP/DOWN 状态，且未确认可用的全局地址"}
+	return WanHealthDialingOrDown, []string{"无法确认 UP/DOWN 状态与全局地址。"}
 }
 
 func defaultEgressDevices(routes []KernelRoute, family string) []string {
@@ -603,9 +603,9 @@ func formatWanDeviceList(devices []string) string {
 }
 
 func wanMultiWanNotice(summary WanSummary, routesAvailable bool) string {
-	verdict := "false"
+	verdict := "否"
 	if summary.MultiWan {
-		verdict = "true"
+		verdict = "是"
 	}
 	parts := []string{}
 	if summary.Enabled >= 2 {
@@ -614,7 +614,7 @@ func wanMultiWanNotice(summary WanSummary, routesAvailable bool) string {
 		parts = append(parts, fmt.Sprintf("启用 PPPoE 会话 %d 个（<2）", summary.Enabled))
 	}
 	if !routesAvailable {
-		parts = append(parts, "内核路由表不可用，无法按内核默认出口判断多出口")
+		parts = append(parts, "内核路由表不可用")
 	} else {
 		kernelMulti := len(summary.DefaultEgressInterfaces) > 1 || len(summary.DefaultEgressV6) > 1
 		detail := fmt.Sprintf("内核默认出口 IPv4 %s、IPv6 %s", formatWanDeviceList(summary.DefaultEgressInterfaces), formatWanDeviceList(summary.DefaultEgressV6))
@@ -625,7 +625,7 @@ func wanMultiWanNotice(summary WanSummary, routesAvailable bool) string {
 		}
 		parts = append(parts, detail)
 	}
-	return "多 WAN 判定：" + verdict + " — " + strings.Join(parts, "；") + "。启用 PPPoE 会话 ≥2 或内核默认出口多于 1 个即判定为多 WAN。"
+	return "多 WAN：" + verdict + " — " + strings.Join(parts, "；") + "。"
 }
 
 // buildWanData combines parser output with the merged runtime interfaces and
@@ -707,15 +707,15 @@ func buildWanData(mode string, generatedAt int64, sessions []WanSession, interfa
 
 	notices := []string{wanObservationNotice}
 	if !runtimeAvailable {
-		notices = append(notices, "未采集到本机接口运行态（hostfacts 不可用或 interfaces 段不可读）：runtime.available=false，运行态字段为空，启用会话健康状态为 unknown（禁用会话为 disabled）。")
+		notices = append(notices, "未采集到接口运行态，启用会话健康状态未知。")
 	}
 	if !routesAvailable {
-		notices = append(notices, "未采集到内核路由表：defaultEgressInterfaces/defaultEgressV6 为空，defaultEgress 均为 false，无法依据内核默认路由判断多出口。")
+		notices = append(notices, "未采集到内核路由表，无法判断多出口。")
 	} else if len(routeErrors) > 0 {
 		notices = append(notices, "部分内核路由表读取失败："+strings.Join(routeErrors, "；"))
 	}
 	if len(out) == 0 {
-		notices = append(notices, "运行配置中未发现 interfaces pppoe 会话。")
+		notices = append(notices, "未配置 PPPoE 会话。")
 	}
 	notices = append(notices, wanMultiWanNotice(summary, routesAvailable))
 	return &WanData{
@@ -758,11 +758,11 @@ func (s *DemoService) Wan(ctx context.Context) (*WanData, error) {
 		},
 		Sessions:       []WanSession{},
 		Capabilities:   wanCapabilities(),
-		LoadBalancing:  WanLoadBalancing{ReadOnly: true, Configured: false, InterfaceHealth: []WanInterfaceHealth{}, Rules: []WanBalanceRule{}, Unsupported: []string{}, Notice: "演示模式未建模负载均衡策略。"},
-		VersionProfile: WanVersionProfile{ObservedVersion: "", VersionSource: "unavailable", Era: "unknown", ExpectedDialect: "unknown", ConfigDialect: "not_configured", Warnings: []string{}, Notice: "演示模式未探测 VyOS 版本或运行配置语法。"},
+		LoadBalancing:  WanLoadBalancing{ReadOnly: true, Configured: false, InterfaceHealth: []WanInterfaceHealth{}, Rules: []WanBalanceRule{}, Unsupported: []string{}, Notice: "演示模式未模拟负载均衡。"},
+		VersionProfile: WanVersionProfile{ObservedVersion: "", VersionSource: "unavailable", Era: "unknown", ExpectedDialect: "unknown", ConfigDialect: "not_configured", Warnings: []string{}, Notice: "演示模式未探测版本与配置语法。"},
 		Notices: []string{
-			"演示模式未对多 WAN / PPPoE 会话建模：sessions 为空，summary 为零值，runtimeAvailable=false。",
-			"WAN 态势为只读：不提供 PPPoE 拨号/断开、配置写入或负载均衡。",
+			"演示模式未模拟多 WAN / PPPoE 会话。",
+			"WAN 态势只读，不提供拨号或配置写入。",
 		},
 	}, nil
 }

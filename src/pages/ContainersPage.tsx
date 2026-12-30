@@ -95,20 +95,20 @@ function containerHealthInfo(state: ContainerState, health: ContainerHealth): { 
   if (state === 'running') {
     switch (health) {
       case 'healthy':
-        return { label: '健康', tone: 'success', title: '容器正在运行，引擎健康检查通过' };
+        return { label: '健康', tone: 'success', title: '健康检查通过' };
       case 'unhealthy':
-        return { label: '健康检查异常', tone: 'danger', title: '容器正在运行，但引擎健康检查未通过' };
+        return { label: '健康检查异常', tone: 'danger', title: '健康检查未通过' };
       case 'starting':
-        return { label: '健康检查中', tone: 'info', title: '容器已启动，健康检查尚在预热或等待首次结果' };
+        return { label: '健康检查中', tone: 'info', title: '等待首次健康检查结果' };
       case 'none':
-        return { label: '在线运行', tone: 'neutral', title: '容器正在运行，未配置健康检查' };
+        return { label: '在线运行', tone: 'neutral', title: '未配置健康检查' };
       default:
-        return { label: '在线运行', tone: 'neutral', title: '容器正在运行，引擎未报告健康检查状态' };
+        return { label: '在线运行', tone: 'neutral', title: '引擎未报告健康检查状态' };
     }
   }
-  if (state === 'restarting') return { label: '离线', tone: 'neutral', title: '容器正在重启，服务暂不可用' };
-  if (state === 'paused') return { label: '离线', tone: 'neutral', title: '容器已暂停，服务暂不可用' };
-  return { label: '离线', tone: 'neutral', title: '容器未在运行' };
+  if (state === 'restarting') return { label: '离线', tone: 'neutral', title: '正在重启，暂不可用' };
+  if (state === 'paused') return { label: '离线', tone: 'neutral', title: '已暂停，暂不可用' };
+  return { label: '离线', tone: 'neutral', title: '未在运行' };
 }
 
 function formatShare(value: number, total: number): string {
@@ -159,7 +159,7 @@ function confirmCopy(target: ConfirmTarget): ConfirmCopy {
         title: `删除容器“${target.container.name}”？`,
         description: (
           <>
-            将从引擎中移除容器 <strong className="mono">{target.container.name}</strong>（短 ID <span className="mono">{shortId(target.container.id)}</span>）。运行中的容器需先停止，引擎才允许删除；删除后容器可写层不可恢复。
+            将删除容器 <strong className="mono">{target.container.name}</strong>（<span className="mono">{shortId(target.container.id)}</span>）。可写层数据不可恢复，运行中的容器需先停止。
           </>
         ),
         confirmLabel: '确认删除',
@@ -171,7 +171,7 @@ function confirmCopy(target: ConfirmTarget): ConfirmCopy {
         title: '删除本地镜像？',
         description: (
           <>
-            将从本地引擎移除镜像 <strong className="mono">{label}</strong>（<span className="mono">{shortId(target.image.id)}</span>）。仅未被任何容器使用的镜像可以删除，删除后如需使用需重新拉取。
+            将删除本地镜像 <strong className="mono">{label}</strong>（<span className="mono">{shortId(target.image.id)}</span>）；未被容器使用才能删除。
           </>
         ),
         confirmLabel: '删除镜像',
@@ -183,10 +183,10 @@ function confirmCopy(target: ConfirmTarget): ConfirmCopy {
         title: `删除网络“${target.network.name}”？`,
         description: target.network.containers.length > 0 ? (
           <>
-            该网络当前仍有 <strong>{target.network.containers.length}</strong> 个容器连接，引擎很可能会拒绝删除。请先断开或移除相关容器后再试。
+            仍有 <strong>{target.network.containers.length}</strong> 个容器连接，删除可能被引擎拒绝。请先断开相关容器。
           </>
         ) : (
-          <>将删除自定义网络 <strong className="mono">{target.network.name}</strong>。内置网络与仍有容器连接的网络不能删除。</>
+          <>将删除自定义网络 <strong className="mono">{target.network.name}</strong>；内置网络或仍有容器连接时不可删除。</>
         ),
         confirmLabel: '删除网络',
         tone: 'danger',
@@ -196,7 +196,7 @@ function confirmCopy(target: ConfirmTarget): ConfirmCopy {
         title: `删除存储卷“${target.volume.name}”？`,
         description: (
           <>
-            存储卷 <strong className="mono">{target.volume.name}</strong> 中的数据将被永久删除且不可恢复。正在被容器使用的存储卷无法删除。
+            存储卷 <strong className="mono">{target.volume.name}</strong> 中的数据将永久丢失；使用中的无法删除。
           </>
         ),
         confirmLabel: '删除存储卷',
@@ -206,7 +206,7 @@ function confirmCopy(target: ConfirmTarget): ConfirmCopy {
     default:
       return {
         title: '清理悬空镜像？',
-        description: '将清理所有无标签（dangling）且未被任何容器使用的镜像，并尝试回收其占用的磁盘空间。正在使用或带标签的镜像不会被删除。',
+        description: '清理未使用的悬空镜像并回收空间；使用中或带标签的不受影响。',
         confirmLabel: '开始清理',
         tone: 'primary',
       };
@@ -307,14 +307,14 @@ export function ContainersPage() {
   if (canUnmanagedRead) grantedCapabilities.push('查看非托管容器');
   if (canUnmanagedLogs) grantedCapabilities.push('非托管容器日志');
   if (canUnmanagedOperate) grantedCapabilities.push('启停非托管容器');
-  if (canUnmanagedAdmin) grantedCapabilities.push('管理非托管容器、镜像、网络与卷');
+  if (canUnmanagedAdmin) grantedCapabilities.push('管理非托管容器、镜像、网络与存储卷');
   if (canReadComposeYaml) grantedCapabilities.push('查看 Compose YAML');
-  if (canDeployCompose) grantedCapabilities.push('部署、重部署与下线 Compose 栈');
+  if (canDeployCompose) grantedCapabilities.push('部署与下线 Compose 栈');
   const accessSummary = admin
     ? null
     : grantedCapabilities.length > 0
-      ? `当前账号（${user ? roleLabel(user.role) : '访客'}）已授权：${grantedCapabilities.join('、')}；其余操作不可用。`
-      : '当前账号为只读访问：未授权容器操作，敏感字段由服务端脱敏。';
+      ? `当前账号（${user ? roleLabel(user.role) : '访客'}）已授权：${grantedCapabilities.join('、')}。`
+      : '当前账号只读，敏感字段已脱敏。';
 
   const runContainerAction = async (container: DockerContainer, action: ContainerAction) => {
     if (!containerCapabilities(container).operate || !engineReady || actionBusyRef.current.has(container.id)) return;
@@ -357,14 +357,14 @@ export function ContainersPage() {
           body: { removeVolumes: remove },
         });
         toast.success(
-          remove ? `容器“${target.container.name}”已删除，并已请求引擎清理关联存储卷。` : `容器“${target.container.name}”已删除，未请求删除存储卷。`,
+          remove ? `已删除容器“${target.container.name}”，已请求清理关联存储卷。` : `已删除容器“${target.container.name}”，未删除存储卷。`,
           '删除容器成功',
         );
       } else if (target.kind === 'image') {
         failureTitle = '删除镜像失败';
         const label = target.image.repoTags[0] ?? shortId(target.image.id);
         await api<{ ok: boolean; id: string; tags: string[] }>(`/images/${encodeURIComponent(target.image.id)}`, { method: 'DELETE' });
-        toast.success(`镜像“${label}”已从本地移除。`, '删除镜像成功');
+        toast.success(`镜像“${label}”已删除。`, '删除镜像成功');
       } else if (target.kind === 'network') {
         failureTitle = '删除网络失败';
         await api<{ ok: boolean; id: string; name: string }>(`/networks/${encodeURIComponent(target.network.id)}`, { method: 'DELETE' });
@@ -379,7 +379,7 @@ export function ContainersPage() {
         if (result.removed > 0) {
           toast.success(`已清理 ${result.removed} 个悬空镜像，回收 ${formatBytes(result.reclaimedBytes)} 空间。`, '清理完成');
         } else {
-          toast.info('没有发现可清理的悬空镜像，未回收空间。', '清理完成');
+          toast.info('没有可清理的悬空镜像。', '清理完成');
         }
       }
     } catch (err) {
@@ -417,11 +417,11 @@ export function ContainersPage() {
       return;
     }
     if (!NETWORK_NAME_RE.test(name)) {
-      setNetError('网络名称须以字母或数字开头，仅含字母、数字、下划线、点和短横线，最长 63 个字符。');
+      setNetError('名称须以字母或数字开头，仅含字母、数字、下划线、点和短横线，最长 63 字符。');
       return;
     }
     if (gateway && !subnet) {
-      setNetError('指定网关时必须同时填写子网。');
+      setNetError('填写网关时须同时填写子网。');
       return;
     }
     netSavingRef.current = true;
@@ -469,7 +469,7 @@ export function ContainersPage() {
       return;
     }
     if (!NETWORK_NAME_RE.test(name)) {
-      setVolumeError('存储卷名称须以字母或数字开头，仅含字母、数字、下划线、点和短横线，最长 63 个字符。');
+      setVolumeError('名称须以字母或数字开头，仅含字母、数字、下划线、点和短横线，最长 63 字符。');
       return;
     }
     volumeSavingRef.current = true;
@@ -534,7 +534,7 @@ export function ContainersPage() {
     refetch();
     if (job.status === 'done') {
       const sizeText = job.sizeBytes !== null ? `（${formatBytes(job.sizeBytes)}）` : '';
-      toast.success(job.simulated ? `镜像拉取完成：“${job.reference}”已加入本地镜像库${sizeText}。` : `“${job.reference}”已拉取到本机镜像库${sizeText}。`, '镜像已就绪');
+      toast.success(job.simulated ? `镜像“${job.reference}”已加入本地镜像库${sizeText}。` : `镜像“${job.reference}”已拉取到本机${sizeText}。`, '镜像已就绪');
     } else {
       toast.error(job.error ?? '镜像拉取失败。', '拉取镜像失败');
     }
@@ -555,7 +555,7 @@ export function ContainersPage() {
         }
       />
 
-      {loading && !data && <LoadingState label="正在读取容器引擎数据…" rows={5} />}
+      {loading && !data && <LoadingState label="正在加载容器数据…" rows={5} />}
       {error && !data && <ErrorState message={error} onRetry={refetch} />}
 
       {data && (
@@ -563,15 +563,15 @@ export function ContainersPage() {
           {!simulated && !engineReady && (
             <Notice tone="warning" compact title="容器引擎当前不可用">
               <div>
-                {engine?.error ?? '未能连接本机容器引擎。'} 已保留只读视图并暂停写操作。
-                <span className="ctr-engine-hint"> 实时模式经本机 Podman 兼容 socket 连接，请确认 API 服务已启动（例如 <code>systemctl --user enable --now podman.socket</code>）后刷新。</span>
+                {engine?.error ?? '无法连接容器引擎。'} 当前仅可查看，写操作已暂停。
+                <span className="ctr-engine-hint"> 请确认引擎已启动（例如 <code>systemctl --user enable --now podman.socket</code>）后刷新。</span>
               </div>
             </Notice>
           )}
 
           {error && (
             <Notice tone="warning" compact title="刷新容器引擎数据失败">
-              {error} 当前显示的是上次读取的数据。
+              {error} 当前为上次读取的数据。
             </Notice>
           )}
 
@@ -630,7 +630,7 @@ export function ContainersPage() {
                   <Badge tone={simulated ? 'info' : 'success'} dot>{simulated ? '引擎估算' : '引擎上报'}</Badge>
                 </div>
                 <span className="ctr-usage-note">
-                  已上报项目合计{usagePartial ? '；部分项目未报告' : ''}。
+                  已上报项合计{usagePartial ? '（不完整）' : ''}
                 </span>
               </div>
               <div className="ctr-usage-top">
@@ -652,7 +652,7 @@ export function ContainersPage() {
                         {usage.volumesBytes > 0 && <span className="ctr-usage-seg is-volumes" style={{ width: usageBarWidth(usage.volumesBytes, usageTotal) }} />}
                       </>
                     ) : (
-                      <span className="ctr-usage-bar-empty">暂无可统计的占用数据</span>
+                      <span className="ctr-usage-bar-empty">暂无占用数据</span>
                     )}
                   </div>
                   <div className="ctr-usage-legend">
@@ -679,7 +679,7 @@ export function ContainersPage() {
                   </div>
                   {usagePartial && (
                     <div className="ctr-usage-warn">
-                      <TriangleAlert size={12} aria-hidden="true" /> 部分项目未被引擎报告：进度条与占比仅反映已上报数值，合计可能偏低。
+                      <TriangleAlert size={12} aria-hidden="true" /> 部分项目未上报，合计可能偏低。
                     </div>
                   )}
                 </div>
@@ -695,19 +695,19 @@ export function ContainersPage() {
                   {usage.containersWritableKnown
                     ? <strong>{formatBytes(usage.containersWritableBytes)}</strong>
                     : <strong className="is-unknown">引擎未报告</strong>}
-                  <em>{usage.containersWritableKnown ? '不含镜像与存储卷' : '大小未知，仅统计已上报部分'}</em>
+                  <em>{usage.containersWritableKnown ? '不含镜像与存储卷' : '大小未知'}</em>
                 </div>
                 <div className="ctr-usage-item is-volumes">
                   <span className="ctr-usage-item-label">存储卷</span>
                   {usage.volumesSizeKnown
                     ? <strong>{formatBytes(usage.volumesBytes)}</strong>
                     : <strong className="is-unknown">引擎未报告</strong>}
-                  <em>{usage.volumesSizeKnown ? `可回收 ${formatBytes(usage.reclaimableVolumesBytes)}（未使用卷）` : '引擎未报告卷大小，不以 0 B 代替'}</em>
+                  <em>{usage.volumesSizeKnown ? `可回收 ${formatBytes(usage.reclaimableVolumesBytes)}（未使用卷）` : '引擎未报告卷大小'}</em>
                 </div>
                 <div className="ctr-usage-item is-reclaim">
                   <span className="ctr-usage-item-label">可回收空间（估算）</span>
                   <strong>{formatBytes(reclaimableTotal)}</strong>
-                  <em>未使用镜像 {formatBytes(usage.reclaimableImagesBytes)} + 未使用卷 {formatBytes(usage.reclaimableVolumesBytes)}{!usage.volumesSizeKnown ? '（卷大小可能不完整）' : ''}</em>
+                  <em>未使用镜像 {formatBytes(usage.reclaimableImagesBytes)} + 未使用卷 {formatBytes(usage.reclaimableVolumesBytes)}{!usage.volumesSizeKnown ? '（可能不全）' : ''}</em>
                 </div>
               </div>
             </section>
@@ -737,7 +737,7 @@ export function ContainersPage() {
                       className="btn btn-primary btn-sm"
                       onClick={() => openPull('')}
                       disabled={!engineReady}
-                      title={!engineReady ? '容器引擎不可用，暂时无法拉取镜像' : '从镜像仓库拉取公开镜像到本机引擎'}
+                      title={!engineReady ? '引擎不可用，无法拉取镜像' : '拉取公开镜像到本机'}
                     >
                       <Download size={15} /> 拉取镜像
                     </button>
@@ -747,7 +747,7 @@ export function ContainersPage() {
                     className="btn btn-secondary btn-sm"
                     onClick={() => openConfirm({ kind: 'prune' })}
                     disabled={!engineReady}
-                    title={!engineReady ? '容器引擎不可用，暂时无法清理镜像' : '清理无标签且未被任何容器使用的悬空镜像'}
+                    title={!engineReady ? '引擎不可用，无法清理镜像' : '清理未使用的悬空镜像'}
                   >
                     <Trash2 size={14} /> 清理悬空镜像
                   </button>
@@ -759,7 +759,7 @@ export function ContainersPage() {
                   className="btn btn-primary btn-sm"
                   onClick={openNetworkModal}
                   disabled={!engineReady}
-                  title={!engineReady ? '容器引擎不可用，暂时无法创建网络' : '创建自定义桥接网络'}
+                  title={!engineReady ? '引擎不可用，无法创建网络' : '创建自定义网络'}
                 >
                   <Plus size={15} /> 新建网络
                 </button>
@@ -770,7 +770,7 @@ export function ContainersPage() {
                   className="btn btn-primary btn-sm"
                   onClick={openVolumeModal}
                   disabled={!engineReady}
-                  title={!engineReady ? '容器引擎不可用，暂时无法创建存储卷' : '创建命名存储卷'}
+                  title={!engineReady ? '引擎不可用，无法创建存储卷' : '创建存储卷'}
                 >
                   <Plus size={15} /> 新建卷
                 </button>
@@ -790,10 +790,10 @@ export function ContainersPage() {
                     title="还没有容器"
                     description={
                       !engineReady
-                        ? '容器引擎不可用，恢复连接后重试。'
+                        ? '引擎不可用，恢复连接后重试。'
                         : simulated
-                          ? '当前引擎中没有容器，可在 Docker 商店安装声明式应用。'
-                          : '当前没有容器，可在 Docker 商店安装应用或使用 Podman 创建。'
+                          ? '还没有容器，可在 Docker 商店安装应用。'
+                          : '还没有容器，可从 Docker 商店安装或用 Podman 创建。'
                     }
                     action={<Link to="/apps" className="btn btn-primary btn-sm"><Boxes size={14} /> 前往 Docker 商店</Link>}
                   />
@@ -805,13 +805,13 @@ export function ContainersPage() {
                     const health = containerHealthInfo(container.state, container.health);
                     const busy = actionBusy[container.id];
                     const caps = containerCapabilities(container);
-                    const disabledReason = !engineReady ? '容器引擎不可用，暂时无法操作' : null;
+                    const disabledReason = !engineReady ? '引擎不可用，无法操作' : null;
                     const hasAnyControl = caps.logs || caps.operate || caps.remove;
                     const canStart = container.state === 'exited' || container.state === 'stopped' || container.state === 'created';
                     const canStop = container.state === 'running' || container.state === 'restarting';
                     const canRestart = container.state !== 'removing';
                     const actionTitle = (allowed: boolean, stateHint: string, idleTitle: string) => (
-                      busy ? '正在执行容器操作，请稍候…' : disabledReason ?? (allowed ? idleTitle : stateHint)
+                      busy ? '正在操作…' : disabledReason ?? (allowed ? idleTitle : stateHint)
                     );
                     const actionDisabled = (allowed: boolean) => Boolean(busy) || Boolean(disabledReason) || !allowed;
                     return (
@@ -830,7 +830,7 @@ export function ContainersPage() {
                               <div className="ctr-item-meta">
                                 <code className="mono" title={container.id}>{shortId(container.id)}</code>
                                 {container.appId && (
-                                  <Link to="/apps" className="ctr-managed-link" title={`由 Docker 商店托管，实例 @${container.appId}；点击前往 Docker 商店`}>
+                                  <Link to="/apps" className="ctr-managed-link" title={`由 Docker 商店托管，实例 @${container.appId}`}>
                                     <Boxes size={11} /> Docker 商店 @{container.appId}
                                   </Link>
                                 )}
@@ -845,7 +845,7 @@ export function ContainersPage() {
                                   type="button"
                                   className="icon-btn"
                                   aria-label={`查看容器 ${container.name} 的日志`}
-                                  title={!engineReady ? '容器引擎不可用，暂时无法读取日志' : '查看最近 200 行日志（标准输出 / 标准错误）'}
+                                  title={!engineReady ? '引擎不可用，无法读取日志' : '查看最近 200 行日志'}
                                   disabled={!engineReady}
                                   onClick={() => openLogs(container)}
                                 >
@@ -858,7 +858,7 @@ export function ContainersPage() {
                                     type="button"
                                     className="icon-btn"
                                     aria-label={`启动容器 ${container.name}`}
-                                    title={actionTitle(canStart, container.state === 'paused' ? '容器已暂停，请使用重启恢复' : container.state === 'removing' ? '容器正在移除，无法启动' : '当前状态无需启动，可尝试重启', '启动容器')}
+                                    title={actionTitle(canStart, container.state === 'paused' ? '已暂停，请用重启恢复' : container.state === 'removing' ? '正在移除，无法启动' : '无需启动，可尝试重启', '启动容器')}
                                     disabled={actionDisabled(canStart)}
                                     onClick={() => void runContainerAction(container, 'start')}
                                   >
@@ -868,7 +868,7 @@ export function ContainersPage() {
                                     type="button"
                                     className="icon-btn"
                                     aria-label={`停止容器 ${container.name}`}
-                                    title={actionTitle(canStop, '容器未在运行，无需停止', '停止容器')}
+                                    title={actionTitle(canStop, '未在运行，无需停止', '停止容器')}
                                     disabled={actionDisabled(canStop)}
                                     onClick={() => void runContainerAction(container, 'stop')}
                                   >
@@ -878,7 +878,7 @@ export function ContainersPage() {
                                     type="button"
                                     className="icon-btn"
                                     aria-label={`重启容器 ${container.name}`}
-                                    title={actionTitle(canRestart, '容器正在移除，无法重启', '重启容器')}
+                                    title={actionTitle(canRestart, '正在移除，无法重启', '重启容器')}
                                     disabled={actionDisabled(canRestart)}
                                     onClick={() => void runContainerAction(container, 'restart')}
                                   >
@@ -891,7 +891,7 @@ export function ContainersPage() {
                                   type="button"
                                   className="icon-btn danger-hover"
                                   aria-label={`删除容器 ${container.name}`}
-                                  title={!engineReady ? '容器引擎不可用，暂时无法删除' : busy ? '正在执行容器操作，请稍候…' : '删除容器'}
+                                  title={!engineReady ? '引擎不可用，无法删除' : busy ? '正在操作…' : '删除容器'}
                                   disabled={!engineReady || Boolean(busy)}
                                   onClick={() => openConfirm({ kind: 'container', container })}
                                 >
@@ -935,7 +935,7 @@ export function ContainersPage() {
                               <span><em>CPU</em><strong>{formatCpuPercent(container.cpuPercent)}</strong></span>
                               <span>
                                 <em>内存</em>
-                                <strong title={container.memoryLimitBytes ? `容器内存上限 ${formatBytes(container.memoryLimitBytes)}` : undefined}>{formatBytes(container.memoryBytes)}</strong>
+                                <strong title={container.memoryLimitBytes ? `内存上限 ${formatBytes(container.memoryLimitBytes)}` : undefined}>{formatBytes(container.memoryBytes)}</strong>
                               </span>
                             </dd>
                           </div>
@@ -961,7 +961,7 @@ export function ContainersPage() {
                   <EmptyState
                     icon={Boxes}
                     title="暂无本地镜像"
-                    description={engineReady ? '当前没有本地镜像，可从 Docker 商店安装应用或拉取镜像。' : '容器引擎不可用，暂时无法读取镜像列表。'}
+                    description={engineReady ? '还没有本地镜像，可安装应用或拉取。' : '引擎不可用，无法读取镜像。'}
                     action={<Link to="/apps" className="btn btn-secondary btn-sm"><Boxes size={14} /> 前往 Docker 商店</Link>}
                   />
                 </div>
@@ -984,12 +984,12 @@ export function ContainersPage() {
                           const label = image.repoTags[0] ?? '悬空镜像';
                           const inUse = image.containers > 0;
                           const deleteTitle = !engineReady
-                            ? '容器引擎不可用，暂时无法删除镜像'
+                            ? '引擎不可用，无法删除镜像'
                             : inUse
-                              ? `镜像仍被 ${image.containers} 个容器使用，无法删除`
+                              ? `仍被 ${image.containers} 个容器使用，无法删除`
                               : image.dangling
-                                ? '删除未使用的悬空镜像'
-                                : '删除未被使用的本地镜像';
+                                ? '删除悬空镜像'
+                                : '删除本地镜像';
                           return (
                             <tr key={image.id}>
                               <td>
@@ -1035,8 +1035,8 @@ export function ContainersPage() {
                     </table>
                   </div>
                   <div className="table-footnote">
-                    <span>共 {images.length} 个本地镜像{danglingCount > 0 ? `，其中 ${danglingCount} 个为悬空镜像` : ''}。仅未被容器使用的镜像可以删除。</span>
-                    <span className="ctr-footnote-mono">ID 截断为前 12 位</span>
+                    <span>共 {images.length} 个镜像{danglingCount > 0 ? `，其中 ${danglingCount} 个悬空` : ''}；使用中的不可删除。</span>
+                    <span className="ctr-footnote-mono">ID 仅显示前 12 位</span>
                   </div>
                 </section>
               )
@@ -1048,7 +1048,7 @@ export function ContainersPage() {
                   <EmptyState
                     icon={Network}
                     title="暂无网络"
-                    description={engineReady ? '当前没有网络，创建自定义网络后会显示在这里。' : '容器引擎不可用，暂时无法读取网络列表。'}
+                    description={engineReady ? '还没有网络。' : '引擎不可用，无法读取网络。'}
                     action={manageEngine && engineReady ? <button type="button" className="btn btn-primary btn-sm" onClick={openNetworkModal}><Plus size={15} /> 新建网络</button> : undefined}
                   />
                 </div>
@@ -1096,7 +1096,7 @@ export function ContainersPage() {
                             className="btn btn-ghost btn-xs ctr-danger-text"
                             onClick={() => openConfirm({ kind: 'network', network })}
                             disabled={!engineReady}
-                            title={!engineReady ? '容器引擎不可用，暂时无法删除网络' : network.containers.length > 0 ? `仍有 ${network.containers.length} 个容器连接，删除可能被引擎拒绝` : `删除网络 ${network.name}`}
+                            title={!engineReady ? '引擎不可用，无法删除网络' : network.containers.length > 0 ? `仍有 ${network.containers.length} 个容器连接，可能被拒绝` : `删除网络 ${network.name}`}
                           >
                             <Trash2 size={13} /> 删除
                           </button>
@@ -1114,7 +1114,7 @@ export function ContainersPage() {
                   <EmptyState
                     icon={HardDrive}
                     title="还没有存储卷"
-                    description={engineReady ? '当前没有存储卷，创建后可在容器或应用模板中使用。' : '容器引擎不可用，暂时无法读取存储卷列表。'}
+                    description={engineReady ? '还没有存储卷。' : '引擎不可用，无法读取存储卷。'}
                     action={manageEngine && engineReady ? <button type="button" className="btn btn-primary btn-sm" onClick={openVolumeModal}><Plus size={15} /> 新建卷</button> : undefined}
                   />
                 </div>
@@ -1135,10 +1135,10 @@ export function ContainersPage() {
                       <tbody>
                         {volumes.map((volume) => {
                           const deleteTitle = !engineReady
-                            ? '容器引擎不可用，暂时无法删除存储卷'
+                            ? '引擎不可用，无法删除存储卷'
                             : volume.inUse
-                              ? '存储卷正在被容器使用，不能删除'
-                              : '删除存储卷（其中的数据将永久丢失）';
+                              ? '正在被容器使用，不能删除'
+                              : '删除存储卷，数据将永久丢失';
                           return (
                             <tr key={volume.name}>
                               <td>
@@ -1150,12 +1150,12 @@ export function ContainersPage() {
                               <td>
                                 <code
                                   className="ctr-mountpoint mono"
-                                  title={volume.mountpoint ?? '引擎未提供挂载点，或当前账号无权查看（服务端已脱敏）'}
+                                  title={volume.mountpoint ?? '未提供挂载点，或无权查看'}
                                 >
                                   {volume.mountpoint ?? '未提供或已脱敏'}
                                 </code>
                               </td>
-                              <td><span className="ctr-nowrap" title={volume.sizeBytes === null ? '引擎未提供卷大小' : undefined}>{formatBytes(volume.sizeBytes)}</span></td>
+                              <td><span className="ctr-nowrap" title={volume.sizeBytes === null ? '引擎未提供大小' : undefined}>{formatBytes(volume.sizeBytes)}</span></td>
                               <td><Badge tone={volume.inUse ? 'info' : 'neutral'} dot>{volume.inUse ? '使用中' : '未使用'}</Badge></td>
                               <td>
                                 <time className="ctr-time" dateTime={isoTime(volume.createdAt)} title={formatDateTime(volume.createdAt, true)}>
@@ -1183,7 +1183,7 @@ export function ContainersPage() {
                     </table>
                   </div>
                   <div className="table-footnote">
-                    <span>共 {volumes.length} 个存储卷，{usedVolumeCount} 个正在使用。未使用的存储卷可删除；使用中的卷需先停止并移除相关容器。</span>
+                    <span>共 {volumes.length} 个存储卷，{usedVolumeCount} 个使用中；使用中的需先移除相关容器。</span>
                   </div>
                 </section>
               )
@@ -1197,8 +1197,8 @@ export function ContainersPage() {
 
             {tab === 'compose' && !canViewCompose && (
               <div className="card compose-denied">
-                <Notice tone="info" title="当前账号没有 Compose 栈访问权限">
-                  查看 Compose 栈需要“托管容器操作与日志”“读取 Compose 原始 YAML”或“部署 Compose 栈”权限之一；请联系管理员在“用户与权限”中授权。你仍可浏览有权限查看的容器、镜像、网络与存储卷。
+                <Notice tone="info" title="无权访问 Compose 栈">
+                  需要 Compose 栈的查看或部署权限，请联系管理员授权。
                 </Notice>
               </div>
             )}
@@ -1208,12 +1208,12 @@ export function ContainersPage() {
             open={Boolean(logsTarget)}
             onClose={closeLogs}
             title={<span className="ctr-modal-title">{logsTarget ? `容器日志 · ${logsData?.name ?? logsTarget.name}` : '容器日志'}</span>}
-            subtitle="最近 200 行标准输出 / 标准错误 · 只读纯文本"
+            subtitle="最近 200 行 · 只读"
             icon={<Terminal size={20} />}
             size="lg"
             footer={
               <>
-                <span className="ctr-modal-footnote">日志仅作为纯文本展示，不执行其中任何内容。</span>
+                <span className="ctr-modal-footnote">日志仅作纯文本显示，不会执行。</span>
                 <button
                   type="button"
                   className="btn btn-secondary"
@@ -1242,14 +1242,14 @@ export function ContainersPage() {
                 </div>
                 {logsData?.truncated && (
                   <Notice tone="info" compact>
-                    日志超过 {logsData.tail} 行上限，仅显示最后 {logsData.lines.length} 行，更早的输出已省略。
+                    超过 {logsData.tail} 行上限，仅显示最后 {logsData.lines.length} 行。
                   </Notice>
                 )}
                 {logsError && logsData && (
-                  <Notice tone="warning" compact>刷新日志失败：{logsError}。以下为上次读取的内容。</Notice>
+                  <Notice tone="warning" compact>刷新失败：{logsError}。以下为上次内容。</Notice>
                 )}
                 {logsLoading && !logsData && (
-                  <div className="ctr-logs-loading" role="status"><Spinner size={17} /> 正在读取最近日志…</div>
+                  <div className="ctr-logs-loading" role="status"><Spinner size={17} /> 正在加载日志…</div>
                 )}
                 {logsError && !logsData && (
                   <Notice
@@ -1289,7 +1289,7 @@ export function ContainersPage() {
                   <div className="ctr-confirm-extra">
                     {confirmTarget.container.appId && (
                       <Notice tone="info" compact>
-                        该容器由 Docker 商店托管（实例 @{confirmTarget.container.appId}）。建议前往 <Link to="/apps" className="ctr-inline-link" onClick={() => setConfirmTarget(null)}>Docker 商店</Link> 卸载应用，以同步清理应用记录与专属命名卷；此处的容器删除 API 同样可用。
+                        该容器由 Docker 商店托管（实例 @{confirmTarget.container.appId}）。建议在 <Link to="/apps" className="ctr-inline-link" onClick={() => setConfirmTarget(null)}>Docker 商店</Link> 卸载，以一并清理应用记录和专属卷。
                       </Notice>
                     )}
                     <label className="ctr-check">
@@ -1301,14 +1301,14 @@ export function ContainersPage() {
                       />
                       <span>
                         <strong>同时删除关联存储卷</strong>
-                        <small>将请求引擎清理该容器关联的匿名卷；命名卷是否保留取决于引擎实现，建议先确认数据已备份。</small>
+                        <small>将清理关联匿名卷；命名卷是否删除取决于引擎。请先备份数据。</small>
                       </span>
                     </label>
                   </div>
                 )}
                 {confirmTarget.kind === 'prune' && (
                   <p className="ctr-confirm-hint">
-                    当前检测到 <strong>{danglingCount}</strong> 个悬空镜像{danglingCount === 0 ? '，执行清理不会移除任何镜像。' : '，仅这些未使用的悬空镜像会被清理。'}
+                    检测到 <strong>{danglingCount}</strong> 个悬空镜像{danglingCount === 0 ? '，无需清理。' : '，仅清理这些。'}
                   </p>
                 )}
               </ConfirmDialog>
@@ -1319,7 +1319,7 @@ export function ContainersPage() {
             open={networkOpen}
             onClose={closeNetworkModal}
             title="新建网络"
-            subtitle="创建自定义桥接网络，供容器之间进行隔离通信。"
+            subtitle="创建自定义桥接网络。"
             icon={<Network size={20} />}
             size="md"
             closeDisabled={netSaving}
@@ -1347,7 +1347,7 @@ export function ContainersPage() {
                   spellCheck={false}
                   data-autofocus
                 />
-                <span className="field-hint">字母或数字开头，可含字母、数字、下划线、点和短横线，最长 63 个字符；名称不能与现有网络重复。</span>
+                <span className="field-hint">字母或数字开头，可含字母、数字、下划线、点和短横线，最长 63 字符。</span>
               </label>
               <div className="form-grid">
                 <label className="field">
@@ -1362,7 +1362,7 @@ export function ContainersPage() {
                     autoComplete="off"
                     spellCheck={false}
                   />
-                  <span className="field-hint">IPv4 CIDR，前缀长度 /8–/30，主机位须为 0（例如 172.30.0.0/24）。</span>
+                  <span className="field-hint">IPv4 CIDR，前缀 /8–/30，主机位为 0（如 172.30.0.0/24）。</span>
                 </label>
                 <label className="field">
                   <span className="field-label">网关（可选）</span>
@@ -1376,13 +1376,13 @@ export function ContainersPage() {
                     autoComplete="off"
                     spellCheck={false}
                   />
-                  <span className="field-hint">网关需位于所填子网内；留空则由引擎自动分配。</span>
+                  <span className="field-hint">须在子网内，留空自动分配。</span>
                 </label>
               </div>
               <div className="switch-row">
                 <div>
                   <strong>内部网络</strong>
-                  <p>仅允许容器间通信，不配置外部路由；适合数据库等不应直接出站的内部服务。</p>
+                  <p>仅允许容器间通信，不能访问外部网络。</p>
                 </div>
                 <Switch checked={netInternal} onChange={setNetInternal} disabled={netSaving} label="内部网络" />
               </div>
@@ -1394,7 +1394,7 @@ export function ContainersPage() {
             open={volumeOpen}
             onClose={closeVolumeModal}
             title="新建存储卷"
-            subtitle="创建由容器引擎管理的命名卷，用于持久化容器数据。"
+            subtitle="创建命名存储卷，用于持久化数据。"
             icon={<HardDrive size={20} />}
             size="md"
             closeDisabled={volumeSaving}
@@ -1422,7 +1422,7 @@ export function ContainersPage() {
                   spellCheck={false}
                   data-autofocus
                 />
-                <span className="field-hint">字母或数字开头，可含字母、数字、下划线、点和短横线，最长 63 个字符；名称需在引擎内唯一，创建后不可重命名。</span>
+                <span className="field-hint">字母或数字开头，可含字母、数字、下划线、点和短横线，最长 63 字符；创建后不可重命名。</span>
               </label>
               {volumeError && <Notice tone="danger" compact>{volumeError}</Notice>}
             </form>

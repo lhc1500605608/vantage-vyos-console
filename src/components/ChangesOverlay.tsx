@@ -277,7 +277,7 @@ export function ChangesOverlay() {
     setSubmitting(true);
     try {
       await discard(discardTarget.id);
-      toast.info('已放弃暂存的更改，路由器配置未受影响。');
+      toast.info('已放弃更改，路由器配置未受影响。');
       setDiscardTarget(null);
     } catch (error) {
       toast.error(errorMessage(error), '放弃失败');
@@ -294,12 +294,12 @@ export function ChangesOverlay() {
       if (!stepUpMethods.loaded) return;
       if (!stepUpMethods.totp) {
         setMfaError(stepUpMethods.passkey
-          ? '当前账号未启用身份验证器动态码，请使用通行密钥完成验证。'
-          : '当前账号没有可用的验证方式，无法应用更改。请先检查“账户安全”中的认证方式。');
+          ? '未启用动态码，请使用通行密钥验证。'
+          : '没有可用的验证方式，请先在“账户安全”中设置。');
         return;
       }
       if (!/^\d{6}$/.test(code)) {
-        setMfaError('请输入身份验证器中的 6 位数字动态码。');
+        setMfaError('请输入 6 位动态码。');
         mfaInputRef.current?.focus();
         return;
       }
@@ -322,7 +322,7 @@ export function ChangesOverlay() {
       if (mfaStep) setMfaCode('');
       if (error instanceof ApiRequestError && error.code === 'MFA_REQUIRED') {
         setMfaRequired(true);
-        setMfaError('此高风险操作需要完成双因素验证，请输入动态码或使用已注册的通行密钥后重试。');
+        setMfaError('高风险操作需双因素验证，请输入动态码或使用通行密钥。');
         void refreshUser().catch(() => undefined);
         return;
       }
@@ -344,7 +344,7 @@ export function ChangesOverlay() {
   const handlePasskeyApply = async () => {
     if (!applyTarget || applyBusyRef.current) return;
     if (!stepUpMethods.loaded || !stepUpMethods.passkey) {
-      setMfaError('当前账号未绑定可用的通行密钥，请使用身份验证器动态码完成验证。');
+      setMfaError('未绑定通行密钥，请使用动态码验证。');
       return;
     }
     let proofIssued = false;
@@ -355,7 +355,7 @@ export function ChangesOverlay() {
     try {
       const optionsResult = await api<PasskeyLoginOptionsResult>('/auth/webauthn/step-up/options', { method: 'POST', body: {} });
       if (!optionsResult?.challengeId || !optionsResult.options) {
-        setMfaError('通行密钥验证服务响应无效，请稍后重试。');
+        setMfaError('验证服务响应异常，请重试。');
         return;
       }
       const response = await getPasskeyAssertion(optionsResult.options);
@@ -381,7 +381,7 @@ export function ChangesOverlay() {
       if (!proofIssued) {
         if (error instanceof ApiRequestError && error.code === 'MFA_REQUIRED') {
           setMfaRequired(true);
-          setMfaError('此高风险操作需要完成双因素验证，请重新验证后重试。');
+          setMfaError('高风险操作需双因素验证，请重新验证。');
           void refreshUser().catch(() => undefined);
           return;
         }
@@ -418,7 +418,7 @@ export function ChangesOverlay() {
             open={drawerOpen}
             onClose={handleDrawerClose}
             title="变更中心"
-            subtitle="更改先暂存，由管理员应用并在限时内确认保留"
+            subtitle="更改先暂存，应用后需限时确认保留"
             icon={<History size={19} />}
             width={488}
             headerExtra={
@@ -438,7 +438,7 @@ export function ChangesOverlay() {
                 <ShieldCheck size={15} aria-hidden="true" />
                 <span>
                   <strong>高风险操作保护已开启</strong>
-                  应用更改时需使用身份验证器动态码或通行密钥完成验证；确认保留无需重复验证。
+                  应用更改需动态码或通行密钥验证，确认保留无需验证。
                 </span>
               </div>
             )}
@@ -446,7 +446,7 @@ export function ChangesOverlay() {
               <div className="change-list">
                 {pending && (
                   <Notice tone="warning" compact>
-                    有一项更改正在等待确认保留。请先在页面顶部完成确认，之后才能应用其他更改。
+                    有更改待确认保留，请先在页面顶部完成确认，再应用其他更改。
                   </Notice>
                 )}
                 {loading && staged.length === 0 && (
@@ -458,7 +458,7 @@ export function ChangesOverlay() {
                   <EmptyState
                     icon={FileCheck2}
                     title="没有待应用的更改"
-                    description="在防火墙、路由或终端页面执行的修改会先出现在这里，应用前不会影响路由器。"
+                    description="页面上的修改会先暂存在这里，应用后才生效。"
                   />
                 )}
                 {staged.map((change) => {
@@ -505,7 +505,7 @@ export function ChangesOverlay() {
                             disabled={Boolean(pending) || busy || submitting}
                             aria-expanded={confirming}
                             aria-controls={confirming ? 'change-inline-confirm' : undefined}
-                            title={pending ? '请先确认当前生效中的更改' : undefined}
+                            title={pending ? '请先确认当前生效的更改' : undefined}
                           >
                             应用更改
                           </button>
@@ -536,7 +536,7 @@ export function ChangesOverlay() {
                           {change.risk !== 'low' && (
                             <div className="change-inline-risk">
                               <Clock3 size={14} aria-hidden="true" />
-                              <span>该变更被标记为{RISK_META[change.risk].label}。如涉及远程管理链路，请确保仍保有可恢复的控制通道。</span>
+                              <span>风险等级：{RISK_META[change.risk].label}。如涉及远程管理链路，请确保仍有可恢复的控制通道。</span>
                             </div>
                           )}
                           {requiresMfa && (
@@ -551,7 +551,7 @@ export function ChangesOverlay() {
                             >
                               {!stepUpMethods.loaded ? (
                                 <div className="changes-mfa-loading" role="status">
-                                  <Spinner size={15} /> 正在检查可用的验证方式…
+                                  <Spinner size={15} /> 正在检查验证方式…
                                 </div>
                               ) : (
                                 <>
@@ -595,19 +595,19 @@ export function ChangesOverlay() {
                                         {submitting && activeMfaMethod === 'passkey' ? <Spinner size={15} /> : <Fingerprint size={15} />}
                                         {submitting && activeMfaMethod === 'passkey' ? '正在验证通行密钥…' : '验证通行密钥并应用'}
                                       </button>
-                                      <p className="changes-mfa-passkey-hint">或使用已注册的通行密钥完成验证；核验结果仅对本次应用生效。</p>
+                                      <p className="changes-mfa-passkey-hint">或使用通行密钥验证，仅对本次应用有效。</p>
                                     </div>
                                   )}
                                   {stepUpMethods.passkey && !stepUpMethods.totp && (
                                     <div className="changes-mfa-passkey-note">
                                       <Fingerprint size={16} aria-hidden="true" />
-                                      <span>将使用已注册的通行密钥验证身份。点击“验证通行密钥并应用”后，请按浏览器或系统提示完成验证。</span>
+                                      <span>使用通行密钥验证身份，请按浏览器或系统提示完成验证。</span>
                                     </div>
                                   )}
                                   {!stepUpMethods.totp && !stepUpMethods.passkey && (
                                     <div className="changes-mfa-unavailable" role="note">
                                       <ShieldAlert size={16} aria-hidden="true" />
-                                      <span>未找到可用的身份验证器或通行密钥。请先在“账户安全”中完成绑定；如刚更改过认证方式，请重新展开本确认区。</span>
+                                      <span>没有可用的验证方式，请先在“账户安全”中绑定。</span>
                                     </div>
                                   )}
                                 </>
@@ -666,7 +666,7 @@ export function ChangesOverlay() {
             ) : (
               <div className="change-list">
                 {historyView.length === 0 && (
-                  <EmptyState icon={History} title="暂无变更历史" description="应用、放弃或回滚的更改会保留在这里，方便追溯。" />
+                  <EmptyState icon={History} title="暂无变更历史" description="应用、放弃或回滚的更改会记录在这里。" />
                 )}
                 {historyView.map((change) => {
                   const status = CHANGE_STATUS_META[change.status];
@@ -721,7 +721,7 @@ export function ChangesOverlay() {
                 className="dock-btn dock-btn-accent"
                 onClick={() => openApplyConfirm(staged[0])}
                 disabled={Boolean(pending)}
-                title={pending ? '请先确认当前生效中的更改' : undefined}
+                title={pending ? '请先确认当前生效的更改' : undefined}
               >
                 应用更改
               </button>
@@ -737,7 +737,7 @@ export function ChangesOverlay() {
         open={Boolean(discardTarget)}
         onClose={() => { if (!submitting) setDiscardTarget(null); }}
         title="放弃这项更改？"
-        subtitle="仅从暂存队列移除，不会对路由器产生任何影响。"
+        subtitle="仅从暂存队列移除，不影响路由器。"
         icon={<AlertTriangle size={20} />}
         size="sm"
         closeDisabled={submitting}

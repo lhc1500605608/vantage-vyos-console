@@ -875,14 +875,14 @@ type pppoeSessionDraft struct {
 func validatePPPoeSessionDraft(d *pppoeSessionDraft) error {
 	d.Name = strings.TrimSpace(d.Name)
 	if !validPPPoeName(d.Name) {
-		return validationError("输入参数无效：name（仅支持已有 pppoe<数字> 接口）。")
+		return validationError("PPPoE 会话名须为 pppoe<数字>。")
 	}
 	d.Description = strings.TrimSpace(d.Description)
 	if runeLen(d.Description) > 60 || hasControl(d.Description) {
-		return validationError("PPPoE 会话说明必须为最多 60 个字符的单行文本。")
+		return validationError("会话说明须为单行、最多 60 个字符。")
 	}
 	if d.MTU != nil && (*d.MTU < 576 || *d.MTU > 9000) {
-		return validationError("PPPoE MTU 必须在 576–9000 之间；留空表示恢复 VyOS 默认值。")
+		return validationError("MTU 须在 576–9000 之间，留空恢复默认值。")
 	}
 	return nil
 }
@@ -1637,11 +1637,11 @@ func prepareTypedChange(ctx *PrepareContext, typ string, payload json.RawMessage
 		// change. Ethernet/DHCP management links can release and renew their
 		// address, temporarily dropping SSH/HTTP; never label this low risk.
 		risk := "medium"
-		notice := "将重新应用接口配置，可能短暂中断该接口流量"
+		notice := "可能短暂中断该接口流量"
 		switch strings.ToLower(iface.Type) {
 		case "ethernet", "bridge", "bonding":
 			risk = "high"
-			notice = "将重新应用接口脚本；若为 DHCP/管理口会释放并续租地址，SSH/HTTP可能短暂中断，请保留备用访问"
+			notice = "若为 DHCP 或管理口，可能释放并续租地址，SSH/HTTP 会短暂中断；请保留备用访问"
 		}
 		return finish(action, "修改接口 "+iface.Name+" 描述", summary+" · "+notice, risk)
 
@@ -1994,16 +1994,16 @@ func prepareTypedChange(ctx *PrepareContext, typ string, payload json.RawMessage
 			}
 		}
 		if existing == nil {
-			return nil, Errorf(404, "NOT_FOUND", "运行配置中未找到 PPPoE 会话 %s。", d.Name)
+			return nil, Errorf(404, "NOT_FOUND", "未找到 PPPoE 会话 %s。", d.Name)
 		}
 		if existing.Enabled {
-			return nil, Errorf(409, "SESSION_ENABLED", "PPPoE 会话 %s 当前已启用；MTU/MRU 成对变更要求先通过受控变更禁用并确认，使 pppd 停止并在下次启用时重新协商，禁止在线修改。", d.Name)
+			return nil, Errorf(409, "SESSION_ENABLED", "PPPoE 会话 %s 已启用，请先禁用并确认后再成对修改 MTU/MRU。", d.Name)
 		}
 		if d.MTU < 576 || d.MTU > 9000 || d.MRU < 576 || d.MRU > 9000 {
-			return nil, validationError("PPPoE MTU/MRU 必须在 576–9000 之间。")
+			return nil, validationError("MTU/MRU 须在 576–9000 之间。")
 		}
 		if d.MRU > d.MTU {
-			return nil, validationError("PPPoE MRU 不得大于 MTU。")
+			return nil, validationError("MRU 不得大于 MTU。")
 		}
 		nextMTU, nextMRU := d.MTU, d.MRU
 		if intPtrEqual(existing.MTU, &nextMTU) && intPtrEqual(existing.MRU, &nextMRU) {
@@ -2033,24 +2033,24 @@ func prepareTypedChange(ctx *PrepareContext, typ string, payload json.RawMessage
 			}
 		}
 		if existing == nil {
-			return nil, Errorf(404, "NOT_FOUND", "运行配置中未找到 PPPoE 会话 %s。", d.Name)
+			return nil, Errorf(404, "NOT_FOUND", "未找到 PPPoE 会话 %s。", d.Name)
 		}
 		if existing.Enabled {
-			return nil, Errorf(409, "SESSION_ENABLED", "PPPoE 会话 %s 当前已启用；替换认证会导致重新协商/断线，请先通过受控变更禁用并确认后再轮换凭据。", d.Name)
+			return nil, Errorf(409, "SESSION_ENABLED", "PPPoE 会话 %s 已启用；更换认证可能导致断线，请先禁用并确认。", d.Name)
 		}
 		if !validSecretName(d.UsernameSecret) || !validSecretName(d.PasswordSecret) || d.UsernameSecret == d.PasswordSecret {
-			return nil, validationError("用户名与密码必须引用两个不同的有效 Vault 密钥名称。")
+			return nil, validationError("用户名与密码须使用两个不同的 Vault 密钥名称。")
 		}
 		if ctx.HasSecret == nil {
-			return nil, NewAppError(503, "VAULT_UNAVAILABLE", "替换认证需要可用的加密 Vault。")
+			return nil, NewAppError(503, "VAULT_UNAVAILABLE", "替换认证需要可用的 Vault。")
 		}
 		for _, ref := range []string{d.UsernameSecret, d.PasswordSecret} {
 			ok, err := ctx.HasSecret(ref)
 			if err != nil {
-				return nil, NewAppError(503, "VAULT_UNAVAILABLE", "无法读取加密 Vault 验证凭据引用。")
+				return nil, NewAppError(503, "VAULT_UNAVAILABLE", "无法读取 Vault 密钥引用。")
 			}
 			if !ok {
-				return nil, validationError("Vault 中不存在密钥引用：%s。", ref)
+				return nil, validationError("Vault 中不存在密钥：%s。", ref)
 			}
 		}
 		out := PPPoeAuthSetPayload{Name: d.Name, UsernameSecret: d.UsernameSecret, PasswordSecret: d.PasswordSecret}
@@ -2058,7 +2058,7 @@ func prepareTypedChange(ctx *PrepareContext, typ string, payload json.RawMessage
 		if err != nil {
 			return nil, err
 		}
-		return &PreparedChange{Kind: ActPPPoeAuthSet, Action: NewAction(ActPPPoeAuthSet, out), Operations: redacted, Risk: "medium", Title: "更换 PPPoE 认证引用 " + out.Name, Summary: "仅已禁用会话 · Vault 引用轮换 · 应用时解析", Diff: strings.Join(pppoeAuthSetDiff(out), "\n")}, nil
+		return &PreparedChange{Kind: ActPPPoeAuthSet, Action: NewAction(ActPPPoeAuthSet, out), Operations: redacted, Risk: "medium", Title: "更换 PPPoE 认证引用 " + out.Name, Summary: "仅已禁用会话 · 轮换 Vault 引用", Diff: strings.Join(pppoeAuthSetDiff(out), "\n")}, nil
 
 	case ActPPPoeSessionDelete:
 		if err := requireKeys(payload, "name"); err != nil {
@@ -2083,10 +2083,10 @@ func prepareTypedChange(ctx *PrepareContext, typ string, payload json.RawMessage
 			}
 		}
 		if existing == nil {
-			return nil, Errorf(404, "NOT_FOUND", "运行配置中未找到 PPPoE 会话 %s。", name)
+			return nil, Errorf(404, "NOT_FOUND", "未找到 PPPoE 会话 %s。", name)
 		}
 		if existing.Enabled {
-			return nil, Errorf(409, "SESSION_ENABLED", "PPPoE 会话 %s 当前已启用；请先通过受控变更禁用它并确认后再删除，避免直接中断线路。", name)
+			return nil, Errorf(409, "SESSION_ENABLED", "PPPoE 会话 %s 已启用；请先禁用并确认后再删除。", name)
 		}
 		action := NewAction(ActPPPoeSessionDelete, PPPoeSessionDeletePayload{Name: name})
 		return &PreparedChange{Kind: ActPPPoeSessionDelete, Action: action, Operations: []VyosOp{deleteOp([]string{"interfaces", "pppoe", name})}, Risk: "medium", Title: "删除 PPPoE 会话 " + name, Summary: "仅允许已禁用会话", Diff: "- delete interfaces pppoe " + name}, nil
@@ -2101,7 +2101,7 @@ func prepareTypedChange(ctx *PrepareContext, typ string, payload json.RawMessage
 		}
 		d.Name = strings.TrimSpace(d.Name)
 		if !validPPPoeName(d.Name) {
-			return nil, validationError("输入参数无效：name（仅允许 pppoe<1-4位数字>）。")
+			return nil, validationError("PPPoE 会话名须为 pppoe 加 1–4 位数字。")
 		}
 		for _, existing := range ctx.PPPoeSessions {
 			if existing.Name == d.Name {
@@ -2110,7 +2110,7 @@ func prepareTypedChange(ctx *PrepareContext, typ string, payload json.RawMessage
 		}
 		d.SourceInterface = strings.TrimSpace(d.SourceInterface)
 		if !interfaceNamePattern.MatchString(d.SourceInterface) {
-			return nil, validationError("输入参数无效：sourceInterface。")
+			return nil, validationError("源接口格式无效。")
 		}
 		foundIface := false
 		for _, iface := range ctx.Interfaces {
@@ -2124,21 +2124,21 @@ func prepareTypedChange(ctx *PrepareContext, typ string, payload json.RawMessage
 		}
 		d.Description = strings.TrimSpace(d.Description)
 		if runeLen(d.Description) > 60 || hasControl(d.Description) {
-			return nil, validationError("PPPoE 会话说明必须为最多 60 个字符的单行文本。")
+			return nil, validationError("会话说明须为单行、最多 60 个字符。")
 		}
 		if !validSecretName(d.UsernameSecret) || !validSecretName(d.PasswordSecret) || d.UsernameSecret == d.PasswordSecret {
-			return nil, validationError("用户名与密码必须引用两个不同的 Vault 密钥名称（小写字母开头，仅小写字母/数字/下划线）。")
+			return nil, validationError("用户名与密码须使用两个不同的 Vault 密钥（小写字母开头，仅小写字母、数字、下划线）。")
 		}
 		if ctx.HasSecret == nil {
-			return nil, NewAppError(503, "VAULT_UNAVAILABLE", "创建会话需要可用的加密 Vault，当前无法验证凭据引用。")
+			return nil, NewAppError(503, "VAULT_UNAVAILABLE", "创建会话需要可用的 Vault。")
 		}
 		for _, ref := range []string{d.UsernameSecret, d.PasswordSecret} {
 			ok, err := ctx.HasSecret(ref)
 			if err != nil {
-				return nil, NewAppError(503, "VAULT_UNAVAILABLE", "无法读取加密 Vault 验证凭据引用。")
+				return nil, NewAppError(503, "VAULT_UNAVAILABLE", "无法读取 Vault 密钥引用。")
 			}
 			if !ok {
-				return nil, validationError("Vault 中不存在密钥引用：%s。", ref)
+				return nil, validationError("Vault 中不存在密钥：%s。", ref)
 			}
 		}
 		for _, item := range []struct {
@@ -2146,11 +2146,11 @@ func prepareTypedChange(ctx *PrepareContext, typ string, payload json.RawMessage
 			min int
 		}{{d.MTU, 576}, {d.MRU, 576}} {
 			if item.v != nil && (*item.v < item.min || *item.v > 9000) {
-				return nil, validationError("PPPoE MTU/MRU 必须在 576–9000 之间。")
+				return nil, validationError("MTU/MRU 须在 576–9000 之间。")
 			}
 		}
 		if d.MTU != nil && d.MRU != nil && *d.MRU > *d.MTU {
-			return nil, validationError("PPPoE MRU 不得大于 MTU。")
+			return nil, validationError("MRU 不得大于 MTU。")
 		}
 		payloadOut := PPPoeSessionCreatePayload{Name: d.Name, Description: d.Description, SourceInterface: d.SourceInterface, UsernameSecret: d.UsernameSecret, PasswordSecret: d.PasswordSecret, MTU: d.MTU, MRU: d.MRU}
 		redacted, err := pppoeCreateOps(payloadOut, "${SECRET:"+d.UsernameSecret+"}", "${SECRET:"+d.PasswordSecret+"}")
@@ -2159,7 +2159,7 @@ func prepareTypedChange(ctx *PrepareContext, typ string, payload json.RawMessage
 		}
 		// Only redacted placeholder operations are persisted for count/preview;
 		// GuardBackend/DirectBackend recompute and resolve secrets at apply time.
-		prepared := &PreparedChange{Kind: ActPPPoeSessionCreate, Action: NewAction(ActPPPoeSessionCreate, payloadOut), Operations: redacted, Risk: "medium", Title: "新建 PPPoE 会话 " + d.Name, Summary: "禁用状态 · Vault 凭据引用 · " + d.SourceInterface, Diff: strings.Join(pppoeCreateDiff(payloadOut), "\n")}
+		prepared := &PreparedChange{Kind: ActPPPoeSessionCreate, Action: NewAction(ActPPPoeSessionCreate, payloadOut), Operations: redacted, Risk: "medium", Title: "新建 PPPoE 会话 " + d.Name, Summary: "禁用状态 · " + d.SourceInterface, Diff: strings.Join(pppoeCreateDiff(payloadOut), "\n")}
 		return prepared, nil
 
 	case ActPPPoeSessionEdit:
@@ -2182,18 +2182,18 @@ func prepareTypedChange(ctx *PrepareContext, typ string, payload json.RawMessage
 			}
 		}
 		if existing == nil {
-			return nil, Errorf(404, "NOT_FOUND", "运行配置中未找到 PPPoE 会话 %s；当前仅支持修改已有会话。", d.Name)
+			return nil, Errorf(404, "NOT_FOUND", "未找到 PPPoE 会话 %s。", d.Name)
 		}
 		if d.MTU != nil && existing.MRU != nil && *d.MTU < *existing.MRU {
-			return nil, validationError("PPPoE MTU %d 不能小于会话已配置的 MRU %d；当前窄写入不修改 MRU，请保留满足 MTU ≥ MRU 的配置或先在 VyOS 中调整。", *d.MTU, *existing.MRU)
+			return nil, validationError("PPPoE MTU %d 不能小于已配置的 MRU %d；本操作不修改 MRU，请保持 MTU ≥ MRU 或在 VyOS 中调整。", *d.MTU, *existing.MRU)
 		}
 		if !intPtrEqual(d.MTU, existing.MTU) && existing.Enabled && d.Enabled {
-			return nil, validationError("PPPoE 会话 %s 当前已启用：生产 VyOS 不会因 MTU/MRU 变更重启 pppd，在线改 MTU 可能造成 MTU/MRU 不一致与持续丢包。请先在同一受控变更中禁用会话再改 MTU（或仅在禁用会话上调整），本控制台不支持在线改 MTU。", d.Name)
+			return nil, validationError("PPPoE 会话 %s 已启用，不支持在线改 MTU（可能导致 MTU/MRU 不一致与持续丢包）；请先在同一变更中禁用再修改。", d.Name)
 		}
 		next := PPPoeSessionSettings{Name: d.Name, Description: d.Description, Enabled: d.Enabled, MTU: d.MTU, MRU: existing.MRU}
 		previous := *existing
 		if next.Description == previous.Description && next.Enabled == previous.Enabled && intPtrEqual(next.MTU, previous.MTU) {
-			return nil, Errorf(409, "NO_CHANGE", "PPPoE 会话 %s 的说明、MTU 与启用状态均未变化。", d.Name)
+			return nil, Errorf(409, "NO_CHANGE", "PPPoE 会话 %s 没有变化。", d.Name)
 		}
 		if _, err := pppoeSessionOps(next, previous); err != nil {
 			return nil, err

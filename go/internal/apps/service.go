@@ -213,7 +213,7 @@ func (c *AppCenter) deriveInstalled(containersList []containers.DockerContainer)
 			Version:       "unknown",
 			Icon:          "box",
 			Category:      "utility",
-			Description:   "该应用由本机容器管理，当前没有匹配的声明式模板。",
+			Description:   "由本机容器管理，无匹配模板。",
 			ContainerID:   container.ID,
 			ContainerName: container.Name,
 			Status:        container.State,
@@ -355,7 +355,7 @@ func (c *AppCenter) GetContainers(ctx context.Context) (containers.DockerData, e
 func validateBindIP(raw string) (string, error) {
 	value := strings.TrimSpace(raw)
 	invalid := func() error {
-		return model.NewAppError(400, "VALIDATION_ERROR", "监听地址 bindIp 必须是有效的单播 IPv4 地址，例如 127.0.0.1、10.0.0.10 或 0.0.0.0（全部网口）；不支持组播、保留段、广播及 IPv6 地址。")
+		return model.NewAppError(400, "VALIDATION_ERROR", "监听地址须为单播 IPv4，如 127.0.0.1、10.0.0.10、0.0.0.0（全部网口）；不支持组播、保留段、广播和 IPv6。")
 	}
 	if strings.Contains(value, ":") {
 		return "", invalid()
@@ -398,14 +398,14 @@ type validatedInstall struct {
 
 func (c *AppCenter) validateInstall(input InstallInput) (validatedInstall, error) {
 	if !slugRe.MatchString(input.TemplateID) {
-		return validatedInstall{}, model.NewAppError(400, "VALIDATION_ERROR", "模板标识格式无效。")
+		return validatedInstall{}, model.NewAppError(400, "VALIDATION_ERROR", "模板标识无效。")
 	}
 	if !slugRe.MatchString(input.InstanceName) || strings.HasSuffix(input.InstanceName, "-") {
-		return validatedInstall{}, model.NewAppError(400, "VALIDATION_ERROR", "实例标识须为小写字母开头，仅含小写字母、数字、短横线，长度 2–24。")
+		return validatedInstall{}, model.NewAppError(400, "VALIDATION_ERROR", "实例标识须以小写字母开头，仅含小写字母、数字、短横线，长度 2–24。")
 	}
 	loaded, ok := c.template(input.TemplateID)
 	if !ok {
-		return validatedInstall{}, model.NewAppError(404, "APP_TEMPLATE_NOT_FOUND", "应用模板不存在或未加载。")
+		return validatedInstall{}, model.NewAppError(404, "APP_TEMPLATE_NOT_FOUND", "应用模板不存在。")
 	}
 	manifest := loaded.Manifest
 	bindRaw := c.cfg.DefaultBindIP
@@ -413,7 +413,7 @@ func (c *AppCenter) validateInstall(input InstallInput) (validatedInstall, error
 		bindRaw = *input.BindIP
 	}
 	if input.BindIP != nil && utf8.RuneCountInString(strings.TrimSpace(*input.BindIP)) > 15 {
-		return validatedInstall{}, model.NewAppError(400, "VALIDATION_ERROR", "监听地址 bindIp 必须是有效的单播 IPv4 地址，例如 127.0.0.1、10.0.0.10 或 0.0.0.0（全部网口）；不支持组播、保留段、广播及 IPv6 地址。")
+		return validatedInstall{}, model.NewAppError(400, "VALIDATION_ERROR", "监听地址须为单播 IPv4，如 127.0.0.1、10.0.0.10、0.0.0.0（全部网口）；不支持组播、保留段、广播和 IPv6。")
 	}
 	bindIP, err := validateBindIP(bindRaw)
 	if err != nil {
@@ -435,7 +435,7 @@ func (c *AppCenter) validateInstall(input InstallInput) (validatedInstall, error
 			return validatedInstall{}, model.NewAppError(400, "VALIDATION_ERROR", fmt.Sprintf("模板未声明环境变量 %s。", key))
 		}
 		if utf8.RuneCountInString(supplied[key]) > 512 {
-			return validatedInstall{}, model.NewAppError(400, "VALIDATION_ERROR", "环境变量设置值不能超过 512 个字符。")
+			return validatedInstall{}, model.NewAppError(400, "VALIDATION_ERROR", "环境变量值最长 512 字符。")
 		}
 	}
 	env := map[string]string{}
@@ -456,7 +456,7 @@ func (c *AppCenter) validateInstall(input InstallInput) (validatedInstall, error
 			continue
 		}
 		if strings.ContainsRune(value, 0) {
-			return validatedInstall{}, model.NewAppError(400, "VALIDATION_ERROR", fmt.Sprintf("%s 包含非法字符。", field.Label))
+			return validatedInstall{}, model.NewAppError(400, "VALIDATION_ERROR", fmt.Sprintf("%s 含非法字符。", field.Label))
 		}
 		switch field.Type {
 		case "select":
@@ -468,7 +468,7 @@ func (c *AppCenter) validateInstall(input InstallInput) (validatedInstall, error
 				}
 			}
 			if !allowed {
-				return validatedInstall{}, model.NewAppError(400, "VALIDATION_ERROR", fmt.Sprintf("%s 的取值不在允许列表中。", field.Label))
+				return validatedInstall{}, model.NewAppError(400, "VALIDATION_ERROR", fmt.Sprintf("%s 不在可选范围内。", field.Label))
 			}
 		case "number":
 			if utf8.RuneCountInString(value) > 32 || !numberValueRe.MatchString(value) {
@@ -501,7 +501,7 @@ func (c *AppCenter) validateInstall(input InstallInput) (validatedInstall, error
 	for _, port := range manifest.Ports {
 		if override, ok := input.Ports[port.Name]; ok {
 			if override < 1 || override > 65535 {
-				return validatedInstall{}, model.NewAppError(400, "VALIDATION_ERROR", fmt.Sprintf("端口 %s 的主机端口必须在 1–65535 之间。", port.Name))
+				return validatedInstall{}, model.NewAppError(400, "VALIDATION_ERROR", fmt.Sprintf("%s 的主机端口须在 1–65535 之间。", port.Name))
 			}
 			port.HostPort = override
 		}
@@ -511,7 +511,7 @@ func (c *AppCenter) validateInstall(input InstallInput) (validatedInstall, error
 	for _, port := range ports {
 		binding := fmt.Sprintf("%s:%d", port.Protocol, port.HostPort)
 		if bindings[binding] {
-			return validatedInstall{}, model.NewAppError(400, "APP_PORT_CONFLICT", fmt.Sprintf("同一应用的多个端口不能同时绑定主机 %d/%s。", port.HostPort, port.Protocol))
+			return validatedInstall{}, model.NewAppError(400, "APP_PORT_CONFLICT", fmt.Sprintf("多个端口不能同时绑定主机 %d/%s。", port.HostPort, port.Protocol))
 		}
 		bindings[binding] = true
 	}
@@ -536,24 +536,24 @@ func (c *AppCenter) Install(ctx context.Context, input InstallInput) (containers
 		return containers.InstalledApp{}, err
 	}
 	if !snapshot.Engine.Available {
-		return containers.InstalledApp{}, model.NewAppError(503, "CONTAINER_ENGINE_UNAVAILABLE", "容器引擎当前不可用，无法安装应用。")
+		return containers.InstalledApp{}, model.NewAppError(503, "CONTAINER_ENGINE_UNAVAILABLE", "引擎不可用，无法安装应用。")
 	}
 	containerName := "vantage-" + instanceName
 	for _, existing := range snapshot.Containers {
 		if existing.Labels["vantage.instance"] == instanceName || existing.Name == containerName {
-			return containers.InstalledApp{}, model.NewAppError(409, "APP_INSTANCE_EXISTS", fmt.Sprintf("实例标识 %s 已被使用，请换一个名称。", instanceName))
+			return containers.InstalledApp{}, model.NewAppError(409, "APP_INSTANCE_EXISTS", fmt.Sprintf("实例标识 %s 已被使用，请更换。", instanceName))
 		}
 	}
 	for _, existing := range snapshot.Containers {
 		if existing.State == containers.StateRemoving {
-			return containers.InstalledApp{}, model.NewAppError(409, "CONTAINER_BUSY", "有容器正在移除，请稍后重试。")
+			return containers.InstalledApp{}, model.NewAppError(409, "CONTAINER_BUSY", "有容器正在移除，请稍后再试。")
 		}
 	}
 	for _, port := range ports {
 		for _, existing := range snapshot.Containers {
 			for _, bound := range existing.Ports {
 				if bound.HostPort == port.HostPort && bound.Protocol == port.Protocol {
-					return containers.InstalledApp{}, model.NewAppError(409, "APP_PORT_CONFLICT", fmt.Sprintf("主机端口 %d/%s 已被容器 %s 占用（即使已停止也会保留端口映射）。", port.HostPort, port.Protocol, existing.Name))
+					return containers.InstalledApp{}, model.NewAppError(409, "APP_PORT_CONFLICT", fmt.Sprintf("主机端口 %d/%s 已被容器 %s 占用（停止后仍保留映射）。", port.HostPort, port.Protocol, existing.Name))
 				}
 			}
 		}
@@ -564,7 +564,7 @@ func (c *AppCenter) Install(ctx context.Context, input InstallInput) (containers
 	for _, volume := range manifest.Volumes {
 		name := "vantage-" + instanceName + "-" + volume.Name
 		if !networkNameRe.MatchString(name) {
-			return containers.InstalledApp{}, model.NewAppError(400, "VALIDATION_ERROR", fmt.Sprintf("存储卷名称 %s 超过 Docker/Podman 命名长度限制，请缩短实例标识。", name))
+			return containers.InstalledApp{}, model.NewAppError(400, "VALIDATION_ERROR", fmt.Sprintf("存储卷名称 %s 过长，请缩短实例标识。", name))
 		}
 		volumeBindings = append(volumeBindings, containers.VolumeMount{Name: name, MountPath: volume.ContainerPath})
 		volumeLabels["vantage.volume."+volume.Name] = name
@@ -627,7 +627,7 @@ func (c *AppCenter) Install(ctx context.Context, input InstallInput) (containers
 			return app, nil
 		}
 	}
-	return containers.InstalledApp{}, model.NewAppError(502, "APP_STATE_MISMATCH", "容器已创建，但未能在引擎状态中找到它，请刷新容器列表。")
+	return containers.InstalledApp{}, model.NewAppError(502, "APP_STATE_MISMATCH", "容器已创建，但未在引擎状态中找到；请刷新后重试。")
 }
 
 func (c *AppCenter) requireInstalled(ctx context.Context, id string) (containers.InstalledApp, error) {
@@ -752,7 +752,7 @@ var volumeNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$`)
 // Logs returns recent container logs for an App Center or Compose container reference.
 func (c *AppCenter) Logs(ctx context.Context, reference string, tail int) (containers.ContainerLogs, error) {
 	if !containerRefRe.MatchString(reference) {
-		return containers.ContainerLogs{}, model.NewAppError(400, "VALIDATION_ERROR", "容器引用格式无效。")
+		return containers.ContainerLogs{}, model.NewAppError(400, "VALIDATION_ERROR", "容器引用无效。")
 	}
 	return c.backend.Logs(ctx, reference, tail)
 }
@@ -760,7 +760,7 @@ func (c *AppCenter) Logs(ctx context.Context, reference string, tail int) (conta
 // ContainerAction runs start/stop/restart directly against any container reference.
 func (c *AppCenter) ContainerAction(ctx context.Context, reference, action string) (containers.DockerContainer, error) {
 	if !containerRefRe.MatchString(reference) {
-		return containers.DockerContainer{}, model.NewAppError(400, "VALIDATION_ERROR", "容器引用格式无效。")
+		return containers.DockerContainer{}, model.NewAppError(400, "VALIDATION_ERROR", "容器引用无效。")
 	}
 	switch action {
 	case "start":
@@ -779,7 +779,7 @@ func (c *AppCenter) RemoveContainer(ctx context.Context, reference string, remov
 	c.opMu.Lock()
 	defer c.opMu.Unlock()
 	if !containerRefRe.MatchString(reference) {
-		return containers.RemovedContainer{}, model.NewAppError(400, "VALIDATION_ERROR", "容器引用格式无效。")
+		return containers.RemovedContainer{}, model.NewAppError(400, "VALIDATION_ERROR", "容器引用无效。")
 	}
 	snapshot, err := c.backend.Snapshot(ctx)
 	if err != nil {
@@ -813,7 +813,7 @@ func (c *AppCenter) RemoveContainer(ctx context.Context, reference string, remov
 // RemoveImage deletes an unused image by id or reference.
 func (c *AppCenter) RemoveImage(ctx context.Context, reference string) (containers.RemovedImage, error) {
 	if !imageRefRe.MatchString(reference) {
-		return containers.RemovedImage{}, model.NewAppError(400, "VALIDATION_ERROR", "镜像引用格式无效。")
+		return containers.RemovedImage{}, model.NewAppError(400, "VALIDATION_ERROR", "镜像引用无效。")
 	}
 	return c.backend.RemoveImage(ctx, reference)
 }
@@ -853,12 +853,12 @@ func normalizeIPv4CIDR(raw string) (string, error) {
 	text := strings.TrimSpace(raw)
 	parts := strings.Split(text, "/")
 	if len(parts) != 2 {
-		return "", model.NewAppError(400, "VALIDATION_ERROR", "网络子网必须是有效的 IPv4 CIDR，例如 172.30.0.0/24。")
+		return "", model.NewAppError(400, "VALIDATION_ERROR", "子网须为 IPv4 CIDR，如 172.30.0.0/24。")
 	}
 	ip, prefixText := parts[0], parts[1]
 	host, ok := ipv4ToInt(ip)
 	if !ok {
-		return "", model.NewAppError(400, "VALIDATION_ERROR", "网络子网必须是有效的 IPv4 CIDR，例如 172.30.0.0/24。")
+		return "", model.NewAppError(400, "VALIDATION_ERROR", "子网须为 IPv4 CIDR，如 172.30.0.0/24。")
 	}
 	digitOK := len(prefixText) >= 1 && len(prefixText) <= 2
 	for _, ch := range prefixText {
@@ -867,15 +867,15 @@ func normalizeIPv4CIDR(raw string) (string, error) {
 		}
 	}
 	if !digitOK {
-		return "", model.NewAppError(400, "VALIDATION_ERROR", "网络前缀长度须在 /8 到 /30 之间。")
+		return "", model.NewAppError(400, "VALIDATION_ERROR", "网络前缀长度须为 /8–/30。")
 	}
 	prefix, _ := strconv.Atoi(prefixText)
 	if prefix < 8 || prefix > 30 {
-		return "", model.NewAppError(400, "VALIDATION_ERROR", "网络前缀长度须在 /8 到 /30 之间。")
+		return "", model.NewAppError(400, "VALIDATION_ERROR", "网络前缀长度须为 /8–/30。")
 	}
 	mask := uint32(0xffffffff) << (32 - prefix)
 	if host&mask != host {
-		return "", model.NewAppError(400, "VALIDATION_ERROR", "子网地址必须对齐网络前缀（主机位应为 0）。")
+		return "", model.NewAppError(400, "VALIDATION_ERROR", "子网地址必须对齐网络前缀（主机位为 0）。")
 	}
 	return ip + "/" + prefixText, nil
 }
@@ -883,7 +883,7 @@ func normalizeIPv4CIDR(raw string) (string, error) {
 func normalizeGateway(raw, subnet string) (string, error) {
 	gateway, ok := ipv4ToInt(raw)
 	if !ok {
-		return "", model.NewAppError(400, "VALIDATION_ERROR", "网关必须是有效的 IPv4 地址。")
+		return "", model.NewAppError(400, "VALIDATION_ERROR", "网关须为有效的 IPv4 地址。")
 	}
 	parts := strings.Split(subnet, "/")
 	if len(parts) != 2 {
@@ -907,7 +907,7 @@ func (c *AppCenter) CreateNetwork(ctx context.Context, input NetworkInput) (cont
 		return containers.DockerNetwork{}, model.NewAppError(400, "VALIDATION_ERROR", "网络名称格式无效。")
 	}
 	if utf8.RuneCountInString(input.Subnet) > 40 || utf8.RuneCountInString(input.Gateway) > 40 {
-		return containers.DockerNetwork{}, model.NewAppError(400, "VALIDATION_ERROR", "网络子网或网关过长。")
+		return containers.DockerNetwork{}, model.NewAppError(400, "VALIDATION_ERROR", "子网或网关过长。")
 	}
 	spec := containers.NetworkSpec{Name: input.Name, Internal: input.Internal}
 	if input.Subnet != "" {
@@ -933,7 +933,7 @@ func (c *AppCenter) CreateNetwork(ctx context.Context, input NetworkInput) (cont
 // RemoveNetwork removes a non-builtin, unused network.
 func (c *AppCenter) RemoveNetwork(ctx context.Context, reference string) (containers.RemovedNetwork, error) {
 	if !containerRefRe.MatchString(reference) {
-		return containers.RemovedNetwork{}, model.NewAppError(400, "VALIDATION_ERROR", "网络引用格式无效。")
+		return containers.RemovedNetwork{}, model.NewAppError(400, "VALIDATION_ERROR", "网络引用无效。")
 	}
 	return c.backend.RemoveNetwork(ctx, reference)
 }
@@ -941,7 +941,7 @@ func (c *AppCenter) RemoveNetwork(ctx context.Context, reference string) (contai
 // CreateVolume creates a named volume.
 func (c *AppCenter) CreateVolume(ctx context.Context, input VolumeInput) (containers.DockerVolume, error) {
 	if !networkNameRe.MatchString(input.Name) {
-		return containers.DockerVolume{}, model.NewAppError(400, "VALIDATION_ERROR", "存储卷名称格式无效。")
+		return containers.DockerVolume{}, model.NewAppError(400, "VALIDATION_ERROR", "存储卷名称无效。")
 	}
 	return c.backend.CreateVolume(ctx, input.Name)
 }
@@ -949,7 +949,7 @@ func (c *AppCenter) CreateVolume(ctx context.Context, input VolumeInput) (contai
 // RemoveVolume deletes an unused named volume.
 func (c *AppCenter) RemoveVolume(ctx context.Context, name string) (containers.RemovedVolume, error) {
 	if !volumeNameRe.MatchString(name) {
-		return containers.RemovedVolume{}, model.NewAppError(400, "VALIDATION_ERROR", "存储卷名称格式无效。")
+		return containers.RemovedVolume{}, model.NewAppError(400, "VALIDATION_ERROR", "存储卷名称无效。")
 	}
 	return c.backend.RemoveVolume(ctx, name)
 }

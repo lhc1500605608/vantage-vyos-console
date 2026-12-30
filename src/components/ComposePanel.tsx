@@ -93,21 +93,21 @@ function serviceHealthMeta(state: ServiceState, health: ContainerHealth): { labe
   if (state === 'running') {
     switch (health) {
       case 'healthy':
-        return { label: '健康', tone: 'success', title: '引擎健康检查通过' };
+        return { label: '健康', tone: 'success', title: '健康检查通过' };
       case 'unhealthy':
-        return { label: '健康检查异常', tone: 'danger', title: '容器正在运行，但引擎健康检查未通过' };
+        return { label: '健康检查异常', tone: 'danger', title: '健康检查未通过' };
       case 'starting':
-        return { label: '健康检查中', tone: 'info', title: '容器已启动，健康检查尚在预热或等待首次结果' };
+        return { label: '健康检查中', tone: 'info', title: '等待首次健康检查结果' };
       case 'none':
-        return { label: '在线运行', tone: 'neutral', title: '容器正在运行，未配置健康检查' };
+        return { label: '在线运行', tone: 'neutral', title: '未配置健康检查' };
       default:
-        return { label: '在线运行', tone: 'neutral', title: '容器正在运行，引擎未报告健康检查状态' };
+        return { label: '在线运行', tone: 'neutral', title: '引擎未报告健康检查状态' };
     }
   }
-  if (state === 'missing') return { label: '无容器', tone: 'neutral', title: '服务容器不存在，无法判断在线与健康状态' };
-  if (state === 'restarting') return { label: '离线', tone: 'neutral', title: '容器正在重启，服务暂不可用' };
-  if (state === 'paused') return { label: '离线', tone: 'neutral', title: '容器已暂停，服务暂不可用' };
-  return { label: '离线', tone: 'neutral', title: '服务容器当前未在运行' };
+  if (state === 'missing') return { label: '无容器', tone: 'neutral', title: '服务容器不存在' };
+  if (state === 'restarting') return { label: '离线', tone: 'neutral', title: '正在重启，暂不可用' };
+  if (state === 'paused') return { label: '离线', tone: 'neutral', title: '已暂停，暂不可用' };
+  return { label: '离线', tone: 'neutral', title: '服务容器未在运行' };
 }
 
 function formatCpuPercent(value: number | null | undefined): string {
@@ -124,7 +124,7 @@ function shortImage(image: string): string {
 function stackNameError(name: string): string | null {
   if (!name) return '请填写栈名称。';
   if (name.length < 2 || name.length > 20 || name.endsWith('-') || !/^[a-z][a-z0-9-]{1,19}$/.test(name)) {
-    return '栈名称须以小写字母开头，仅含小写字母、数字和短横线，长度 2–20，不能以短横线结尾。';
+    return '小写字母开头，仅含小写字母、数字、短横线，长度 2–20，不以短横线结尾。';
   }
   return null;
 }
@@ -201,7 +201,7 @@ export function ComposePanel({ onCountChange, actionSlot }: ComposePanelProps) {
       });
       const removedCount = result.volumesRemoved?.length ?? 0;
       if (remove && removedCount === 0) {
-        toast.success(`已下线 Compose 栈“${target.name}”；未删除任何命名卷（可能不存在或仍被占用）。`, '下线成功');
+        toast.success(`已下线 Compose 栈“${target.name}”，未删除命名卷（可能不存在或占用中）。`, '下线成功');
       } else if (remove) {
         toast.success(`已下线 Compose 栈“${target.name}”，并删除 ${removedCount} 个命名卷。`, '下线成功');
       } else {
@@ -291,7 +291,7 @@ export function ComposePanel({ onCountChange, actionSlot }: ComposePanelProps) {
     const nameError = stackNameError(name);
     if (nameError) return { name, yaml: composeYaml, error: nameError };
     if (!composeYaml.trim()) return { name, yaml: composeYaml, error: '请填写 Compose YAML。' };
-    if (description.trim().length > 160) return { name, yaml: composeYaml, error: '栈描述不能超过 160 个字符。' };
+    if (description.trim().length > 160) return { name, yaml: composeYaml, error: '栈说明不能超过 160 个字符。' };
     return { name, yaml: composeYaml, error: null };
   };
 
@@ -419,7 +419,7 @@ export function ComposePanel({ onCountChange, actionSlot }: ComposePanelProps) {
             className="btn btn-primary btn-sm"
             onClick={openDeploy}
             disabled={!engineReady || loading}
-            title={!engineReady ? '容器引擎不可用，暂时无法部署 Compose 栈' : '新建并部署 Compose 栈'}
+            title={!engineReady ? '引擎不可用，无法部署 Compose 栈' : '部署新的 Compose 栈'}
           >
             <Plus size={15} /> 部署 Compose 栈
           </button>
@@ -428,17 +428,17 @@ export function ComposePanel({ onCountChange, actionSlot }: ComposePanelProps) {
       )}
 
       {!canReadYaml && (
-        <p className="compose-permission-note">当前账号不可读取原始 YAML，仅显示栈摘要。</p>
+        <p className="compose-permission-note">当前账号无权读取原始 YAML，仅显示栈摘要。</p>
       )}
 
-      {loading && !data && <LoadingState label="正在读取 Compose 栈…" rows={3} />}
+      {loading && !data && <LoadingState label="正在加载 Compose 栈…" rows={3} />}
       {error && !data && <ErrorState message={error} onRetry={refetch} />}
 
       {data && (
         <>
           {error && (
             <Notice tone="warning" compact title="刷新 Compose 栈失败">
-              {error} 当前显示的是上次读取的数据。
+              {error} 当前为上次读取的数据。
             </Notice>
           )}
 
@@ -458,17 +458,17 @@ export function ComposePanel({ onCountChange, actionSlot }: ComposePanelProps) {
                 icon={Boxes}
                 title="还没有 Compose 栈"
                 description={canDeploy
-                  ? '从示例模板开始，部署由多个容器组成的服务栈。'
+                  ? '从示例模板开始部署。'
                   : canOperate
-                    ? '已有栈可在此启停与查看日志；新建、编辑与下线需要部署权限。'
-                    : '当前账号没有部署或操作 Compose 栈的权限。'}
+                    ? '新建、编辑与下线需要部署权限。'
+                    : '当前账号无 Compose 栈权限。'}
                 action={canDeploy ? (
                   <button
                     type="button"
                     className="btn btn-primary btn-sm"
                     onClick={openDeploy}
                     disabled={!engineReady}
-                    title={!engineReady ? '容器引擎不可用，暂时无法部署 Compose 栈' : '新建并部署 Compose 栈'}
+                    title={!engineReady ? '引擎不可用，无法部署 Compose 栈' : '部署新的 Compose 栈'}
                   >
                     <Plus size={15} /> 部署第一个 Compose 栈
                   </button>
@@ -485,7 +485,7 @@ export function ComposePanel({ onCountChange, actionSlot }: ComposePanelProps) {
                 const hasNonRunning = stack.services.some((service) => service.state !== 'running');
                 const hasRunning = stack.services.some((service) => service.state === 'running');
                 const hasContainers = stack.services.some((service) => service.containerId !== null);
-                const actionTitle = (idleTitle: string) => busyKey ? '正在执行栈操作，请稍候…' : !engineReady ? '容器引擎不可用，暂时无法操作 Compose 栈' : idleTitle;
+                const actionTitle = (idleTitle: string) => busyKey ? '正在操作…' : !engineReady ? '引擎不可用，无法操作' : idleTitle;
                 return (
                   <article className="card compose-card" key={stack.name} data-stack={stack.name}>
                     <header className="compose-card-head">
@@ -505,13 +505,13 @@ export function ComposePanel({ onCountChange, actionSlot }: ComposePanelProps) {
                     </header>
 
                     {stack.lastError && (
-                      <Notice tone="danger" compact title="最近一次操作未完全成功">
+                      <Notice tone="danger" compact title="上次操作未完全成功">
                         {stack.lastError}
                       </Notice>
                     )}
 
                     {stack.services.length === 0 ? (
-                      <div className="compose-no-services">无法从当前定义解析出服务，请编辑并重新部署该栈。</div>
+                      <div className="compose-no-services">未解析出服务，请编辑并重新部署。</div>
                     ) : (
                       <div className="table-wrap compose-svc-wrap">
                         <table className="data-table compose-svc-table" aria-label={`${stack.name} 的服务`}>
@@ -606,7 +606,7 @@ export function ComposePanel({ onCountChange, actionSlot }: ComposePanelProps) {
                       <div className="compose-resource-row">
                         <span className="compose-resource-label"><HardDrive size={12} aria-hidden="true" /> 命名卷</span>
                         {stack.volumes.length > 0 ? (
-                          <div className="ctr-chips">{stack.volumes.map((volume) => <code key={volume} className="ctr-chip mono" title={`${volume} · 下线时默认保留`}>{volume}</code>)}</div>
+                          <div className="ctr-chips">{stack.volumes.map((volume) => <code key={volume} className="ctr-chip mono" title={`${volume} · 下线默认保留`}>{volume}</code>)}</div>
                         ) : (
                           <span className="ctr-muted">无命名卷</span>
                         )}
@@ -621,7 +621,7 @@ export function ComposePanel({ onCountChange, actionSlot }: ComposePanelProps) {
                             className="btn btn-ghost btn-xs compose-action-btn compose-action-start"
                             onClick={() => void runStackAction(stack, 'start')}
                             disabled={locked}
-                            title={actionTitle('启动栈内未运行的服务')}
+                            title={actionTitle('启动未运行的服务')}
                           >
                             {busy === 'start' ? <Spinner size={13} /> : <Play size={13} />} 启动
                           </button>
@@ -632,7 +632,7 @@ export function ComposePanel({ onCountChange, actionSlot }: ComposePanelProps) {
                             className="btn btn-ghost btn-xs compose-action-btn"
                             onClick={() => void runStackAction(stack, 'stop')}
                             disabled={locked}
-                            title={actionTitle('停止栈内所有运行中的服务')}
+                            title={actionTitle('停止所有运行中的服务')}
                           >
                             {busy === 'stop' ? <Spinner size={13} /> : <Square size={13} />} 停止
                           </button>
@@ -643,7 +643,7 @@ export function ComposePanel({ onCountChange, actionSlot }: ComposePanelProps) {
                             className="btn btn-ghost btn-xs compose-action-btn"
                             onClick={() => void runStackAction(stack, 'restart')}
                             disabled={locked}
-                            title={actionTitle('重启栈内已有容器')}
+                            title={actionTitle('重启已有容器')}
                           >
                             {busy === 'restart' ? <Spinner size={13} /> : <RotateCw size={13} />} 重启
                           </button>
@@ -656,12 +656,12 @@ export function ComposePanel({ onCountChange, actionSlot }: ComposePanelProps) {
                             disabled={locked || stack.composeYaml === null}
                             title={
                               busyKey
-                                ? '正在执行栈操作，请稍候…'
+                                ? '正在操作…'
                                 : !engineReady
-                                  ? '容器引擎不可用，暂时无法编辑或重新部署 Compose 栈'
+                                  ? '引擎不可用，无法编辑或重新部署'
                                   : stack.composeYaml === null
-                                    ? '服务端未返回原始 YAML，暂时无法编辑或重新部署'
-                                    : '编辑 YAML 并重新部署；将重建容器并短暂中断，命名卷保留'
+                                    ? '没有原始 YAML，无法编辑或重新部署'
+                                    : '编辑并重新部署；重建容器会短暂中断，命名卷保留'
                             }
                           >
                             <Pencil size={13} /> 编辑 / 重新部署
@@ -675,8 +675,8 @@ export function ComposePanel({ onCountChange, actionSlot }: ComposePanelProps) {
                             disabled={busyKey || stack.composeYaml === null}
                             title={
                               stack.composeYaml === null
-                                ? '服务端未返回原始 YAML，或当前账号无权读取'
-                                : '只读查看 Compose 原始 YAML；编辑与重新部署需要“部署 Compose 栈”权限'
+                                ? '没有原始 YAML，或无权读取'
+                                : '只读查看原始 YAML；编辑与重新部署需“部署 Compose 栈”权限'
                             }
                           >
                             <FileText size={13} /> 查看 YAML
@@ -687,7 +687,7 @@ export function ComposePanel({ onCountChange, actionSlot }: ComposePanelProps) {
                             type="button"
                             className="btn btn-ghost btn-xs compose-action-btn"
                             disabled
-                            title="需要“读取 Compose 原始 YAML”权限才能查看或编辑已有栈定义；你仍可部署新的 Compose 栈"
+                            title="需要“读取 Compose 原始 YAML”权限；仍可部署新栈"
                           >
                             <Pencil size={13} /> 编辑 / 重新部署
                           </button>
@@ -698,7 +698,7 @@ export function ComposePanel({ onCountChange, actionSlot }: ComposePanelProps) {
                             className="btn btn-ghost btn-xs compose-action-btn compose-action-danger"
                             onClick={() => openDown(stack)}
                             disabled={locked}
-                            title={actionTitle('下线栈：移除容器、网络与 Compose 定义，默认保留命名卷')}
+                            title={actionTitle('下线：移除容器、网络与栈定义，默认保留命名卷')}
                           >
                             <Trash2 size={13} /> 下线
                           </button>
@@ -719,10 +719,10 @@ export function ComposePanel({ onCountChange, actionSlot }: ComposePanelProps) {
         title={editTarget ? (readOnlyEditor ? `查看 Compose 原始 YAML · ${editTarget.name}` : `编辑 Compose 栈 · ${editTarget.name}`) : '部署 Compose 栈'}
         subtitle={
           readOnlyEditor
-            ? '只读：原始 YAML 可能含密钥，编辑与重新部署需要权限。'
+            ? '只读；原始 YAML 可能含密钥，请勿外传。'
             : editTarget
               ? '保存后重新部署；栈名称不可修改。'
-              : '校验通过后部署；仅支持 Compose 安全子集。'
+              : '校验通过后部署；仅支持安全子集。'
         }
         icon={<Boxes size={20} />}
         size="lg"
@@ -750,16 +750,16 @@ export function ComposePanel({ onCountChange, actionSlot }: ComposePanelProps) {
           <div className="compose-examples">
             <div className="compose-examples-head">
               <span><Download size={13} aria-hidden="true" /> 加载示例模板</span>
-              <small>{editTarget ? '载入示例会替换编辑器内容（栈名不变）' : '载入示例会替换 YAML、栈名与说明'}</small>
+              <small>{editTarget ? '会替换当前内容（栈名不变）' : '会替换 YAML、栈名与说明'}</small>
             </div>
             {examplesApi.loading && examples.length === 0 ? (
               <div className="compose-examples-state"><Spinner size={15} /> 正在加载示例…</div>
             ) : examplesApi.error && examples.length === 0 ? (
               <Notice tone="warning" compact action={<button type="button" className="btn btn-secondary btn-sm" onClick={examplesApi.refetch}>重试</button>}>
-                示例模板加载失败：{examplesApi.error}
+                示例加载失败：{examplesApi.error}
               </Notice>
             ) : examples.length === 0 ? (
-              <div className="compose-examples-state">暂无示例模板，可直接在下方编写 YAML。</div>
+              <div className="compose-examples-state">暂无示例，可直接编写 YAML。</div>
             ) : (
               <div className="compose-example-grid">
                 {examples.map((example) => (
@@ -783,13 +783,13 @@ export function ComposePanel({ onCountChange, actionSlot }: ComposePanelProps) {
 
           {editTarget && !readOnlyEditor && (
             <Notice tone="warning" compact title="重新部署会重建容器并短暂中断服务">
-              保存后重建该栈全部容器；命名卷保留，未出现在新 YAML 中的旧服务容器会被移除。
+              命名卷保留；新 YAML 中不存在的旧服务会被移除。
             </Notice>
           )}
 
           {readOnlyEditor && (
             <Notice tone="warning" compact title="只读查看">
-              当前账号无校验、修改或重新部署权限；原始 YAML 可能含密钥，请勿外传。
+              只读；原始 YAML 可能含密钥，请勿外传。
             </Notice>
           )}
 
@@ -809,7 +809,7 @@ export function ComposePanel({ onCountChange, actionSlot }: ComposePanelProps) {
                   spellCheck={false}
                   data-autofocus={editTarget ? undefined : true}
                 />
-                <span className="field-hint">小写字母开头，仅含小写字母、数字、短横线，长度 2–20；创建后不可修改。</span>
+                <span className="field-hint">小写字母开头，仅限小写字母、数字、短横线，长度 2–20；创建后不可修改。</span>
               </label>
               <label className="field">
                 <span className="field-label">栈说明（可选）</span>
@@ -817,7 +817,7 @@ export function ComposePanel({ onCountChange, actionSlot }: ComposePanelProps) {
                   className="input"
                   value={description}
                   onChange={(event) => { setDescription(event.target.value); setFormError(null); }}
-                  placeholder="说明这个栈的用途，最多 160 个字符"
+                  placeholder="用途说明，最多 160 字符"
                   maxLength={160}
                   disabled={editorBusy || readOnlyEditor}
                   autoComplete="off"
@@ -827,7 +827,7 @@ export function ComposePanel({ onCountChange, actionSlot }: ComposePanelProps) {
 
             <div className="compose-editor-block">
               <div className="form-section-label">
-                <FileText size={14} /> Compose YAML <span>仅支持安全子集；校验通过后才能部署</span>
+                <FileText size={14} /> Compose YAML <span>仅支持安全子集，校验通过后部署</span>
               </div>
               <textarea
                 className="input textarea mono compose-editor-textarea"
@@ -855,7 +855,7 @@ export function ComposePanel({ onCountChange, actionSlot }: ComposePanelProps) {
 
             {!readOnlyEditor && (
               <p className="compose-editor-note">
-                仅支持安全子集（services / 命名卷 / bridge 网络），禁止 privileged、host 网络、宿主绑定与 build；栈定义存入 Vantage SQLite，示例密码为占位值，敏感值请改用密钥引用。
+                仅支持 services、命名卷和 bridge 网络；禁止 privileged、host 网络、宿主绑定和 build。敏感值请使用密钥引用。
               </p>
             )}
 
@@ -866,12 +866,12 @@ export function ComposePanel({ onCountChange, actionSlot }: ComposePanelProps) {
                 <code className="mono">{'${SECRET:name}'}</code>
               </div>
               <p>
-                在服务的 <code>environment</code> 值中写 <code>{'${SECRET:db_password}'}</code>（名称 2–64 位，小写字母开头，仅含小写字母、数字、下划线）。部署时由服务端注入实际值，YAML 只保存引用；轮换密钥后需重新部署。
+                在 <code>environment</code> 中写 <code>{'${SECRET:db_password}'}</code>（名称 2–64 位，小写字母开头，仅含小写字母、数字、下划线）。部署时注入实际值，YAML 只存引用；轮换密钥后需重新部署。
               </p>
               <div className="compose-secrets-help-foot">
                 {user?.role === 'admin' ? (
                   <Link to="/admin/secrets" className="compose-secrets-link">
-                    <KeyRound size={13} aria-hidden="true" /> 前往密钥库管理引用
+                    <KeyRound size={13} aria-hidden="true" /> 管理密钥
                   </Link>
                 ) : (
                   <span>创建或轮换密钥请联系管理员。</span>
@@ -926,7 +926,7 @@ export function ComposePanel({ onCountChange, actionSlot }: ComposePanelProps) {
                         <code key={ref} className="ctr-chip mono compose-secret-chip">{'${SECRET:' + ref + '}'}</code>
                       ))}
                     </div>
-                    <p>仅显示引用；密钥值不会下发到浏览器。</p>
+                    <p>仅显示引用，不显示密钥值。</p>
                   </div>
                 )}
                 {validation.warnings.length > 0 && (
@@ -941,7 +941,7 @@ export function ComposePanel({ onCountChange, actionSlot }: ComposePanelProps) {
 
             {validation && !validation.valid && (
               <Notice tone="danger" compact title="Compose 校验未通过">
-                {validation.error ?? 'Compose 定义未通过安全子集校验，请修正后再部署。'}
+                {validation.error ?? '未通过安全子集校验，请修正后再部署。'}
               </Notice>
             )}
 
@@ -955,8 +955,8 @@ export function ComposePanel({ onCountChange, actionSlot }: ComposePanelProps) {
         title={downTarget ? `下线 Compose 栈“${downTarget.name}”？` : '下线 Compose 栈？'}
         description={downTarget ? (
           <>
-            将停止并移除该栈的全部 <strong>{downTarget.totalCount}</strong> 个服务容器与栈内网络，并从 Vantage 移除 Compose 定义。
-            {removeStackVolumes && downTarget.volumes.length > 0 ? ' 栈内命名卷也会一并删除，其中的数据无法恢复。' : ' 默认保留栈内命名卷，便于之后重新部署同名栈时复用。'}
+            将停止并移除 <strong>{downTarget.totalCount}</strong> 个服务容器和栈内网络，并删除栈定义。
+            {removeStackVolumes && downTarget.volumes.length > 0 ? ' 栈内命名卷也会删除，数据无法恢复。' : ' 默认保留栈内命名卷。'}
           </>
         ) : undefined}
         confirmLabel={removeStackVolumes && downTarget && downTarget.volumes.length > 0 ? '下线并删除卷' : '下线并保留卷'}
@@ -976,14 +976,14 @@ export function ComposePanel({ onCountChange, actionSlot }: ComposePanelProps) {
               />
               <span>
                 <strong>同时删除栈内命名卷（不可恢复）</strong>
-                <small>{downTarget.volumes.length > 0 ? '不勾选时只移除容器、网络与 Compose 定义，命名卷继续保留。' : '该栈没有声明命名卷，下线不会删除持久化数据。'}</small>
+                <small>{downTarget.volumes.length > 0 ? '不勾选则保留命名卷。' : '该栈没有命名卷。'}</small>
               </span>
             </label>
             <div className="compose-down-volumes">
               <span>{downTarget.volumes.length > 0 ? '栈内命名卷' : '命名卷'}</span>
               {downTarget.volumes.length > 0 ? downTarget.volumes.map((volume) => (
                 <code key={volume} className={cx('mono', removeStackVolumes && 'is-removing')} title={volume}>{volume}</code>
-              )) : <em>该栈没有声明命名卷</em>}
+              )) : <em>该栈没有命名卷</em>}
             </div>
           </div>
         )}
@@ -993,12 +993,12 @@ export function ComposePanel({ onCountChange, actionSlot }: ComposePanelProps) {
         open={Boolean(logTarget)}
         onClose={closeServiceLogs}
         title={<span className="ctr-modal-title">{logTarget ? `服务日志 · ${logData?.name ?? logTarget.containerName}` : '服务日志'}</span>}
-        subtitle="最近 200 行标准输出 / 标准错误 · 只读纯文本"
+        subtitle="最近 200 行 · 只读"
         icon={<Terminal size={20} />}
         size="lg"
         footer={
           <>
-            <span className="ctr-modal-footnote">日志仅作为纯文本展示，不执行其中任何内容。</span>
+            <span className="ctr-modal-footnote">日志仅作纯文本显示，不会执行。</span>
             <button
               type="button"
               className="btn btn-secondary"
@@ -1026,10 +1026,10 @@ export function ComposePanel({ onCountChange, actionSlot }: ComposePanelProps) {
               </div>
             </div>
             {logData?.truncated && (
-              <Notice tone="info" compact>日志超过 {logData.tail} 行上限，仅显示最后 {logData.lines.length} 行，更早的输出已省略。</Notice>
+              <Notice tone="info" compact>超过 {logData.tail} 行上限，仅显示最后 {logData.lines.length} 行。</Notice>
             )}
-            {logError && logData && <Notice tone="warning" compact>刷新日志失败：{logError}。以下为上次读取的内容。</Notice>}
-            {logLoading && !logData && <div className="ctr-logs-loading" role="status"><Spinner size={17} /> 正在读取最近日志…</div>}
+            {logError && logData && <Notice tone="warning" compact>刷新失败：{logError}。以下为上次内容。</Notice>}
+            {logLoading && !logData && <div className="ctr-logs-loading" role="status"><Spinner size={17} /> 正在加载日志…</div>}
             {logError && !logData && (
               <Notice
                 tone="danger"

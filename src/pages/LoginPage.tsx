@@ -172,7 +172,7 @@ export function LoginPage() {
 
   const handleInvalidChallenge = () => {
     resetMfaState();
-    setError('验证已失效或过期，请重新输入用户名和密码登录。');
+    setError('验证已失效，请重新登录。');
     window.setTimeout(() => usernameRef.current?.focus(), 70);
   };
 
@@ -235,7 +235,7 @@ export function LoginPage() {
     try {
       window.location.assign('/api/auth/oidc/start');
     } catch {
-      setError('无法跳转到单点登录，请稍后重试或使用本地账号。');
+      setError('无法跳转单点登录，请重试或使用本地账号。');
     }
   };
 
@@ -260,12 +260,12 @@ export function LoginPage() {
     event.preventDefault();
     if (!challenge || mfaStage !== 'totp' || totpBusyRef.current || recoveryBusyRef.current || passkeyBusyRef.current) return;
     if (Date.now() >= challenge.expiresAt) {
-      setTotpError('验证已超时，请返回登录重新输入用户名和密码。');
+      setTotpError('验证已超时，请重新登录。');
       return;
     }
     const code = totpCode.trim();
     if (!/^\d{6}$/.test(code)) {
-      setTotpError('请输入身份验证器中的 6 位数字动态码。');
+      setTotpError('请输入 6 位动态码。');
       totpInputRef.current?.focus();
       return;
     }
@@ -295,12 +295,12 @@ export function LoginPage() {
     event.preventDefault();
     if (!challenge || mfaStage !== 'recovery' || totpBusyRef.current || recoveryBusyRef.current || passkeyBusyRef.current) return;
     if (Date.now() >= challenge.expiresAt) {
-      setRecoveryError('验证已超时，请返回登录重新输入用户名和密码。');
+      setRecoveryError('验证已超时，请重新登录。');
       return;
     }
     const code = normalizeRecoveryCodeInput(recoveryCode);
     if (!isCompleteRecoveryCode(code)) {
-      setRecoveryError('请输入完整的 12 位恢复码，格式为 XXXX-XXXX-XXXX。');
+      setRecoveryError('请输入 12 位恢复码（XXXX-XXXX-XXXX）。');
       recoveryInputRef.current?.focus();
       return;
     }
@@ -329,7 +329,7 @@ export function LoginPage() {
   const handlePasskeyVerify = async () => {
     if (!challenge || totpBusyRef.current || recoveryBusyRef.current || passkeyBusyRef.current) return;
     if (Date.now() >= challenge.expiresAt) {
-      setPasskeyError('验证已超时，请返回登录重新输入用户名和密码。');
+      setPasskeyError('验证已超时，请重新登录。');
       return;
     }
     passkeyBusyRef.current = true;
@@ -413,7 +413,7 @@ export function LoginPage() {
             <>
               <form className="login-form" onSubmit={handleSubmit} noValidate>
                 {ssoError && (
-                  <div className="login-error" role="alert">单点登录未完成，请重试或使用本地账号。</div>
+                  <div className="login-error" role="alert">单点登录未完成，请重试或使用本地账号登录。</div>
                 )}
                 <div className="id-field">
                   <label className="id-field-label" htmlFor="login-username">用户名</label>
@@ -428,7 +428,7 @@ export function LoginPage() {
                       name="username"
                       value={username}
                       onChange={(event) => setUsername(event.target.value)}
-                      placeholder="输入管理员用户名"
+                      placeholder="输入用户名"
                       autoComplete="username"
                       spellCheck={false}
                       disabled={Boolean(submitting)}
@@ -446,7 +446,7 @@ export function LoginPage() {
                       name="password"
                       value={password}
                       onChange={(event) => setPassword(event.target.value)}
-                      placeholder="输入登录密码"
+                      placeholder="输入密码"
                       autoComplete="current-password"
                       disabled={Boolean(submitting)}
                     />
@@ -470,7 +470,7 @@ export function LoginPage() {
 
                 <button type="submit" className="id-btn primary id-btn-block login-submit" disabled={Boolean(submitting)}>
                   {submitting === 'form' ? <LoaderCircle size={16} className="identity-spin" aria-hidden="true" /> : <ShieldCheck size={16} aria-hidden="true" />}
-                  {submitting === 'form' ? '正在验证身份…' : '安全登录'}
+                  {submitting === 'form' ? '正在验证…' : '登录'}
                   {!submitting && <ArrowRight size={16} className="login-submit-trail" aria-hidden="true" />}
                 </button>
               </form>
@@ -536,7 +536,7 @@ export function LoginPage() {
             <div className="login-mfa">
               {challengeExpired && (
                 <div className="login-error" role="alert">
-                  验证已超时，请返回登录重新输入用户名和密码。
+                  验证已超时，请重新登录。
                 </div>
               )}
 
@@ -546,11 +546,11 @@ export function LoginPage() {
                     <span className="identity-mfa-intro-icon" aria-hidden="true"><Smartphone size={18} /></span>
                     <div>
                       <strong>身份验证器动态码</strong>
-                      <p>打开身份验证器应用，输入 Vantage 账号当前的 6 位动态码。</p>
+                      <p>打开身份验证器，输入当前 6 位动态码。</p>
                     </div>
                   </div>
                   <div className="id-field">
-                    <label className="id-field-label" htmlFor="login-totp-code">6 位动态验证码</label>
+                    <label className="id-field-label" htmlFor="login-totp-code">6 位动态码</label>
                     <span className="id-input-wrap">
                       <span className="id-input-icon" aria-hidden="true"><KeyRound size={16} /></span>
                       <input
@@ -582,9 +582,9 @@ export function LoginPage() {
                   </div>
                   <p className="login-mfa-hint" id="login-totp-hint">
                     {challengeExpired ? (
-                      <>验证窗口已过期，请返回登录重新输入用户名和密码。</>
+                      <>验证已过期，请重新登录。</>
                     ) : (
-                      <>验证窗口剩余 <strong className="id-mono">{formatCountdown(totpRemaining)}</strong>；动态码每 30 秒刷新，请勿透露给任何人。</>
+                      <>剩余 <strong className="id-mono">{formatCountdown(totpRemaining)}</strong>；动态码每 30 秒刷新，请勿泄露给他人。</>
                     )}
                   </p>
                   {totpError && !challengeExpired && (
@@ -604,7 +604,7 @@ export function LoginPage() {
                     <span className="identity-mfa-intro-icon" aria-hidden="true"><LifeBuoy size={18} /></span>
                     <div>
                       <strong>一次性恢复码</strong>
-                      <p>输入一枚尚未使用的 12 位恢复码，格式为 XXXX-XXXX-XXXX。</p>
+                      <p>输入一枚未使用的 12 位恢复码（XXXX-XXXX-XXXX）。</p>
                     </div>
                   </div>
                   <div className="id-field">
@@ -638,7 +638,7 @@ export function LoginPage() {
                       />
                     </span>
                   </div>
-                  <p className="login-mfa-hint" id="login-recovery-hint">每枚恢复码仅可使用一次，成功登录后立即失效。</p>
+                  <p className="login-mfa-hint" id="login-recovery-hint">每枚恢复码仅可使用一次。</p>
                   {recoveryError && !challengeExpired && (
                     <div className="login-error" role="alert">{recoveryError}</div>
                   )}
@@ -656,7 +656,7 @@ export function LoginPage() {
                     <span className="identity-mfa-intro-icon" aria-hidden="true"><Fingerprint size={18} /></span>
                     <div>
                       <strong>通行密钥验证</strong>
-                      <p>该账号要求使用已注册的通行密钥完成第二步验证，请按浏览器或系统提示操作。</p>
+                      <p>请使用已注册的通行密钥，按浏览器或系统提示完成验证。</p>
                     </div>
                   </div>
                   <button
@@ -719,7 +719,7 @@ export function LoginPage() {
 
           <div className="login-footnote">
             <LockKeyhole size={12} aria-hidden="true" />
-            <span>会话由 HttpOnly Cookie、CSRF 校验与操作审计保护</span>
+            <span>会话受安全 Cookie 保护，操作全程审计</span>
           </div>
         </div>
       </main>

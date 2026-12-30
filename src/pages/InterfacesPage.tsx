@@ -204,8 +204,8 @@ export function InterfacesPage() {
               <Info size={14} aria-hidden="true" />
               <span>
                 {demoModel
-                  ? '演示数据：接口状态与吞吐为示例值，不代表真实设备。'
-                  : '配置（类型、描述、配置地址）来自 VyOS 运行配置；运行状态、实际地址（含动态获取）、速率与收发包/错误/丢包计数来自内核实时观测（hostfacts）。未观测到的值显示「未知」或「未采集」，不会以 0 代替。'}
+                  ? '演示数据，不代表真实设备。'
+                  : '配置来自 VyOS，状态与流量来自实时观测。未观测项显示“未知”或“未采集”。'}
               </span>
             </div>
           )}
@@ -242,7 +242,7 @@ export function InterfacesPage() {
               <EmptyState
                 icon={Cable}
                 title="没有可展示的接口"
-                description="运行配置中没有 ethernet、wireguard 等接口节点，内核中也未观测到网络接口。"
+                description="没有可展示的接口。"
               />
             </div>
           ) : (
@@ -374,7 +374,7 @@ export function InterfacesPage() {
               </>
             ) : (
               <>
-                <span className="drawer-footnote">只读访客无法修改接口配置</span>
+                <span className="drawer-footnote">只读账号不可修改</span>
                 <button type="button" className="btn btn-secondary" onClick={closeInterface}>关闭</button>
               </>
             )
@@ -428,7 +428,7 @@ export function InterfacesPage() {
                         <dt>地址来源</dt>
                         <dd>
                           {selected.addressesSource === 'runtime'
-                            ? '内核实时地址（hostfacts）'
+                            ? '内核实时地址'
                             : selected.addressesSource === 'config'
                               ? 'VyOS 配置地址（运行态未观测或内核无地址）'
                               : '无地址来源'}
@@ -467,7 +467,7 @@ export function InterfacesPage() {
                     <div><dt>内核 MTU</dt><dd>{selected.runtimeMTU === null || selected.runtimeMTU === undefined ? '未观测' : selected.runtimeMTU}</dd></div>
                     <div><dt>内核类型</dt><dd>{selected.kind || '未观测'}</dd></div>
                     <div><dt>桥接/聚合成员关系</dt><dd>{selected.master ? `隶属于 ${selected.master}` : '无'}</dd></div>
-                    <div><dt>运行态可用性</dt><dd>{runtimeFieldsKnown ? '已读取内核接口观测' : '未观测（不推断为不存在）'}</dd></div>
+                    <div><dt>运行态可用性</dt><dd>{runtimeFieldsKnown ? '已观测' : '未观测'}</dd></div>
                   </dl>
                 </section>
               )}
@@ -484,14 +484,14 @@ export function InterfacesPage() {
                   <div><span>入站包数</span><strong>{countOrUnknown(selected.rxPackets)}</strong></div>
                   <div><span>出站包数</span><strong>{countOrUnknown(selected.txPackets)}</strong></div>
                 </div>
-                <p className="iface-counter-note">计数为内核累计值（非速率），未观测时显示「未采集」。</p>
+                <p className="iface-counter-note">内核累计值，非实时速率。</p>
               </section>
 
               <section className="detail-section">
                 <h4>接口描述</h4>
                 {canWrite(user?.role) && (
                   <div className="warn-box" role="note">
-                    <strong>描述不是纯展示字段：</strong>提交后 VyOS 会重新应用该接口脚本。ethernet（尤其 DHCP）可能释放并重新获取地址，导致 SSH/HTTP/业务短暂中断；如果这是唯一管理口，请先准备本地控制台或备用访问。变更风险按接口类型提升为 medium/high，应用后需在 guardd 时限内确认，否则会自动回滚（回滚本身也会重新应用接口）。
+                    <strong>修改描述会重新应用接口配置。</strong> DHCP/管理口可能短暂断网，请保留本地控制台或备用访问；回滚也会重新应用接口。
                   </div>
                 )}
                 {canWrite(user?.role) ? (

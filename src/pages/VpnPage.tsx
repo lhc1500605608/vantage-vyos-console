@@ -80,14 +80,14 @@ const WG_PUBLIC_KEY_PATTERN = /^[A-Za-z0-9+/]{43}=$/;
 const ENDPOINT_PATTERN = /^(\[[0-9A-Fa-f:.]+\]|[^\s:\[\]]+):(\d{1,5})$/;
 
 const TS_STATE_META: Record<TailscaleBackendState, { label: string; tone: string; detail: string }> = {
-  Running: { label: '已连接 · 运行中', tone: 'success', detail: 'tailscaled 正在运行，本机已加入 tailnet。' },
-  Starting: { label: '启动中', tone: 'info', detail: 'Tailscale 后端正在启动，节点状态可能尚未稳定。' },
-  Stopped: { label: '已停止', tone: 'neutral', detail: 'Tailscale 后端已停止；需在控制台主机上启动 tailscaled。' },
-  NeedsLogin: { label: '需要登录', tone: 'warning', detail: '当前节点尚未完成登录；请在控制台主机通过 tailscale CLI 完成认证。' },
-  NeedsMachineAuth: { label: '需要设备授权', tone: 'warning', detail: '该设备正在等待 tailnet 管理员在管理控制台完成授权。' },
-  NoState: { label: '尚未初始化', tone: 'neutral', detail: 'Tailscale 后端尚未初始化，暂时没有可用的节点状态。' },
-  Unavailable: { label: '不可用', tone: 'danger', detail: '无法读取本机 Tailscale 状态，请参考排查建议。' },
-  Unknown: { label: '未知状态', tone: 'neutral', detail: 'tailscale status 返回了无法识别的后端状态。' },
+  Running: { label: '已连接 · 运行中', tone: 'success', detail: '已连接到 tailnet。' },
+  Starting: { label: '启动中', tone: 'info', detail: '正在启动，状态可能尚未稳定。' },
+  Stopped: { label: '已停止', tone: 'neutral', detail: '服务已停止，请在控制台主机启动 Tailscale。' },
+  NeedsLogin: { label: '需要登录', tone: 'warning', detail: '尚未登录，请在控制台主机用 tailscale CLI 完成认证。' },
+  NeedsMachineAuth: { label: '需要设备授权', tone: 'warning', detail: '等待 tailnet 管理员授权。' },
+  NoState: { label: '尚未初始化', tone: 'neutral', detail: '尚未初始化，暂无节点状态。' },
+  Unavailable: { label: '不可用', tone: 'danger', detail: '无法读取 Tailscale 状态，请查看排查建议。' },
+  Unknown: { label: '未知状态', tone: 'neutral', detail: '无法识别的后端状态。' },
 };
 
 function isPeerActive(peer: WireGuardPeer, now: number): boolean {
@@ -293,14 +293,14 @@ function WireGuardInterfaceCard({
         {publicKey ? (
           <code className="mono vpn-pubkey" title={publicKey}>{publicKey}</code>
         ) : (
-          <span className="vpn-pubkey vpn-empty-text">未报告接口公钥</span>
+          <span className="vpn-pubkey vpn-empty-text">未提供接口公钥</span>
         )}
       </div>
 
       <div className="vpn-peers-head">
         <div className="vpn-peers-title">
           <h3><Users size={15} aria-hidden="true" />对等端<span className="table-count">{iface.peers.length}</span></h3>
-          <span className="vpn-peers-note">{telemetry ? '活跃：已启用且 3 分钟内有握手' : '运行时遥测未采集 · 握手与流量显示为 —'}</span>
+          <span className="vpn-peers-note">{telemetry ? '活跃：3 分钟内有握手' : '运行状态未采集。'}</span>
         </div>
       </div>
 
@@ -311,8 +311,8 @@ function WireGuardInterfaceCard({
             icon={Users}
             title="该接口暂无对等端"
             description={editable
-              ? '添加第一个对等端，填写客户端公钥与 Allowed IPs。变更会先暂存，待管理员应用并确认后才生效。'
-              : '该接口尚未配置对等端。只读访客不能新增；管理员或操作员可在此接口添加对等端。'}
+              ? '添加第一个对等端，填写客户端公钥与 Allowed IPs。'
+              : '只读访客无法添加。'}
             action={editable ? (
               <button type="button" className="btn btn-primary btn-sm" onClick={() => onAdd(iface.name)}>
                 <Plus size={15} aria-hidden="true" />添加对等端
@@ -370,7 +370,7 @@ function WireGuardInterfaceCard({
                         {peer.endpoint ? (
                           <code className="mono vpn-endpoint" title={peer.endpoint}>{peer.endpoint}</code>
                         ) : (
-                          <span className="vpn-roam">动态漫游 / 未固定</span>
+                          <span className="vpn-roam">动态漫游</span>
                         )}
                         <span className="vpn-subline">
                           {peer.persistentKeepalive !== null
@@ -420,7 +420,7 @@ function TailscaleBoundary() {
   return (
     <p className="vpn-footnote">
       <Lock size={13} aria-hidden="true" />
-      <span>只读：状态读取自控制台主机，登录、退出与节点变更请在 <code>tailscale</code> CLI 或管理控制台完成。</span>
+      <span>只读状态，读取自控制台主机；登录、退出或变更节点请使用 <code>tailscale</code> CLI 或管理控制台。</span>
     </p>
   );
 }
@@ -439,7 +439,7 @@ function TailscaleView({ data, now, onCopy }: { data: TailscaleStatus; now: numb
               <div className="vpn-ts-unavail-title">
                 <h2>Tailscale 不可用</h2>
               </div>
-              <p>{data.error || '未返回可用的本机 Tailscale 状态。'}</p>
+              <p>{data.error || '未读取到 Tailscale 状态。'}</p>
             </div>
           </div>
           <dl className="vpn-ts-base">
@@ -451,10 +451,10 @@ function TailscaleView({ data, now, onCopy }: { data: TailscaleStatus; now: numb
           <details className="vpn-ts-troubleshoot">
             <summary>排查建议</summary>
             <ul>
-              <li>确认控制台主机已安装 Tailscale，且 <code>tailscale</code> 位于运行 Vantage 的进程 <code>PATH</code> 中。</li>
-              <li>确认 <code>tailscaled</code> 正在同一台主机运行，并且运行 Vantage 的用户有权限执行 CLI 与访问 tailscaled socket。</li>
-              <li>若 <code>tailscale</code> 不在 <code>PATH</code>，可在服务环境中通过 <code>TAILSCALE_BIN</code> 指定可执行文件的完整路径，然后重启 Vantage 服务。</li>
-              <li>本集成只读执行固定命令，不会尝试登录、启动或修改 Tailscale；认证与节点设置请在主机 CLI 或 Tailscale 管理控制台完成。</li>
+              <li>确认控制台主机已安装 <code>tailscale</code>，且在运行 Vantage 的 <code>PATH</code> 中。</li>
+              <li>确认 <code>tailscaled</code> 正在同一主机运行，且 Vantage 用户可执行 CLI 并访问其 socket。</li>
+              <li>若 <code>tailscale</code> 不在 <code>PATH</code>，可通过 <code>TAILSCALE_BIN</code> 指定完整路径并重启 Vantage。</li>
+              <li>此页只读；认证与节点设置请在主机 CLI 或 Tailscale 管理控制台完成。</li>
             </ul>
           </details>
         </section>
@@ -490,8 +490,8 @@ function TailscaleView({ data, now, onCopy }: { data: TailscaleStatus; now: numb
           <div><dt>MagicDNS 后缀</dt><dd className="mono">{data.magicDnsSuffix ?? '—'}</dd></div>
           <div>
             <dt>账户</dt>
-            <dd title={data.account ? undefined : '当前账号无权查看，或 tailscale status 未报告该字段'}>
-              {data.account ?? <span className="vpn-empty-text">未提供或已脱敏</span>}
+            <dd title={data.account ? undefined : '当前账号无权查看，或未返回该字段。'}>
+              {data.account ?? <span className="vpn-empty-text">未提供</span>}
             </dd>
           </div>
           <div>
@@ -551,9 +551,9 @@ function TailscaleView({ data, now, onCopy }: { data: TailscaleStatus; now: numb
                     <div className="vpn-stack">
                       <code
                         className={cx('mono vpn-endpoint', !self.currentAddress && 'is-redacted')}
-                        title={self.currentAddress ?? '当前账号无权查看公网路径地址（已脱敏），或 tailscale status 未报告该字段'}
+                        title={self.currentAddress ?? '当前账号无权查看，或未返回该字段。'}
                       >
-                        {self.currentAddress ?? '未提供或已脱敏'}
+                        {self.currentAddress ?? '未提供'}
                       </code>
                       <span className="vpn-subline">Relay <span className="mono">{self.relay ?? '—'}</span></span>
                     </div>
@@ -576,8 +576,8 @@ function TailscaleView({ data, now, onCopy }: { data: TailscaleStatus; now: numb
           <EmptyState
             compact
             icon={Monitor}
-            title="尚未报告本机节点"
-            description="tailscaled 暂未返回本机节点信息。"
+            title="暂无本机节点信息"
+            description="未读取到本机节点。"
           />
         )}
       </section>
@@ -598,7 +598,7 @@ function TailscaleView({ data, now, onCopy }: { data: TailscaleStatus; now: numb
             compact
             icon={Laptop}
             title="暂无其他设备"
-            description="当前 tailnet 尚未报告其他对等端。"
+            description="tailnet 中没有其他设备。"
           />
         ) : (
           <div className="table-wrap vpn-ts-table-wrap">
@@ -640,9 +640,9 @@ function TailscaleView({ data, now, onCopy }: { data: TailscaleStatus; now: numb
                       <div className="vpn-stack">
                         <code
                           className={cx('mono vpn-endpoint', !peer.currentAddress && 'is-redacted')}
-                          title={peer.currentAddress ?? '当前账号无权查看对等端公网路径地址（已脱敏），或 tailscale status 未报告该字段'}
+                          title={peer.currentAddress ?? '当前账号无权查看，或未返回该字段。'}
                         >
-                          {peer.currentAddress ?? '未提供或已脱敏'}
+                          {peer.currentAddress ?? '未提供'}
                         </code>
                         <span className="vpn-subline">Relay <span className="mono">{peer.relay || '—'}</span></span>
                       </div>
@@ -703,9 +703,9 @@ export function VpnPage() {
     try {
       if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable');
       await navigator.clipboard.writeText(text);
-      toast.success('已写入剪贴板，可直接粘贴。', `${label} 已复制`);
+      toast.success('已复制到剪贴板。', `${label} 已复制`);
     } catch {
-      toast.error('当前环境不允许写入剪贴板，请手动选择文本复制。', '复制失败');
+      toast.error('无法写入剪贴板，请手动复制。', '复制失败');
     }
   };
 
@@ -762,7 +762,7 @@ export function VpnPage() {
     const allowedIps = splitAllowedIps(form.allowedIpsText);
 
     if (!interfaceName || !interfaces.some((iface) => iface.name === interfaceName)) {
-      setFormError('请选择当前存在的 WireGuard 接口。');
+      setFormError('请选择可用的 WireGuard 接口。');
       return;
     }
     if (!name) {
@@ -770,46 +770,46 @@ export function VpnPage() {
       return;
     }
     if (!PEER_NAME_PATTERN.test(name)) {
-      setFormError('对等端名称须以字母开头，仅可包含字母、数字、下划线和连字符，最长 32 个字符。');
+      setFormError('名称须以字母开头，仅含字母、数字、下划线和连字符，最长 32 个字符。');
       return;
     }
     if (description.length > 80) {
-      setFormError('对等端描述不能超过 80 个字符。');
+      setFormError('描述不能超过 80 个字符。');
       return;
     }
     if (!publicKey) {
-      setFormError('请填写客户端 WireGuard 公钥。');
+      setFormError('请填写客户端公钥。');
       return;
     }
     if (!WG_PUBLIC_KEY_PATTERN.test(publicKey)) {
-      setFormError('公钥格式应为 44 个字符的标准 Base64（43 个 Base64 字符并以 = 结尾）；请从客户端配置复制完整公钥。服务端会再次校验密钥有效性。');
+      setFormError('公钥应为 44 个字符的 Base64（43 个密钥字符加 =），请从客户端配置复制完整公钥。');
       return;
     }
     if (allowedIps.length === 0) {
-      setFormError('至少填写一个 Allowed IP，例如 10.88.0.2/32；每行一个 IPv4 或 IPv6 CIDR，也可用逗号分隔。');
+      setFormError('至少填写一个 IPv4/IPv6 CIDR，如 10.88.0.2/32；每行一个或用逗号分隔。');
       return;
     }
     if (allowedIps.length > MAX_ALLOWED_IPS) {
-      setFormError(`Allowed IPs 最多 ${MAX_ALLOWED_IPS} 项，当前去重后为 ${allowedIps.length} 项，请合并网段或删除多余条目。`);
+      setFormError(`Allowed IPs 最多 ${MAX_ALLOWED_IPS} 项，当前有 ${allowedIps.length} 项。`);
       return;
     }
     if (endpoint) {
       const match = ENDPOINT_PATTERN.exec(endpoint);
       const port = match ? Number(match[2]) : Number.NaN;
       if (!match || !Number.isInteger(port) || port < 1 || port > 65535) {
-        setFormError('Endpoint 格式应为 主机:端口（端口 1–65535），例如 vpn.example.com:51820 或 203.0.113.20:51820；IPv6 写作 [地址]:端口。留空表示动态漫游。');
+        setFormError('Endpoint 格式为 主机:端口（1–65535），如 vpn.example.com:51820；IPv6 写作 [地址]:端口。留空表示动态漫游。');
         return;
       }
     }
     let persistentKeepalive: number | null = null;
     if (keepaliveRaw !== '') {
       if (!/^\d{1,5}$/.test(keepaliveRaw)) {
-        setFormError('Persistent Keepalive 须为 0–65535 的整数（秒）；留空表示不设置。');
+        setFormError('Keepalive 须为 0–65535 的整数（秒），留空表示不设置。');
         return;
       }
       const parsed = Number(keepaliveRaw);
       if (!Number.isInteger(parsed) || parsed < 0 || parsed > 65535) {
-        setFormError('Persistent Keepalive 须为 0–65535 的整数（秒）；留空表示不设置。');
+        setFormError('Keepalive 须为 0–65535 的整数（秒），留空表示不设置。');
         return;
       }
       persistentKeepalive = parsed > 0 ? parsed : null;
@@ -829,7 +829,7 @@ export function VpnPage() {
     setFormError(null);
     try {
       const change = await changes.stage(editing ? { type: 'wireguard.peer.edit', payload } : { type: 'wireguard.peer.add', payload });
-      toast.info(`“${change.title}”已暂存，请在页面底部核对差异并应用。`, '已加入变更队列');
+      toast.info(`“${change.title}”已暂存，请在页面底部应用。`, '已加入变更队列');
       setModalOpen(false);
       setEditing(null);
     } catch (err) {
@@ -847,7 +847,7 @@ export function VpnPage() {
         type: 'wireguard.peer.delete',
         payload: { interface: deleteTarget.iface.name, name: deleteTarget.peer.name },
       });
-      toast.info(`“${change.title}”已暂存，请在页面底部核对差异并应用。`, '已加入变更队列');
+      toast.info(`“${change.title}”已暂存，请在页面底部应用。`, '已加入变更队列');
       setDeleteTarget(null);
     } catch (err) {
       toast.error(errorMessage(err), '无法暂存删除');
@@ -874,7 +874,7 @@ export function VpnPage() {
               刷新
             </button>
             {activeTab === 'wireguard' && editable && hasInterfaces && (
-              <button type="button" className="btn btn-primary" onClick={() => openCreate()} title="添加 WireGuard 对等端并暂存变更">
+              <button type="button" className="btn btn-primary" onClick={() => openCreate()} title="添加 WireGuard 对等端">
                 <Plus size={16} aria-hidden="true" />添加对等端
               </button>
             )}
@@ -903,18 +903,18 @@ export function VpnPage() {
           {wg.data && (
             <>
               {wg.error && (
-                <Notice tone="warning" compact>刷新 WireGuard 数据失败：{wg.error}。当前展示上次成功读取的数据。</Notice>
+                <Notice tone="warning" compact>刷新失败：{wg.error}。显示的是上次读取的数据。</Notice>
               )}
               {!editable && (
-                <Notice tone="info" compact>只读访客仅可查看，不能新增、编辑或删除对等端。</Notice>
+                <Notice tone="info" compact>只读访客无法新增、编辑或删除对等端。</Notice>
               )}
 
               {interfaces.length === 0 ? (
                 <div className="card vpn-wg-empty">
                   <EmptyState
                     icon={Waypoints}
-                    title="未发现 WireGuard 接口"
-                    description="当前 VyOS 配置中没有可管理的 WireGuard 接口，请先在 VyOS 中创建接口（如 wg0）。"
+                    title="暂无 WireGuard 接口"
+                    description="请先在 VyOS 中创建 WireGuard 接口（如 wg0）。"
                   />
                 </div>
               ) : (
@@ -936,7 +936,7 @@ export function VpnPage() {
               {hasInterfaces && (
                 <p className="vpn-footnote">
                   <ShieldCheck size={13} aria-hidden="true" />
-                  <span>Vantage 不保存 WireGuard 私钥，不回显或修改已有 PSK；对等端变更暂存后经管理员应用并确认才写入 VyOS。</span>
+                  <span>Vantage 不保存 WireGuard 私钥，不修改已有 PSK；对等端变更需应用后生效。</span>
                 </p>
               )}
             </>
@@ -946,13 +946,13 @@ export function VpnPage() {
 
       {activeTab === 'tailscale' && (
         <div className="vpn-panel" role="tabpanel" aria-label="Tailscale 只读状态">
-          {ts.loading && !ts.data && <LoadingState label="正在读取 Tailscale 本机状态…" rows={3} />}
+          {ts.loading && !ts.data && <LoadingState label="正在读取 Tailscale 状态…" rows={3} />}
           {ts.error && !ts.data && <ErrorState message={ts.error} onRetry={ts.refetch} />}
           {ts.data && (
             <>
               {ts.error && (
                 <Notice tone="warning" compact>
-                  刷新 Tailscale 状态失败：{ts.error}。以下展示的是上次成功读取的状态（{formatTime(ts.data.fetchedAt, true)}）。
+                  刷新失败：{ts.error}。显示的是 {formatTime(ts.data.fetchedAt, true)} 读取的状态。
                 </Notice>
               )}
               <TailscaleView data={ts.data} now={now} onCopy={handleCopy} />
@@ -966,8 +966,8 @@ export function VpnPage() {
         onClose={closeModal}
         title={editing ? `编辑对等端 ${editing.peer.name}` : '添加 WireGuard 对等端'}
         subtitle={editing
-          ? `接口 ${editing.iface.name} · 仅差量修改受管叶子字段，已有预共享密钥（PSK）保持不变且不回显；暂存后仍需管理员应用并确认。`
-          : '提交后仅加入暂存变更队列，需由管理员核对差异、应用并确认后才写入 VyOS；本页只接收客户端公钥，不接收或保存客户端私钥。'}
+          ? `接口 ${editing.iface.name} · 仅修改可编辑字段，已有 PSK 保持不变且不回显。`
+          : '更改将先暂存，应用并确认后生效；仅需客户端公钥，不接收或保存客户端私钥。'}
         icon={editing ? <Pencil size={20} aria-hidden="true" /> : <Waypoints size={20} aria-hidden="true" />}
         size="lg"
         closeDisabled={saving}
@@ -999,7 +999,7 @@ export function VpnPage() {
                   <option key={iface.name} value={iface.name}>{iface.name}{iface.description ? ` · ${iface.description}` : ''}</option>
                 ))}
               </select>
-              <span className="field-hint">{editing ? '接口与对等端名称作为定位标识，编辑时不可更改。' : '仅可添加到当前已存在的 WireGuard 接口。'}</span>
+              <span className="field-hint">{editing ? '接口与名称在编辑时不可更改。' : '仅可选择已有接口。'}</span>
             </label>
             <label className="field">
               <span className="field-label">对等端名称 <em>*</em></span>
@@ -1014,7 +1014,7 @@ export function VpnPage() {
                 data-autofocus={editing ? undefined : true}
                 disabled={saving || Boolean(editing)}
               />
-              <span className="field-hint">字母开头，仅可包含字母、数字、下划线和连字符；最长 32 个字符，同一接口内唯一。</span>
+              <span className="field-hint">字母开头，仅含字母、数字、下划线和连字符，最长 32 个字符，接口内唯一。</span>
             </label>
           </div>
 
@@ -1028,7 +1028,7 @@ export function VpnPage() {
               maxLength={80}
               disabled={saving}
             />
-            <span className="field-hint">用于区分设备或用途，最多 80 个字符。</span>
+            <span className="field-hint">最多 80 个字符。</span>
           </label>
 
           <label className="field">
@@ -1045,7 +1045,7 @@ export function VpnPage() {
               data-autofocus={editing ? true : undefined}
               disabled={saving}
             />
-            <span className="field-hint">由客户端生成，标准 Base64 为 44 个字符（43 个密钥字符并以 = 结尾）。服务端只需要公钥，不接收或保存客户端私钥；前端仅做格式提示，最终以服务端校验为准。</span>
+            <span className="field-hint">由客户端生成，标准 Base64 共 44 个字符（43 个密钥字符加 =）。只需客户端公钥，不接收或保存私钥。</span>
           </label>
 
           <label className="field">
@@ -1059,7 +1059,7 @@ export function VpnPage() {
               spellCheck={false}
               disabled={saving}
             />
-            <span className="field-hint">每行一个 IPv4 或 IPv6 CIDR（如 10.88.0.2/32），也可用逗号分隔；至少 1 项、最多 32 项，提交时自动去空、去重并保留顺序。客户端通常填写一个 /32 或 /128。</span>
+            <span className="field-hint">每行一个 IPv4/IPv6 CIDR，或用逗号分隔；1–32 项，自动去重。客户端通常填一个 /32 或 /128。</span>
           </label>
 
           <div className="form-grid">
@@ -1075,7 +1075,7 @@ export function VpnPage() {
                 autoComplete="off"
                 disabled={saving}
               />
-              <span className="field-hint">客户端公网地址与 UDP 端口，如 203.0.113.20:51820 或 [2001:db8::20]:51820；留空表示动态地址漫游，不固定端点。</span>
+              <span className="field-hint">客户端公网地址与 UDP 端口，如 203.0.113.20:51820；IPv6 写作 [地址]:端口，留空表示动态漫游。</span>
             </label>
             <label className="field">
               <span className="field-label">Persistent Keepalive（可选）</span>
@@ -1091,20 +1091,20 @@ export function VpnPage() {
                 placeholder="25"
                 disabled={saving}
               />
-              <span className="field-hint">0–65535 秒的整数；NAT 后的客户端常用 25 秒。留空或填 0 表示不设置保活。</span>
+              <span className="field-hint">0–65535 秒；NAT 后常用 25 秒。留空或 0 表示不设置。</span>
             </label>
           </div>
 
           {editing?.peer.presharedKeyConfigured && (
             <Notice tone="info" compact>
-              该对等端已配置预共享密钥（PSK）。编辑仅更新上述受管字段，已有 PSK 保持不变且不回显；本版不读取、不修改 PSK。
+              该对等端已配置 PSK；编辑不会修改或回显 PSK。
             </Notice>
           )}
           {formError && <Notice tone="danger">{formError}</Notice>}
           <Notice tone="info" compact>
             {editing
-              ? '保存只会暂存本次修改，仍需管理员核对差异、应用并确认后才写入 VyOS；应用并确认后运行时握手与流量才会更新。'
-              : '提交只会暂存新对等端，仍需管理员核对差异、应用并确认后才写入 VyOS。Vantage 不保存 WireGuard 私钥，也不会自动生成客户端配置、二维码或修改路由与防火墙规则。'}
+              ? '仅暂存本次修改，应用并确认后生效。'
+              : '不会自动生成客户端配置、二维码或修改路由、防火墙。'}
           </Notice>
         </form>
       </Modal>
@@ -1113,7 +1113,7 @@ export function VpnPage() {
         open={Boolean(deleteTarget)}
         title="暂存删除 WireGuard 对等端？"
         description={deleteTarget ? (
-          <>将从接口 <strong className="mono">{deleteTarget.iface.name}</strong> 的暂存配置中移除对等端 <strong className="mono">{deleteTarget.peer.name}</strong>（{deleteTarget.peer.description || '未填写描述'}）。管理员应用并确认后，该客户端将无法再通过此对等端连接；应用前当前运行状态保持不变。</>
+          <>将从接口 <strong className="mono">{deleteTarget.iface.name}</strong> 的暂存配置中移除对等端 <strong className="mono">{deleteTarget.peer.name}</strong>（{deleteTarget.peer.description || '未填写描述'}）。</>
         ) : undefined}
         confirmLabel="暂存删除"
         busy={deleting}
@@ -1123,7 +1123,7 @@ export function VpnPage() {
         {deleteTarget && (
           <div className="vpn-confirm-note">
             <Notice tone="warning" compact>
-              暂存不会立即断开现有连接：需由管理员应用并确认后，该对等端才会从 VyOS 配置中移除并停止服务该客户端{deleteTarget.peer.presharedKeyConfigured ? '，其已配置的预共享密钥（PSK）也会一并移除' : ''}。请确认该客户端已有替代接入方式或不再需要接入。
+              暂存不会立即断开现有连接；应用并确认后该对等端会被移除，该客户端将无法再通过它连接{deleteTarget.peer.presharedKeyConfigured ? '，该对等端已配置的 PSK 也会一并删除' : ''}。请确认该客户端已有替代接入方式。
             </Notice>
           </div>
         )}

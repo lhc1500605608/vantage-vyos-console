@@ -60,7 +60,7 @@ type ComposeCipher struct {
 // NewComposeCipher builds a cipher from a parsed 32-byte data key.
 func NewComposeCipher(key []byte) (*ComposeCipher, error) {
 	if len(key) != 32 {
-		return nil, errors.New("数据加密密钥无效：需要 32 字节的已解析密钥。")
+		return nil, errors.New("数据加密密钥无效：需要 32 字节密钥。")
 	}
 	block, err := aes.NewCipher(key)
 	if err != nil {
@@ -87,12 +87,12 @@ func (c *ComposeCipher) Encrypt(plaintext string) (string, error) {
 }
 
 func decryptFailure(reason string) error {
-	return fmt.Errorf("无法解密已加密的持久化数据：%s。请设置与加密时相同的 VANTAGE_DATA_KEY 后重启服务；不会回退为明文读取。", reason)
+	return fmt.Errorf("无法解密已加密数据：%s。请设置与加密时相同的 VANTAGE_DATA_KEY 并重启服务；不会回退为明文。", reason)
 }
 
 func (c *ComposeCipher) Decrypt(encoded string) (string, error) {
 	if !IsEncryptedValue(encoded) {
-		return "", decryptFailure("数据不是受支持的 enc:v1 密文格式")
+		return "", decryptFailure("不是受支持的 enc:v1 密文格式")
 	}
 	if c == nil {
 		return "", decryptFailure("检测到已加密数据，但未配置 VANTAGE_DATA_KEY")
@@ -130,7 +130,7 @@ type SecretResolver interface {
 const (
 	secretRefPrefix        = "${SECRET:"
 	secretRefClose         = "}"
-	secretVaultUnavailable = "密钥库不可用：未配置有效的 VANTAGE_DATA_KEY，无法加密或解析密钥。请配置数据加密密钥后重启服务。"
+	secretVaultUnavailable = "密钥库不可用：未配置有效的 VANTAGE_DATA_KEY，请配置后重启服务。"
 )
 
 // secretNameRe is the accepted vault secret name shape.
@@ -146,11 +146,11 @@ func invalidSecretName(name string) error {
 	if len([]rune(cleaned)) > 80 {
 		cleaned = string([]rune(cleaned)[:80]) + "…"
 	}
-	return model.NewAppError(400, "SECRET_INVALID_NAME", fmt.Sprintf("密钥引用格式无效：引用的密钥名称 %s 不合法。占位符必须为 ${SECRET:name}，name 仅允许小写字母、数字、下划线，以字母开头，长度 2–64。", cleaned))
+	return model.NewAppError(400, "SECRET_INVALID_NAME", fmt.Sprintf("密钥名称 %s 不合法：须以小写字母开头，仅含小写字母、数字、下划线，长度 2–64；语法为 ${SECRET:name}。", cleaned))
 }
 
 func invalidSecretSyntax() error {
-	return model.NewAppError(400, "SECRET_INVALID_REFERENCE", "密钥引用格式无效：占位符缺少闭合的 }；正确语法为 ${SECRET:name}。")
+	return model.NewAppError(400, "SECRET_INVALID_REFERENCE", "密钥引用格式无效：缺少闭合的 }，语法为 ${SECRET:name}。")
 }
 
 // resolveSecretTemplate walks only the original template; replacement values are

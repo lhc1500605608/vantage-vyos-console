@@ -612,8 +612,8 @@ func TestLiveHealthAndSystemFromHostfacts(t *testing.T) {
 	if svc := findService(t, system.Services, "flow-collector"); svc.Status != "stopped" {
 		t.Errorf("flow-collector = %+v", svc)
 	}
-	if !strings.Contains(strings.Join(system.Notices, " "), "hostfacts") {
-		t.Errorf("system notice should explain the hostfacts source: %v", system.Notices)
+	if !strings.Contains(strings.Join(system.Notices, " "), "只读采集") {
+		t.Errorf("system notice should explain the read-only health source: %v", system.Notices)
 	}
 
 	overview, err := live.Overview(ctx, "1h")
