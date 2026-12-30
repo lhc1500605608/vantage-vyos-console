@@ -1,0 +1,34 @@
+# 真实硬件 live 环境验收（10.233.0.190，2026-12-30）
+
+用户专门提供独立真实硬件测试机，地址 `10.233.0.190`，默认测试密码，live 运行环境、配置不要求持久保存；与生产 `10.233.0.1` 隔离。本次只操作 `.190`，未改生产或联通线。
+
+## 硬件与环境
+
+- LENOVO 10TDCTO1WW，主板 312D，Intel Core i5-8600T 6 线程，DMI 序列仅内部标识不写入仓库。
+- 总内存约 3.976GB；live overlay 约1.99GB、可用约1.87GB；NVMe INTEL SSDPEKKF360G7H 335GB、SATA F302 117GB 均为硬件可见。
+- VyOS 2026.11 scutum，kernel6.18.65-1-vyos；仅 eth0 UP 1000Mb/s full，`10.233.0.190/16`，默认路由经10.233.0.1；无 IPv6 默认路由。
+- 初始无 Vantage、HTTP API、容器或 PPPoE 配置；仅 SSH。测试使用用户提供的默认测试密码，未写入报告/仓库。
+- `/dev/watchdog0` iTCO_wdt state=inactive timeout30 nowayout0；hwmon0-2与 thermal_zone 可用，EDAC不存在。ethmod sensors存在，ethtool/smartctl/vnstat/nft/tc缺失。
+
+## Vantage live 部署
+
+- 只在运行配置启用临时 HTTPS API key `vantage-api`（未执行 save）；Vantage、guardd 的静态二进制与前端部署 `/config/vantage`，独立 `vantage-api` 用户/组，API 仅监听 `10.233.0.190:80`，guardd 监管 eth0、管理IP10.233.0.190、端口22/80、confirm2分钟/probation40s。
+- 未修改 live boot hook，未执行 save；重启后部署与临时 API key 不保证保留。临时 staging 与本地环境文件已删除，保留运行中的 live Vantage 供后续测试。管理员为随机密码，只存测试机 root:vantage-api `api.env`，可用 `sudo grep '^DASHBOARD_ADMIN_PASSWORD=' /config/vantage/env/api.env | cut -d= -f2-` 获取。
+- API/guardd active，UI HTTP200，`/api/health` live/ok；API未知初始告警检查一次502，稍后重试正常 IDLE，未复现持续失败。
+
+## 真实硬件只读观测
+
+- `/api/wan`：mode live、runtimeAvailable=true、两版本 profile 观测 `2026.11`/calendar/rolling expected、config not_configured；无 PPPoE session，默认 IPv4 egress eth0；Vault可用所以 sessionCreate=true、sessionDelete=true。
+- `/api/system/health`：memory 21.48%（总3976273920字节、可用约3.12GB、无swap）、根/config磁盘5.57%、load约0.02；CPU utilization首次返回null但CPU cores6与 load真实。
+- 真实温度：NVMe Composite约17.85°C、acpitz约27.8°C、coretemp Package id0约33°C、6个核心30–32°C；EDAC null、errors=[]。证明 hostfacts hwmon/thermal 读取在真实笔记本硬件可用。
+- eth0：UP/carrier1/speed sysfs1000Mbps/full，Vantage interface显示up、MTU1500、真实运行地址、rx/tx约数百至千bps、errors0；注意 API `speedMbps` 为null（sysfs有1000，界面速率映射仍可优化）。Storage reports audit logs etc real SQLite。
+
+## 真实硬件受控写入与回滚
+
+1. 通过 Vantage 暂存 `interface.description.set` 将 eth0 描述 `WAN → WAN [Vantage hardware live test]`：risk low、1操作。
+2. apply 返回 pending_confirm，confirm 成功 applied/warnings=[]；真实 API展示新描述，eth0仍UP、地址不变；guardd真实完成 commit-confirm/save/LKG。
+3. 发起恢复描述 `WAN`：客户端经WSL到HTTP API收到空响应502，未发送confirm；guardd日志显示实际已成功应用并进入 PROBATION。因未确认，guardd在40秒probation到期时真实自动回滚（native commit-confirm canceled, attempts=1）到修改前测试描述。这验证了真实硬件的自动回滚路径，同时说明客户端传输错误不能当作“未应用”；生产异网/代理环境必须依赖幂等状态核对。
+4. API数据库在该传输失败后仍短暂保留 pending_confirm，尽管 guardd已回滚；再次 confirm 返回409 CONFIRM_EXPIRED并触发本地状态核对，随后重新暂存恢复 `WAN`、apply pending_confirm、confirm applied/warnings=[]。最终 eth0描述为原始WAN、UP、地址10.233.0.190/16，API/guardd active。
+5. 观察：guardd probation40s早于API confirmSeconds120；传输失败时会出现guard已回滚而API仍显示pending的窗口，直到过期或手动核对。后续可优化成API自动采样/缩短UI等待冲突并让客户端按变更ID核对；本次未改生产代码。
+
+该真实硬件验收证明Vantage live部署、真实传感器/接口观测、受控写入、guardd确认与自动回滚可工作，也暴露了错误响应下客户端/API状态核对的重要性。未测试真实PPPoE上游、容器rootless、恢复或重启持久化。
