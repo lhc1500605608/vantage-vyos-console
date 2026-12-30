@@ -624,6 +624,8 @@ func OperationsForAction(action Action, dialect OperationDialect) ([]VyosOp, err
 			"service", "dhcp-server", "shared-network-name", reservation.NetworkName,
 			"subnet", reservation.Subnet, "static-mapping", reservation.ID,
 		})}, nil
+	case ActPPPoeAuthSet:
+		return nil, fmt.Errorf("secret-backed PPPoE auth replacement requires apply-time secret resolution")
 	case ActPPPoeSessionDelete:
 		var p PPPoeSessionDeletePayload
 		if err := action.Decode(&p); err != nil {
@@ -669,25 +671,38 @@ func OperationsForAction(action Action, dialect OperationDialect) ([]VyosOp, err
 // values live in the encrypted Vault. Returned operations contain plaintext and
 // must stay in memory for guardd submission only.
 func OperationsForActionWithSecrets(action Action, dialect OperationDialect, resolve func(name string) (string, error)) ([]VyosOp, error) {
-	if action.Type != ActPPPoeSessionCreate {
+	if action.Type != ActPPPoeSessionCreate && action.Type != ActPPPoeAuthSet {
 		return OperationsForAction(action, dialect)
 	}
-	var p PPPoeSessionCreatePayload
-	if err := action.Decode(&p); err != nil {
-		return nil, err
+	var usernameSecret, passwordSecret string
+	var build func(string, string) ([]VyosOp, error)
+	if action.Type == ActPPPoeSessionCreate {
+		var p PPPoeSessionCreatePayload
+		if err := action.Decode(&p); err != nil {
+			return nil, err
+		}
+		usernameSecret, passwordSecret = p.UsernameSecret, p.PasswordSecret
+		build = func(u, pw string) ([]VyosOp, error) { return pppoeCreateOps(p, u, pw) }
+	} else {
+		var p PPPoeAuthSetPayload
+		if err := action.Decode(&p); err != nil {
+			return nil, err
+		}
+		usernameSecret, passwordSecret = p.UsernameSecret, p.PasswordSecret
+		build = func(u, pw string) ([]VyosOp, error) { return pppoeAuthSetOps(p, u, pw) }
 	}
 	if resolve == nil {
 		return nil, NewAppError(503, "VAULT_UNAVAILABLE", "Vault 不可用，无法解析 PPPoE 凭据引用。")
 	}
-	username, err := resolve(p.UsernameSecret)
+	username, err := resolve(usernameSecret)
 	if err != nil || username == "" {
 		return nil, NewAppError(409, "SECRET_UNAVAILABLE", "无法解析用户名密钥引用；未提交任何配置。")
 	}
-	password, err := resolve(p.PasswordSecret)
+	password, err := resolve(passwordSecret)
 	if err != nil || password == "" {
 		return nil, NewAppError(409, "SECRET_UNAVAILABLE", "无法解析密码密钥引用；未提交任何配置。")
 	}
-	ops, err := pppoeCreateOps(p, username, password)
+	ops, err := build(username, password)
 	// Drop references promptly; Go strings are immutable, but no error/log includes them.
 	username, password = "", ""
 	if err != nil {
@@ -908,6 +923,16 @@ func DiffForAction(action Action, dialect OperationDialect) (string, error) {
 		}
 		r := p.Reservation
 		lines = append(lines, "- delete service dhcp-server shared-network-name "+r.NetworkName+" subnet "+r.Subnet+" static-mapping "+r.ID)
+	case ActPPPoeAuthSet:
+		var p PPPoeAuthSetPayload
+		if err := action.Decode(&p); err != nil {
+			return "", err
+		}
+		if !validPPPoeName(p.Name) || !validSecretName(p.UsernameSecret) || !validSecretName(p.PasswordSecret) || p.UsernameSecret == p.PasswordSecret {
+			return "", fmt.Errorf("invalid redacted PPPoE auth action")
+		}
+		lines = append(lines, fmt.Sprintf("~ 替换已禁用 PPPoE 会话 %s 的认证引用（旧值不读取、不显示；应用时解析）", p.Name))
+		lines = append(lines, pppoeAuthSetDiff(p)...)
 	case ActPPPoeSessionDelete:
 		var p PPPoeSessionDeletePayload
 		if err := action.Decode(&p); err != nil {

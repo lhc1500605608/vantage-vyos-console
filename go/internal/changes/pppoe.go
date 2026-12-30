@@ -94,6 +94,22 @@ func pppoeCreateOps(p PPPoeSessionCreatePayload, username, password string) ([]V
 	return ops, nil
 }
 
+func pppoeAuthSetOps(p PPPoeAuthSetPayload, username, password string) ([]VyosOp, error) {
+	if !validPPPoeName(p.Name) || !validSecretName(p.UsernameSecret) || !validSecretName(p.PasswordSecret) || p.UsernameSecret == p.PasswordSecret || username == "" || password == "" {
+		return nil, validationError("PPPoE 认证替换参数无效。")
+	}
+	base := []string{"interfaces", "pppoe", p.Name, "authentication"}
+	return []VyosOp{setOp(appendCopy(base, "username"), username), setOp(appendCopy(base, "password"), password)}, nil
+}
+
+func pppoeAuthSetDiff(p PPPoeAuthSetPayload) []string {
+	base := "interfaces pppoe " + p.Name + " authentication "
+	return []string{
+		"+ set " + base + "username '${SECRET:" + p.UsernameSecret + "}'",
+		"+ set " + base + "password '${SECRET:" + p.PasswordSecret + "}'",
+	}
+}
+
 func pppoeCreateDiff(p PPPoeSessionCreatePayload) []string {
 	base := "interfaces pppoe " + p.Name
 	lines := []string{

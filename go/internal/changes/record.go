@@ -70,7 +70,14 @@ const (
 	ActPPPoeSessionEdit    = "pppoe.session.edit"
 	ActPPPoeSessionCreate  = "pppoe.session.create"
 	ActPPPoeSessionDelete  = "pppoe.session.delete"
+	ActPPPoeAuthSet        = "pppoe.authentication.set"
 )
+
+type PPPoeAuthSetPayload struct {
+	Name           string `json:"name"`
+	UsernameSecret string `json:"usernameSecret"`
+	PasswordSecret string `json:"passwordSecret"`
+}
 
 type PPPoeSessionDeletePayload struct {
 	Name string `json:"name"`

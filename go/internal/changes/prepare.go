@@ -843,6 +843,12 @@ func assertNotManaged(rule *FirewallRule, action string) error {
 	return nil
 }
 
+type pppoeAuthDraft struct {
+	Name           string `json:"name"`
+	UsernameSecret string `json:"usernameSecret"`
+	PasswordSecret string `json:"passwordSecret"`
+}
+
 type pppoeCreateDraft struct {
 	Name            string `json:"name"`
 	Description     string `json:"description"`
@@ -1950,6 +1956,54 @@ func prepareTypedChange(ctx *PrepareContext, typ string, payload json.RawMessage
 		}
 		action := NewAction(ActDhcpReservationDel, DhcpReservationPayload{Reservation: *reservation})
 		return finish(action, "删除静态地址分配 "+reservation.Hostname, reservation.IP+" · "+reservation.Mac, "low")
+
+	case ActPPPoeAuthSet:
+		d, err := decodeStrict[pppoeAuthDraft](payload)
+		if err != nil {
+			return nil, err
+		}
+		if err := requireKeys(payload, "name", "usernameSecret", "passwordSecret"); err != nil {
+			return nil, err
+		}
+		d.Name = strings.TrimSpace(d.Name)
+		if !validPPPoeName(d.Name) {
+			return nil, validationError("输入参数无效：name。")
+		}
+		var existing *PPPoeSessionSettings
+		for i := range ctx.PPPoeSessions {
+			if ctx.PPPoeSessions[i].Name == d.Name {
+				item := ctx.PPPoeSessions[i]
+				existing = &item
+				break
+			}
+		}
+		if existing == nil {
+			return nil, Errorf(404, "NOT_FOUND", "运行配置中未找到 PPPoE 会话 %s。", d.Name)
+		}
+		if existing.Enabled {
+			return nil, Errorf(409, "SESSION_ENABLED", "PPPoE 会话 %s 当前已启用；替换认证会导致重新协商/断线，请先通过受控变更禁用并确认后再轮换凭据。", d.Name)
+		}
+		if !validSecretName(d.UsernameSecret) || !validSecretName(d.PasswordSecret) || d.UsernameSecret == d.PasswordSecret {
+			return nil, validationError("用户名与密码必须引用两个不同的有效 Vault 密钥名称。")
+		}
+		if ctx.HasSecret == nil {
+			return nil, NewAppError(503, "VAULT_UNAVAILABLE", "替换认证需要可用的加密 Vault。")
+		}
+		for _, ref := range []string{d.UsernameSecret, d.PasswordSecret} {
+			ok, err := ctx.HasSecret(ref)
+			if err != nil {
+				return nil, NewAppError(503, "VAULT_UNAVAILABLE", "无法读取加密 Vault 验证凭据引用。")
+			}
+			if !ok {
+				return nil, validationError("Vault 中不存在密钥引用：%s。", ref)
+			}
+		}
+		out := PPPoeAuthSetPayload{Name: d.Name, UsernameSecret: d.UsernameSecret, PasswordSecret: d.PasswordSecret}
+		redacted, err := pppoeAuthSetOps(out, "${SECRET:"+out.UsernameSecret+"}", "${SECRET:"+out.PasswordSecret+"}")
+		if err != nil {
+			return nil, err
+		}
+		return &PreparedChange{Kind: ActPPPoeAuthSet, Action: NewAction(ActPPPoeAuthSet, out), Operations: redacted, Risk: "medium", Title: "更换 PPPoE 认证引用 " + out.Name, Summary: "仅已禁用会话 · Vault 引用轮换 · 应用时解析", Diff: strings.Join(pppoeAuthSetDiff(out), "\n")}, nil
 
 	case ActPPPoeSessionDelete:
 		if err := requireKeys(payload, "name"); err != nil {

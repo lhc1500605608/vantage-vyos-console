@@ -113,6 +113,47 @@ func TestPPPoeCreateStoresOnlyVaultReferencesAndResolvesAtApply(t *testing.T) {
 	}
 }
 
+func TestPPPoeAuthReferenceReplacementOnlyForDisabledSession(t *testing.T) {
+	ctx := pppoeCreateContext()
+	input := []byte(`{"type":"pppoe.authentication.set","payload":{"name":"pppoe1","usernameSecret":"mobile_user_ref","passwordSecret":"mobile_pass_ref"}}`)
+	prepared, err := PrepareChange(*ctx, input, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prepared.Kind != ActPPPoeAuthSet || prepared.Risk != "medium" || len(prepared.Operations) != 2 || strings.Contains(string(prepared.Action.Payload), "pure-secret") {
+		t.Fatalf("unexpected prepared auth replacement: %+v", prepared)
+	}
+	if _, err := OperationsForAction(prepared.Action, OperationDialect{}); err == nil {
+		t.Fatalf("unresolved auth replacement must not execute")
+	}
+	ops, err := OperationsForActionWithSecrets(prepared.Action, OperationDialect{}, func(name string) (string, error) {
+		if name == "mobile_user_ref" {
+			return "new-user-value", nil
+		}
+		return "new-pass-value", nil
+	})
+	if err != nil || len(ops) != 2 || *ops[0].Value != "new-user-value" || *ops[1].Value != "new-pass-value" || ops[0].Path[3] != "authentication" || ops[1].Path[3] != "authentication" {
+		t.Fatalf("resolved auth replacement mismatch: %+v %v", ops, err)
+	}
+	diff, _ := DiffForAction(prepared.Action, OperationDialect{})
+	if strings.Contains(diff, "new-user-value") || strings.Contains(diff, "new-pass-value") || !strings.Contains(diff, "${SECRET:mobile_user_ref}") || !strings.Contains(diff, "${SECRET:mobile_pass_ref}") {
+		t.Fatalf("auth replacement diff not redacted: %s", diff)
+	}
+	// Enabled session is refused before any secret resolution.
+	enabled := []byte(`{"type":"pppoe.authentication.set","payload":{"name":"pppoe0","usernameSecret":"mobile_user_ref","passwordSecret":"mobile_pass_ref"}}`)
+	_, err = PrepareChange(*ctx, enabled, 1000)
+	wantAppError(t, err, 409, "SESSION_ENABLED")
+	// Missing session, same refs, missing Vault ref, extra plaintext field.
+	_, err = PrepareChange(*ctx, []byte(`{"type":"pppoe.authentication.set","payload":{"name":"pppoe9","usernameSecret":"mobile_user_ref","passwordSecret":"mobile_pass_ref"}}`), 1000)
+	wantAppError(t, err, 404, "NOT_FOUND")
+	_, err = PrepareChange(*ctx, []byte(`{"type":"pppoe.authentication.set","payload":{"name":"pppoe1","usernameSecret":"mobile_user_ref","passwordSecret":"mobile_user_ref"}}`), 1000)
+	wantAppError(t, err, 400, "VALIDATION_ERROR")
+	_, err = PrepareChange(*ctx, []byte(`{"type":"pppoe.authentication.set","payload":{"name":"pppoe1","usernameSecret":"missing_ref","passwordSecret":"mobile_pass_ref"}}`), 1000)
+	wantAppError(t, err, 400, "VALIDATION_ERROR")
+	_, err = PrepareChange(*ctx, []byte(`{"type":"pppoe.authentication.set","payload":{"name":"pppoe1","usernameSecret":"mobile_user_ref","passwordSecret":"mobile_pass_ref","password":"must-not-accept"}}`), 1000)
+	wantAppError(t, err, 400, "VALIDATION_ERROR")
+}
+
 func TestPPPoeCreatePreflightValidationAndVaultFailures(t *testing.T) {
 	ctx := pppoeCreateContext()
 	badCases := []struct {

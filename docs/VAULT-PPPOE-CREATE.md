@@ -79,4 +79,12 @@
 - **真实隔离 lab 闭环通过**：创建 Vault 引用 `pppoe9`（禁用）并确认后，暂存 `pppoe.session.delete` 得 `chg-7264d14c-5d91-4890-a36d-1e03cb0d3986`，title“删除 PPPoE 会话 pppoe9”、summary“仅允许已禁用会话”、risk=medium、operationsCount=1、diff `- delete interfaces pppoe pppoe9`；apply 后配置已不存在，confirm 成功 warnings=[]，WAN sessions=[]，历史两记录 applied；测试 Vault 密钥删除、旧二进制/脚本清理，lab API/guardd active。
 - 新版 API/guardd/前端已部署生产，四个服务 active，UI200/health live ok；生产未实际创建或删除任何会话。启用中删除的拒绝由 Go 回归覆盖，未在真实线路制造启用后删除。
 
-仍不含凭据替换、真实线路启用、生产 Vault 密钥创建或自动运维。
+## Vault 引用认证替换后端（新增，未部署/无 UI）
+
+- 新动作 `pppoe.authentication.set`，载荷严格仅 `{name, usernameSecret, passwordSecret}`，两项必须为不同合法 Vault 名称且存在；额外 `password/username/plaintext` 字段 400。
+- 仅允许当前 `enabled=false` 的已有会话；启用中返回 409 `SESSION_ENABLED`，因为替换认证会触发 PPPoE 重协商/断线，必须先受控禁用并确认。缺失会话 404，Vault 不可用 503。
+- 暂存动作/脱敏计划/差异只含 `${SECRET:name}`，旧凭据不读取/不显示；纯 `OperationsForAction` 拒绝未解析动作。只有 `OperationsForActionWithSecrets` 在 apply 前解析两项并生成 `set ... authentication username/password` 两个操作，不删除重建整段，不返回/记录值；guardd 已有认证 set 白名单。
+- 回归测试覆盖禁用会话成功脱敏替换、启用拒绝、缺失/同名/缺失引用/额外字段拒绝、resolver 明文只在内存操作、diff 仅引用。changes/vyos/router 定向测试与 vet 通过。
+- **尚未实现前端入口、真实 lab apply/confirm、生产构建部署**；目前生产运行起点为 `da0123f` 对应能力，不含此替换后端。
+
+仍不含凭据替换 UI/真机验收、真实线路启用、生产 Vault 密钥创建或自动运维。
