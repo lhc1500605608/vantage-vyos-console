@@ -75,6 +75,8 @@
 - 新动作 `pppoe.session.delete`，载荷严格只有 `{name}`。仅当会话存在且当前 `enabled=false` 时允许暂存；启用中返回 409 `SESSION_ENABLED`，必须先单独受控禁用并确认，防止误删在线线路；不存在 404，额外字段 400。
 - 生成唯一操作 `delete interfaces pppoe <name>`，risk=medium，标题“删除 PPPoE 会话”，摘要“仅允许已禁用会话”；需变更中心应用与 guardd 确认/回滚。guardd 允许整段 `interfaces pppoe <合法名>` 的无值 delete，非法名称/set/带值仍拒绝。
 - `/api/wan` 实时 `sessionDelete=true`；启用中会话不显示删除按钮，仅已禁用会话对 admin/operator 显示。前端删除确认弹窗说明整段认证/MTU/MRU/IPv6 将删除、不会动源物理口/其它会话/防火墙、guardd root-only 快照可能历史保留，要求再次暂存和应用确认。
-- Go 测试覆盖启用中拒绝、禁用待删操作精确、缺失/多余字段、guard 合法/非法整段删除；全量 Go/vet/gofmt、前端 typecheck/build 与二进制构建通过。**此删除切片尚未做浏览器契约、真实 lab apply/confirm 或生产部署；当前生产运行的是上一版仅创建/编辑/启停能力。**
+- Go 测试覆盖启用中拒绝、禁用待删操作精确、缺失/多余字段、guard 合法/非法整段删除；全量 Go/vet/gofmt、前端 typecheck/build 与二进制构建通过。
+- **真实隔离 lab 闭环通过**：创建 Vault 引用 `pppoe9`（禁用）并确认后，暂存 `pppoe.session.delete` 得 `chg-7264d14c-5d91-4890-a36d-1e03cb0d3986`，title“删除 PPPoE 会话 pppoe9”、summary“仅允许已禁用会话”、risk=medium、operationsCount=1、diff `- delete interfaces pppoe pppoe9`；apply 后配置已不存在，confirm 成功 warnings=[]，WAN sessions=[]，历史两记录 applied；测试 Vault 密钥删除、旧二进制/脚本清理，lab API/guardd active。
+- 新版 API/guardd/前端已部署生产，四个服务 active，UI200/health live ok；生产未实际创建或删除任何会话。启用中删除的拒绝由 Go 回归覆盖，未在真实线路制造启用后删除。
 
 仍不含凭据替换、真实线路启用、生产 Vault 密钥创建或自动运维。
