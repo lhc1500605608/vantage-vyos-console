@@ -1,0 +1,32 @@
+[Unit]
+Description=Vantage dedicated rootless Podman API socket
+Documentation=https://github.com/lhc1500605608/vantage-vyos-console
+# The logind runtime directory must exist before rootless Podman creates its user namespace.
+Requires=user-runtime-dir@999.service
+After=network-online.target user-runtime-dir@999.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=vantage-api
+Group=vantage-api
+# This is a private engine for Vantage, not the host rootful Podman socket.
+Environment=HOME=/config/vantage/data
+Environment=XDG_RUNTIME_DIR=/run/user/999
+Environment=PATH=/config/vantage/podman/bin:/usr/local/bin:/usr/bin:/bin
+ExecStartPre=/usr/bin/mkdir -p /run/user/999/podman
+ExecStart=/usr/bin/podman --cgroup-manager=cgroupfs system service --time=0 unix:///run/user/999/podman/podman.sock
+Restart=always
+RestartSec=3
+TimeoutStopSec=15
+KillMode=control-group
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/config/vantage/data /run/user/999
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=vantage-podman
+
+[Install]
+WantedBy=multi-user.target

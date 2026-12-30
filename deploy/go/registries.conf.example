@@ -1,0 +1,11 @@
+# Rootless Podman registry policy, installed only by the rootless setup script.
+# Direct Docker Hub is the default when no mirror is configured. Where Docker Hub
+# is unreachable, uncomment a trusted mirror (for example an organization's own
+# pull-through cache). The mirror sees requested image names, not registry creds.
+unqualified-search-registries = ["docker.io"]
+
+[[registry]]
+location = "docker.io"
+
+# [[registry.mirror]]
+# location = "docker.m.daocloud.io"

@@ -52,5 +52,5 @@
 - 用户首次登录改随机密码、绑定 TOTP 并保存恢复码。
 - 可选：配置 HTTPS webhook 及 HMAC secret；目前告警未启用。
 - 维护窗口验证重启持久化与硬件 watchdog；真实生产 restore 演练。
-- 功能缺口：Vault 引用的 PPPoE 新建/删除/认证写入、成对 MTU/MRU 安全维护、负载/分流写入、IPv6 防火墙写入、Web 定时备份、rootless Podman 生产适配。
+- 功能缺口：多线负载/分流写入、IPv6 防火墙实际写入、Web 可编辑备份调度；Vault PPPoE 生命周期与成对 MTU/MRU、rootless Podman 已落地（见 [Rootless 落地结果](ROOTLESS-PODMAN-ASSESSMENT.md#落地结果真实硬件-102330190)）。
 - 真实硬件后续发现并同步生产：API `CONFIRM_SECONDS=40` 与 guardd probation40s 对齐，避免历史/UI显示120s过期pending；接口描述写风险提升（ethernet/bridge/bonding high）并增加DHCP管理口断线警告；生产已部署最新 API/guardd/ctl/前端并重启两服务，API/guardd/nginx active、UI200/live ok，两线未触碰。

@@ -9,6 +9,8 @@ StartLimitIntervalSec=0
 Type=simple
 User=vantage-api
 Group=vantage-api
+# VyOS keeps /config group vyattacfg; the API only reads guardd/network state through it.
+SupplementaryGroups=vyattacfg
 EnvironmentFile=/config/vantage/env/api.env
 # Measured on VyOS: 64 MiB soft limit kept API RSS near 59 MiB, exceeding the combined RSS gate.
 # A 32 MiB soft limit with GOGC=50 keeps total guardd+API resident memory below 65 MiB.
@@ -33,7 +35,8 @@ LimitNOFILE=4096
 UMask=0077
 NoNewPrivileges=true
 PrivateTmp=true
-ProtectHome=true
+# Rootless Podman's private socket lives under /run/user/<uid>. Read-only access allows connecting to it without exposing write access to home directories.
+ProtectHome=read-only
 ProtectSystem=strict
 ReadWritePaths=/config/vantage/data
 ProtectKernelModules=true
