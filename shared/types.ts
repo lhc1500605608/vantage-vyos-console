@@ -1125,7 +1125,8 @@ export type ChangeInput =
   | { type: 'dhcp.reservation.delete'; payload: { id: string } }
   | { type: 'wireguard.peer.add'; payload: WireGuardPeerDraft }
   | { type: 'wireguard.peer.edit'; payload: WireGuardPeerDraft }
-  | { type: 'wireguard.peer.delete'; payload: { interface: string; name: string } };
+  | { type: 'wireguard.peer.delete'; payload: { interface: string; name: string } }
+  | { type: 'pppoe.session.edit'; payload: WanSessionEditDraft };
 
 // ── System / audit trail ────────────────────────────────────────────────────
 
@@ -1681,9 +1682,23 @@ export interface WanSummary {
 }
 
 export interface WanCapabilities {
+  /** True when at least one guarded write slice is available (currently existing-session metadata/lifecycle only). */
   write: boolean;
+  sessionSettings: boolean;
+  sessionCreate: boolean;
+  sessionDelete: boolean;
+  credentials: boolean;
   loadBalancing: boolean;
   reason: string;
+}
+
+/** Guarded nested write of an existing PPPoE session; never includes credentials or routing fields. */
+export interface WanSessionEditDraft {
+  name: string;
+  description: string;
+  enabled: boolean;
+  /** null clears the configured MTU and restores the VyOS default. */
+  mtu: number | null;
 }
 
 export interface WanData {

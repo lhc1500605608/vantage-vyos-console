@@ -14,7 +14,7 @@
 
 > **生产运维第三波（2026-12-29）**：guardd API socket新增严格只读状态，外发告警现可直接观测`RESCUE_HOLD`、`ROLLED_BACK`、`COMMITTED`并与数据库回退信号去重/降级；`vantage-ctl backup run/list/verify-all/prune`支持批处理、原子manifest、锁与安全保留；NAT页以完整只读表展示全部Source NAT规则、禁用项、MASQUERADE/固定地址转换、未知结构与多WAN配置摘要，明确Source NAT不可写，DNAT仍按原流程可管理。详见 [第三波验收记录](docs/PRODUCTION-WAVE3.md)。
 
-> **All-in-one 第五阶段第一波（2026-12-30）**：完成隔离 iKuai V4 只读多拨/分流基准文档；新增 `GET /api/wan` 与“WAN / 多拨”只读态势页（多 PPPoE 会话配置+内核运行态、动态双栈地址、默认出口、健康/速率/错误、通用版本/拨号语法证据与只读负载均衡投影，凭据绝不回显，明确尚不开放拨号写入）；Web 加密备份可通过 guardd 特权桥接由管理员执行状态查看、立即备份、纯内存校验和下载密文，恢复仍仅CLI，口令仅留root环境；已在隔离真实 lab 验证立即备份、保留3轮转与密文下载一致性（纠正裸版本号兼容，临时口令已清除）。详见 [第五阶段记录](docs/PRODUCTION-WAVE5.md)、[iKuai基准](docs/IKUAI-BENCHMARK.md)。
+> **All-in-one 第五阶段第一波（2026-12-30）**：完成隔离 iKuai V4 只读多拨/分流基准文档；新增 `GET /api/wan` 与“WAN / 多拨”只读态势页（多 PPPoE 会话配置+内核运行态、动态双栈地址、默认出口、健康/速率/错误、通用版本/拨号语法证据与只读负载均衡投影，凭据绝不回显，明确尚不开放拨号写入）；Web 加密备份可通过 guardd 特权桥接由管理员执行状态查看、立即备份、纯内存校验和下载密文，恢复仍仅CLI，口令仅留root环境；已在隔离真实 lab 验证立即备份、保留3轮转与密文下载一致性（纠正裸版本号兼容，临时口令已清除）。详见 [第五阶段记录](docs/PRODUCTION-WAVE5.md)、[iKuai基准](docs/IKUAI-BENCHMARK.md)。**第六波（同日晚些时候）**开放现有 PPPoE 会话的受控窄写入：仅说明、MTU与启停，经变更中心与 guardd 白名单/提交确认/超时回滚；不接触认证凭据、不新增/删除、不写负载均衡，详见 [现有PPPoE会话受控写入](docs/PRODUCTION-WAVE6.md)。
 
 ![Vantage 概览](docs/screenshots/overview-light.png)
 

@@ -26,15 +26,25 @@ const (
 )
 
 const (
-	wanCapabilityReason = "WAN 态势接口为只读：不支持新增、修改或删除 PPPoE 会话，不支持拨号/断开、默认路由切换或负载均衡配置。"
-	wanReadOnlyNotice   = "WAN 态势为只读：PPPoE 会话来自 VyOS running config 的 interfaces pppoe；运行态复用 hostfacts 的接口合并结果与速率，不执行额外命令；认证信息仅返回是否已配置，用户名、密码与密钥值绝不返回。"
+	wanCapabilityReason     = "WAN 态势接口为只读：不支持新增、修改或删除 PPPoE 会话，不支持拨号/断开、默认路由切换或负载均衡配置。"
+	wanObservationNotice    = "WAN 态势读取 VyOS running config 的 interfaces pppoe；运行态复用 hostfacts 的接口合并结果与速率，不执行额外命令；认证信息仅返回是否已配置，用户名、密码与密钥值绝不返回。已有会话的说明、MTU 与启停只能另行暂存到变更中心，经差异确认、guardd 提交确认或自动回滚后才生效。"
+	wanLiveCapabilityReason = "支持已有 PPPoE 会话的说明、MTU 与启用状态编辑（经变更中心与 guardd）。不支持新增、删除会话、认证凭据、拨号/断开、默认路由、源接口、IPv6配置或负载均衡写入。"
 )
 
-// WanCapabilities advertises that this API never writes WAN configuration.
+// WanCapabilities separates the narrow, controlled write slice from capabilities
+// that remain unavailable. Write is true when any guarded write action exists.
 type WanCapabilities struct {
-	Write         bool   `json:"write"`
-	LoadBalancing bool   `json:"loadBalancing"`
-	Reason        string `json:"reason"`
+	Write           bool   `json:"write"`
+	SessionSettings bool   `json:"sessionSettings"`
+	SessionCreate   bool   `json:"sessionCreate"`
+	SessionDelete   bool   `json:"sessionDelete"`
+	Credentials     bool   `json:"credentials"`
+	LoadBalancing   bool   `json:"loadBalancing"`
+	Reason          string `json:"reason"`
+}
+
+func liveWanCapabilities() WanCapabilities {
+	return WanCapabilities{Write: true, SessionSettings: true, Reason: wanLiveCapabilityReason}
 }
 
 // WanSummary is the aggregate view of the PPPoE sessions and kernel defaults.
@@ -687,7 +697,7 @@ func buildWanData(mode string, generatedAt int64, sessions []WanSession, interfa
 	kernelMulti := len(defaultV4) > 1 || len(defaultV6) > 1
 	summary.MultiWan = summary.Enabled >= 2 || kernelMulti
 
-	notices := []string{wanReadOnlyNotice}
+	notices := []string{wanObservationNotice}
 	if !runtimeAvailable {
 		notices = append(notices, "未采集到本机接口运行态（hostfacts 不可用或 interfaces 段不可读）：runtime.available=false，运行态字段为空，启用会话健康状态为 unknown（禁用会话为 disabled）。")
 	}
@@ -724,6 +734,7 @@ func (s *LiveService) Wan(ctx context.Context) (*WanData, error) {
 	data := buildWanData(changes.ModeLive, s.nowMs(), sessions, interfaces, kernelRoutes, routesAvailable, runtimeAvailable, routeErrors)
 	data.LoadBalancing = parseWanLoadBalancing(config)
 	data.VersionProfile = detectWanVersionProfile(s.client.Info(ctx).Version, config)
+	data.Capabilities = liveWanCapabilities()
 	return data, nil
 }
 

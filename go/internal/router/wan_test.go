@@ -235,8 +235,9 @@ func TestLiveWanProductionTopology(t *testing.T) {
 	if strings.Join(summary.DefaultEgressV6, ",") != "eth0,pppoe0" {
 		t.Errorf("defaultEgressV6 = %v", summary.DefaultEgressV6)
 	}
-	if data.Capabilities.Write || data.Capabilities.LoadBalancing || !strings.Contains(data.Capabilities.Reason, "只读") {
-		t.Errorf("capabilities mismatch: %+v", data.Capabilities)
+	capability := data.Capabilities
+	if !capability.Write || !capability.SessionSettings || capability.SessionCreate || capability.SessionDelete || capability.Credentials || capability.LoadBalancing || !strings.Contains(capability.Reason, "不支持新增、删除") {
+		t.Errorf("live partial-write capabilities mismatch: %+v", capability)
 	}
 
 	if len(data.Sessions) != 2 {
@@ -290,7 +291,7 @@ func TestLiveWanProductionTopology(t *testing.T) {
 	}
 
 	joined := strings.Join(data.Notices, "\n")
-	for _, want := range []string{"只读", "多 WAN 判定：true", "启用 PPPoE 会话 1 个（<2）", "存在多个内核默认出口"} {
+	for _, want := range []string{"变更中心", "guardd", "多 WAN 判定：true", "启用 PPPoE 会话 1 个（<2）", "存在多个内核默认出口"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("notices missing %q:\n%s", want, joined)
 		}
@@ -338,8 +339,8 @@ func TestWanHTTPDemoAuthAndShape(t *testing.T) {
 		t.Errorf("sessions = %v, want empty array", payload["sessions"])
 	}
 	capabilities, ok := payload["capabilities"].(map[string]any)
-	if !ok || capabilities["write"] != false || capabilities["loadBalancing"] != false {
-		t.Errorf("capabilities = %v, want write=false loadBalancing=false", payload["capabilities"])
+	if !ok || capabilities["write"] != false || capabilities["sessionSettings"] != false || capabilities["loadBalancing"] != false {
+		t.Errorf("demo capabilities = %v, want write=false sessionSettings=false loadBalancing=false", payload["capabilities"])
 	}
 	if reason, _ := capabilities["reason"].(string); strings.TrimSpace(reason) == "" {
 		t.Errorf("capabilities.reason must explain read-only: %v", capabilities)

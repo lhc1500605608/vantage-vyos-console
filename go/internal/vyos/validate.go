@@ -92,6 +92,11 @@ func allowedPath(path []string) bool {
 	case "protocols":
 		return len(path) >= 3 && path[1] == "static" && (path[2] == "route" || path[2] == "route6")
 	case "interfaces":
+		if path[1] == "pppoe" {
+			// PPPoE has its own narrow leaf allowlist; never fall through to the
+			// generic interface description rule with an arbitrary path[2].
+			return len(path) == 4 && pppoeWriteName(path[2]) && (path[3] == "description" || path[3] == "mtu" || path[3] == "disable")
+		}
 		if len(path) == 4 && path[3] == "description" && interfaceTypes[path[1]] {
 			return true
 		}
@@ -101,6 +106,57 @@ func allowedPath(path []string) bool {
 			path[4] == "subnet" && path[6] == "static-mapping"
 	}
 	return false
+}
+
+func pppoeWriteName(name string) bool {
+	if len(name) < 6 || len(name) > 9 || !strings.HasPrefix(name, "pppoe") {
+		return false
+	}
+	for _, ch := range name[5:] {
+		if ch < '0' || ch > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// validatePPPoeWrite restricts the only PPPoE write leaves to metadata/lifecycle
+// values that cannot read, rewrite or carry credentials.
+func validatePPPoeWrite(change Change) error {
+	leaf := change.Path[3]
+	switch leaf {
+	case "disable":
+		if change.Action == ActionSet && change.Value != "" {
+			return errors.New("pppoe disable must be a valueless set flag")
+		}
+	case "description":
+		if change.Action == ActionSet {
+			if strings.TrimSpace(change.Value) == "" {
+				return errors.New("pppoe description must not be empty")
+			}
+			if utf8.RuneCountInString(change.Value) > 60 {
+				return errors.New("pppoe description exceeds 60 characters")
+			}
+		}
+	case "mtu":
+		if change.Action == ActionSet {
+			if change.Value == "" {
+				return errors.New("pppoe mtu must be an integer between 576 and 9000")
+			}
+			for _, ch := range change.Value {
+				if ch < '0' || ch > '9' {
+					return errors.New("pppoe mtu must be an integer between 576 and 9000")
+				}
+			}
+			value, err := strconv.Atoi(change.Value)
+			if err != nil || value < 576 || value > 9000 {
+				return errors.New("pppoe mtu must be an integer between 576 and 9000")
+			}
+		}
+	default:
+		return errors.New("unsupported pppoe write leaf")
+	}
+	return nil
 }
 
 func validatePath(path []string) error {
@@ -140,6 +196,11 @@ func ValidateChanges(changes []Change) error {
 		}
 		if !allowedPath(change.Path) {
 			return fmt.Errorf("change %d: path is outside the API allowlist", i+1)
+		}
+		if change.Path[0] == "interfaces" && change.Path[1] == "pppoe" {
+			if err := validatePPPoeWrite(change); err != nil {
+				return fmt.Errorf("change %d: %w", i+1, err)
+			}
 		}
 		switch change.Action {
 		case ActionSet:

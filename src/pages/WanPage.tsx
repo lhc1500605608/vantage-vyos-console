@@ -1,3 +1,4 @@
+import { useEffect, useState, type FormEvent } from 'react';
 import {
   Activity,
   ArrowDown,
@@ -6,16 +7,20 @@ import {
   Clock3,
   Info,
   LockKeyhole,
+  Pencil,
   RadioTower,
   RefreshCw,
   Route,
 } from 'lucide-react';
-import { Badge, EmptyState, ErrorState, LoadingState, Notice, PageHeader } from '../components/ui';
+import { Badge, EmptyState, ErrorState, LoadingState, Modal, Notice, PageHeader, Spinner, Switch } from '../components/ui';
 import { useApi } from '../hooks/useApi';
-import { useAuth } from '../context/AuthContext';
+import { canWrite, useAuth } from '../context/AuthContext';
+import { useChanges } from '../context/ChangesContext';
+import { useToast } from '../context/ToastContext';
+import { errorMessage } from '../api';
 import { useDocumentTitle } from '../components/AppShell';
 import { formatBits, formatBytes, formatCount, formatDateTime } from '../lib/format';
-import type { WanBalanceRule, WanData, WanLoadBalancing, WanRuntime, WanSession, WanSummary, WanVersionProfile } from '../../shared/types';
+import type { WanBalanceRule, WanData, WanLoadBalancing, WanRuntime, WanSession, WanSessionEditDraft, WanSummary, WanVersionProfile } from '../../shared/types';
 import '../styles/wan.css';
 
 const HEALTH_META: Record<string, { label: string; tone: string }> = {
@@ -186,7 +191,115 @@ function WanRuntimeBlock({ name, runtime }: { name: string; runtime: WanRuntime 
   );
 }
 
-function WanSessionCard({ session }: { session: WanSession }) {
+function WanSessionEditModal({ session, onClose }: { session: WanSession | null; onClose: () => void }) {
+  const changes = useChanges();
+  const toast = useToast();
+  const [description, setDescription] = useState('');
+  const [enabled, setEnabled] = useState(true);
+  const [mtuText, setMtuText] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!session) return;
+    setDescription(session.description ?? '');
+    setEnabled(session.enabled);
+    setMtuText(session.mtu === null || session.mtu === undefined ? '' : String(session.mtu));
+    setFormError(null);
+  }, [session]);
+
+  const handleSubmit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!session || saving) return;
+    const nextDescription = description.trim();
+    const rawMtu = mtuText.trim();
+    if (nextDescription.length > 60) {
+      setFormError('会话说明不能超过 60 个字符。');
+      return;
+    }
+    if (rawMtu !== '' && !/^[0-9]+$/.test(rawMtu)) {
+      setFormError('MTU 必须是 576–9000 的整数，或留空恢复 VyOS 默认值。');
+      return;
+    }
+    const nextMtu = rawMtu === '' ? null : Number(rawMtu);
+    if (nextMtu !== null && (!Number.isInteger(nextMtu) || nextMtu < 576 || nextMtu > 9000)) {
+      setFormError('MTU 必须在 576–9000 之间；留空表示恢复 VyOS 默认值。');
+      return;
+    }
+    const previousMtu = session.mtu === null || session.mtu === undefined ? null : session.mtu;
+    if (nextDescription === (session.description ?? '').trim() && nextMtu === previousMtu && enabled === session.enabled) {
+      setFormError('说明、MTU 与启用状态均未变化，没有可暂存的修改。');
+      return;
+    }
+    const payload: WanSessionEditDraft = { name: session.name, description: nextDescription, enabled, mtu: nextMtu };
+    setSaving(true);
+    setFormError(null);
+    try {
+      const change = await changes.stage({ type: 'pppoe.session.edit', payload });
+      toast.info(`“${change.title}”已暂存，请在变更中心核对差异、应用并在时限内确认；超时将自动回滚。`, '已加入变更队列');
+      onClose();
+    } catch (err) {
+      setFormError(errorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={Boolean(session)}
+      onClose={() => { if (!saving) onClose(); }}
+      title={session ? `编辑 PPPoE 会话 ${session.name}` : '编辑 PPPoE 会话'}
+      subtitle="仅修改现有会话的说明、MTU 与启用状态；不新增、不删除、不读取或修改认证凭据。"
+      icon={<Pencil size={20} />}
+      closeDisabled={saving}
+      footer={(
+        <>
+          <button type="button" className="btn btn-secondary" onClick={onClose} disabled={saving}>取消</button>
+          <button type="submit" form="wan-session-edit-form" className="btn btn-primary" disabled={saving || !session}>
+            {saving ? <Spinner size={15} /> : <Pencil size={15} />}
+            {saving ? '正在暂存…' : '暂存变更'}
+          </button>
+        </>
+      )}
+    >
+      <form id="wan-session-edit-form" className="form-stack wan-edit-form" noValidate onSubmit={(event) => void handleSubmit(event)}>
+        <Notice tone="warning" compact title="写入影响与安全边界">
+          启用/禁用会话或变更 MTU 可能重建 PPPoE 接口并影响默认出口与在线流量；说明变更也会进入受控提交。暂存不会立即生效，必须应用后由 guardd 监护确认，确认超时会自动回滚。
+        </Notice>
+        <label className="field">
+          <span className="field-label">会话接口</span>
+          <input className="input mono" value={session?.name ?? ''} readOnly disabled aria-label="不可更改的 PPPoE 接口名" />
+          <span className="field-hint">只允许修改运行配置中已存在的 <code>interfaces pppoe &lt;名称&gt;</code>；不可通过本表单改名。</span>
+        </label>
+        <label className="field">
+          <span className="field-label">说明 <em>可选</em></span>
+          <input className="input" value={description} onChange={(event) => setDescription(event.target.value)} placeholder="例如：电信主用宽带（办公出口）" maxLength={60} data-autofocus disabled={saving} />
+          <span className="field-hint">最多 60 个字符；留空将删除 description 配置节点。</span>
+        </label>
+        <label className="field">
+          <span className="field-label">MTU <em>可选</em></span>
+          <input className="input mono" type="number" inputMode="numeric" min={576} max={9000} step={1} value={mtuText} onChange={(event) => setMtuText(event.target.value)} placeholder="留空恢复 VyOS 默认（常见 PPPoE 值为 1492）" disabled={saving} />
+          <span className="field-hint">允许范围 576–9000；不会自动修改物理口、VLAN、PPPoE 对端或防火墙 MSS 策略。</span>
+        </label>
+        <div className="wan-edit-switch-row">
+          <div>
+            <span className="field-label">启用会话</span>
+            <span className="field-hint">{enabled ? '保存后移除 disable 标记（常在线/按需拨号仍按既有配置执行）。' : '保存后设置 disable 标记；不会删除会话或认证配置，可再次编辑启用。'}</span>
+          </div>
+          <Switch checked={enabled} onChange={setEnabled} disabled={saving} label={`启用 PPPoE 会话 ${session?.name ?? ''}`} />
+        </div>
+        <div className="wan-edit-preserve" role="note">
+          <LockKeyhole size={14} aria-hidden="true" />
+          <span>认证用户名/密码、源接口、默认路由、拨号模式、IPv6、地址与负载均衡配置均原样保留，本表单不提交这些字段。</span>
+        </div>
+        {formError && <Notice tone="danger" compact>{formError}</Notice>}
+      </form>
+    </Modal>
+  );
+}
+
+function WanSessionCard({ session, onEdit }: { session: WanSession; onEdit?: (session: WanSession) => void }) {
   const health = HEALTH_META[session.health] ?? UNKNOWN_HEALTH;
   const reasons = session.reasons ?? [];
   const configured = [...(session.configuredIPv4 ?? []), ...(session.configuredIPv6 ?? [])];
@@ -213,6 +326,17 @@ function WanSessionCard({ session }: { session: WanSession }) {
           <Badge tone={session.defaultEgress ? 'info' : 'neutral'}>
             {session.defaultEgress ? '当前默认出口' : '非默认出口'}
           </Badge>
+          {onEdit && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm wan-edit-btn"
+              onClick={() => onEdit(session)}
+              aria-label={`编辑 PPPoE 会话 ${session.name} 的说明、MTU 与启用状态`}
+              title="经变更中心受控编辑说明、MTU 与启用状态；不涉及认证凭据"
+            >
+              <Pencil size={13} aria-hidden="true" />编辑
+            </button>
+          )}
         </div>
       </header>
 
@@ -388,23 +512,24 @@ function WanLoadBalancingPanel({ lb }: { lb: WanLoadBalancing }) {
 
 function WanRoadmap({ reason }: { reason?: string | null }) {
   return (
-    <section className="card wan-roadmap" aria-label="多拨聚合路线只读说明">
+    <section className="card wan-roadmap" aria-label="多拨聚合能力边界说明">
       <div className="card-head">
         <div>
           <div className="card-title"><Route size={16} aria-hidden="true" />多拨聚合路线</div>
-          <div className="card-sub">能力边界说明：已支持部分仅为只读观测，规划项尚未开放，不代表当前已具备的功能</div>
+          <div className="card-sub">能力边界说明：态势数据只读；受控写入仅限已有会话的说明、MTU 与启停，其余规划项尚未开放</div>
         </div>
-        <Badge tone="neutral"><LockKeyhole size={12} aria-hidden="true" />只读说明</Badge>
+        <Badge tone="neutral"><LockKeyhole size={12} aria-hidden="true" />边界说明</Badge>
       </div>
       <div className="card-body wan-roadmap-body">
         <div className="wan-roadmap-cols">
           <div className="wan-roadmap-col">
             <div className="wan-roadmap-head">
               <CheckCircle2 size={14} aria-hidden="true" />
-              <h4>已支持 · 只读观测</h4>
+              <h4>已支持 · 观测与窄写入</h4>
               <Badge tone="success" dot>当前可用</Badge>
             </div>
             <ul className="wan-roadmap-list">
+              <li><strong>已有 PPPoE 会话受控编辑</strong>：仅说明、MTU（576–9000 或清空恢复默认）与启用状态；经变更中心暂存、差异查看、guardd 提交确认与超时自动回滚。不读取或修改认证凭据，不新增/删除会话。</li>
               <li>通用版本与拨号语法证据：依据 VyOS 版本文本与配置中已知字段，提示预期方言、实际方言及不一致；未知版本不臆测，不执行迁移。</li>
               <li>PPPoE 会话清单、启用配置与健康判定（已连接 / 未连接 / 拨号中或未连通 / 已禁用 / 未知）。</li>
               <li>每条线路的来源物理口、MTU、拨号模式、IPv6 与默认路由配置、认证是否已配置（仅布尔）。</li>
@@ -420,7 +545,7 @@ function WanRoadmap({ reason }: { reason?: string | null }) {
               <Badge tone="neutral" dot>未开放</Badge>
             </div>
             <ul className="wan-roadmap-list">
-              <li><strong>多拨写入</strong>：通过 Web 新增、修改或删除 PPPoE 会话与认证配置。</li>
+              <li><strong>完整多拨编排</strong>：通过 Vault 引用安全新增/删除 PPPoE 会话与认证配置，写入源接口、默认路由、按需拨号/自动重拨及 IPv6 参数。</li>
               <li><strong>负载均衡写入</strong>：多线路带宽聚合、策略路由与流量分流的创建/修改及生效验证。</li>
               <li><strong>故障切换</strong>：链路探测、自动切换默认出口与故障恢复回切。</li>
             </ul>
@@ -428,7 +553,7 @@ function WanRoadmap({ reason }: { reason?: string | null }) {
         </div>
         <p className="wan-roadmap-reason">
           <Info size={13} aria-hidden="true" />
-          <span>{reason || 'WAN 态势接口为只读：不支持新增、修改或删除 PPPoE 会话，不支持拨号/断开、默认路由切换、负载均衡或故障切换配置；本页不提供任何写入、拨号或切换控件。'}</span>
+          <span>{reason || 'WAN 态势为只读；不支持新增、删除 PPPoE 会话、认证凭据、拨号/断开、默认路由、源接口、IPv6 或负载均衡写入。'}</span>
         </p>
       </div>
     </section>
@@ -437,7 +562,8 @@ function WanRoadmap({ reason }: { reason?: string | null }) {
 
 export function WanPage() {
   useDocumentTitle('多线接入');
-  const { meta } = useAuth();
+  const { meta, user } = useAuth();
+  const [editSession, setEditSession] = useState<WanSession | null>(null);
   // The Go API advertises meta.features and serves /api/wan; the legacy Node server has neither.
   // Gating on the capability avoids issuing a guaranteed 404 on every visit to this page.
   const backendSupportsWan = Boolean(meta?.features);
@@ -452,10 +578,10 @@ export function WanPage() {
     <div className="page wan-page">
       <PageHeader
         title="多线接入 · WAN 与 PPPoE"
-        description="只读观测：仅展示会话状态，不提供拨号写入。"
+        description="运行态势只读；已有会话的说明、MTU 与启停可经变更中心受控提交，不提供拨号、新增/删除或负载均衡写入。"
         actions={backendSupportsWan ? (
           <>
-            <Badge tone="neutral"><LockKeyhole size={12} aria-hidden="true" />只读观测</Badge>
+            <Badge tone="neutral"><LockKeyhole size={12} aria-hidden="true" />态势只读 · 变更受控</Badge>
             <button
               type="button"
               className="btn btn-secondary"
@@ -513,31 +639,38 @@ export function WanPage() {
                     <EmptyState
                       icon={RadioTower}
                       title="演示环境未模拟多 WAN / PPPoE"
-                      description="当前是只读观测界面，不包含演示会话、运行态与速率；连接真实 VyOS 设备后，将展示实际 PPPoE 会话与链路运行态。"
+                      description="演示环境不模拟多拨会话或写入，不包含演示运行态与速率；连接真实 VyOS 设备后，将展示实际 PPPoE 会话，并按权限提供已有会话的受控编辑。"
                     />
                   ) : (
                     <EmptyState
                       icon={RadioTower}
                       title="尚未配置 PPPoE 会话"
-                      description="在 VyOS running config 的 interfaces pppoe 中配置会话后，这里会展示每条线路的只读态势；本页不会伪造会话，也不提供新增或修改。"
+                      description="在 VyOS running config 的 interfaces pppoe 中配置会话后，这里会展示每条线路的态势。本页不伪造会话、不提供新增/删除或凭据写入；已有会话的说明、MTU 与启停只能经变更中心受控提交。"
                     />
                   )}
                 </section>
               ) : (
-                <section className="wan-sessions" aria-label="PPPoE 会话只读列表">
-                  {sessions.map((session) => <WanSessionCard key={session.name} session={session} />)}
+                <section className="wan-sessions" aria-label="PPPoE 会话态势与受控编辑">
+                  {sessions.map((session) => (
+                    <WanSessionCard
+                      key={session.name}
+                      session={session}
+                      onEdit={Boolean(data.capabilities?.sessionSettings) && data.mode === 'live' && canWrite(user?.role) ? setEditSession : undefined}
+                    />
+                  ))}
                 </section>
               )}
               {data.loadBalancing && <WanLoadBalancingPanel lb={data.loadBalancing} />}
               <WanRoadmap reason={data.capabilities?.reason} />
               <p className="wan-foot">
                 <Info size={13} aria-hidden="true" />
-                <span>观测数据生成于 {formatDateTime(data.generatedAt, true)}（本地时间）；点击“刷新”获取最新运行态，本页不自动轮询。</span>
+                <span>观测数据生成于 {formatDateTime(data.generatedAt, true)}（本地时间）；点击“刷新”获取最新运行态，本页不自动轮询。编辑操作只暂存到变更中心，须另行应用并确认。</span>
               </p>
             </>
           )}
         </>
       )}
+      <WanSessionEditModal session={editSession} onClose={() => setEditSession(null)} />
     </div>
   );
 }

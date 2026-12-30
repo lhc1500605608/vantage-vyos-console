@@ -3,6 +3,24 @@
   margin-bottom: 14px;
 }
 
+/* The WAN header explains a longer write boundary; let it wrap on narrow screens
+   instead of inheriting the global single-line ellipsis intrinsic width. */
+.wan-page .page-head {
+  flex-wrap: wrap;
+  align-items: flex-start;
+}
+
+.wan-page .page-head-copy {
+  flex: 1 1 240px;
+}
+
+.wan-page .page-desc {
+  overflow: visible;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+}
+
 .wan-unavailable {
   display: flex;
   flex-direction: column;
@@ -1019,5 +1037,69 @@
 
   .wan-version .card-head {
     flex-wrap: wrap;
+  }
+}
+/* ── Guarded existing-session metadata/lifecycle edit ──────────────────── */
+.wan-edit-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 27px;
+  padding: 0 9px;
+  flex: none;
+}
+
+.wan-edit-form {
+  gap: 14px;
+}
+
+.wan-edit-switch-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 11px 12px;
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+}
+
+.wan-edit-switch-row > div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.wan-edit-switch-row .switch {
+  flex: none;
+  margin-top: 2px;
+}
+
+.wan-edit-preserve {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--surface-soft);
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.65;
+}
+
+.wan-edit-preserve svg {
+  flex: none;
+  margin-top: 3px;
+}
+
+@media (max-width: 520px) {
+  .wan-session-badges {
+    flex-wrap: wrap;
+  }
+
+  .wan-edit-switch-row {
+    gap: 10px;
   }
 }

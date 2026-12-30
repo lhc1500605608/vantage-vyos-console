@@ -23,6 +23,7 @@ type PrepareContext struct {
 	Clients         []ClientDevice
 	DHCP            PrepareDHCP
 	WireGuard       *WireGuardData
+	PPPoeSessions   []PPPoeSessionSettings
 	Reserved        *ReservedIDs
 }
 
@@ -837,6 +838,28 @@ func findRule(ctx *PrepareContext, chain string, id int) (*FirewallRule, error) 
 func assertNotManaged(rule *FirewallRule, action string) error {
 	if rule.ManagedBy != nil && *rule.ManagedBy != "" {
 		return Errorf(409, "MANAGED_RULE", "该规则由终端隔离或安全封禁托管，请先在对应页面解除后再%s。", action)
+	}
+	return nil
+}
+
+type pppoeSessionDraft struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Enabled     bool   `json:"enabled"`
+	MTU         *int   `json:"mtu"`
+}
+
+func validatePPPoeSessionDraft(d *pppoeSessionDraft) error {
+	d.Name = strings.TrimSpace(d.Name)
+	if !validPPPoeName(d.Name) {
+		return validationError("输入参数无效：name（仅支持已有 pppoe<数字> 接口）。")
+	}
+	d.Description = strings.TrimSpace(d.Description)
+	if runeLen(d.Description) > 60 || hasControl(d.Description) {
+		return validationError("PPPoE 会话说明必须为最多 60 个字符的单行文本。")
+	}
+	if d.MTU != nil && (*d.MTU < 576 || *d.MTU > 9000) {
+		return validationError("PPPoE MTU 必须在 576–9000 之间；留空表示恢复 VyOS 默认值。")
 	}
 	return nil
 }
@@ -1916,6 +1939,52 @@ func prepareTypedChange(ctx *PrepareContext, typ string, payload json.RawMessage
 		}
 		action := NewAction(ActDhcpReservationDel, DhcpReservationPayload{Reservation: *reservation})
 		return finish(action, "删除静态地址分配 "+reservation.Hostname, reservation.IP+" · "+reservation.Mac, "low")
+
+	case ActPPPoeSessionEdit:
+		if err := requireKeys(payload, "name", "description", "enabled", "mtu"); err != nil {
+			return nil, err
+		}
+		d, err := decodeStrict[pppoeSessionDraft](payload)
+		if err != nil {
+			return nil, err
+		}
+		if err := validatePPPoeSessionDraft(&d); err != nil {
+			return nil, err
+		}
+		var existing *PPPoeSessionSettings
+		for i := range ctx.PPPoeSessions {
+			if ctx.PPPoeSessions[i].Name == d.Name {
+				item := ctx.PPPoeSessions[i]
+				existing = &item
+				break
+			}
+		}
+		if existing == nil {
+			return nil, Errorf(404, "NOT_FOUND", "运行配置中未找到 PPPoE 会话 %s；当前仅支持修改已有会话。", d.Name)
+		}
+		next := PPPoeSessionSettings{Name: d.Name, Description: d.Description, Enabled: d.Enabled, MTU: d.MTU}
+		previous := *existing
+		if next.Description == previous.Description && next.Enabled == previous.Enabled && intPtrEqual(next.MTU, previous.MTU) {
+			return nil, Errorf(409, "NO_CHANGE", "PPPoE 会话 %s 的说明、MTU 与启用状态均未变化。", d.Name)
+		}
+		if _, err := pppoeSessionOps(next, previous); err != nil {
+			return nil, err
+		}
+		risk := "low"
+		changed := make([]string, 0, 3)
+		if next.Description != previous.Description {
+			changed = append(changed, "说明")
+		}
+		if !intPtrEqual(next.MTU, previous.MTU) {
+			changed = append(changed, "MTU")
+			risk = "medium"
+		}
+		if next.Enabled != previous.Enabled {
+			changed = append(changed, "启用状态")
+			risk = "high"
+		}
+		action := NewAction(ActPPPoeSessionEdit, PPPoeSessionEditPayload{Session: next, Previous: previous})
+		return finish(action, "更新 PPPoE 会话 "+next.Name, strings.Join(changed, "、"), risk)
 
 	case ActWireGuardPeerAdd:
 		d, err := decodeStrict[wireGuardPeerDraft](payload)

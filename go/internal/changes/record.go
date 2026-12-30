@@ -67,6 +67,7 @@ const (
 	ActWireGuardPeerAdd    = "wireguard.peer.add"
 	ActWireGuardPeerEdit   = "wireguard.peer.edit"
 	ActWireGuardPeerDelete = "wireguard.peer.delete"
+	ActPPPoeSessionEdit    = "pppoe.session.edit"
 )
 
 // ActionFirewallRule is a firewall rule together with the chain it belongs to.
@@ -178,6 +179,21 @@ type WireGuardPeerEditPayload struct {
 	Interface string        `json:"interface"`
 	Peer      WireGuardPeer `json:"peer"`
 	Previous  WireGuardPeer `json:"previous"`
+}
+
+// PPPoeSessionSettings is the deliberately narrow writable view of an existing
+// PPPoE session. Authentication, addresses, routing and load-balancing are not
+// represented and are never read into or generated from this payload.
+type PPPoeSessionSettings struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Enabled     bool   `json:"enabled"`
+	MTU         *int   `json:"mtu"`
+}
+
+type PPPoeSessionEditPayload struct {
+	Session  PPPoeSessionSettings `json:"session"`
+	Previous PPPoeSessionSettings `json:"previous"`
 }
 
 // ChangeRecord is the public view of a stored change (no action/snapshot).

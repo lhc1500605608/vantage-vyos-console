@@ -624,6 +624,12 @@ func OperationsForAction(action Action, dialect OperationDialect) ([]VyosOp, err
 			"service", "dhcp-server", "shared-network-name", reservation.NetworkName,
 			"subnet", reservation.Subnet, "static-mapping", reservation.ID,
 		})}, nil
+	case ActPPPoeSessionEdit:
+		var p PPPoeSessionEditPayload
+		if err := action.Decode(&p); err != nil {
+			return nil, err
+		}
+		return pppoeSessionOps(p.Session, p.Previous)
 	case ActWireGuardPeerAdd:
 		var p WireGuardPeerPayload
 		if err := action.Decode(&p); err != nil {
@@ -860,6 +866,16 @@ func DiffForAction(action Action, dialect OperationDialect) (string, error) {
 		}
 		r := p.Reservation
 		lines = append(lines, "- delete service dhcp-server shared-network-name "+r.NetworkName+" subnet "+r.Subnet+" static-mapping "+r.ID)
+	case ActPPPoeSessionEdit:
+		var p PPPoeSessionEditPayload
+		if err := action.Decode(&p); err != nil {
+			return "", err
+		}
+		if _, err := pppoeSessionOps(p.Session, p.Previous); err != nil {
+			return "", err
+		}
+		lines = append(lines, fmt.Sprintf("~ 修改 PPPoE 会话 %s（仅说明、MTU、启用状态；认证配置不变）", p.Session.Name))
+		lines = append(lines, pppoeSessionDiff(p.Session, p.Previous)...)
 	case ActWireGuardPeerAdd:
 		var p WireGuardPeerPayload
 		if err := action.Decode(&p); err != nil {
