@@ -95,6 +95,7 @@
 - **仅已禁用会话允许**；启用中返回 409 SESSION_ENABLED，必须先受控禁用并确认，使 pppd 停止，下次启用/重拨时从新 peer 配置成对协商，避免生产之前在线只改 MTU 导致的 mru>mtu ERROR_COMMIT 或 MTU/MRU 不一致断流。
 - 生成且仅生成两条操作 `set interfaces pppoe <name> mtu` 与 `mru`，risk=medium，仍需变更中心应用与 guardd 确认/回滚；不改认证/路由/其它字段。guardd 已允许 mtu/mru 范围值。
 - 定向 Go 测试覆盖启用拒绝、禁用成对精确操作/diff、MRU>MTU、无变化、多余字段拒绝；changes/vyos/router 测试与 vet 通过。
-- **尚无前端入口、真实 lab apply/启用重新协商验收或生产部署**；生产未改动。
+- **真实隔离 lab 真机验收通过**：用本机 VyOS API 创建一次性禁用 `pppoe9`（1492/1492、说明 paired mtu lab、eth0、临时认证）；暂存 `pppoe.mtu.set` 得 `chg-ca9b8684-cdbc-48dd-8d54-4b1fd83d5681`，title“成对设置 PPPoE MTU/MRU pppoe9”、summary“仅已禁用会话 · MTU 1480 · MRU 1480”、risk=medium、operationsCount=2、diff仅 mtu1480/mru1480。apply→confirm成功无警告；实际配置 MTU=1480、MRU=1480、disable保持、说明/源接口/认证保持，`/api/wan` enabled=false、health=disabled、mtu/mru=1480。测试配置已删除，lab API/guardd active。
+- **尚未做前端入口、启用后的真实重新协商验证或生产部署**；该验证只证明禁用会话成对写入真实 VyOS 接受且不触发拨号。生产未改动。
 
 仍不含凭据替换 UI/真机验收、真实线路启用、生产 Vault 密钥创建或自动运维。
