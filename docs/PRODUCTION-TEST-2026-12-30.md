@@ -52,13 +52,15 @@
 - 但读取实际配置发现 MTU 仍为1492，接口持续 connected 未重载。VyOS `vyos-configd` 日志明确：`PPPoE MRU needs to be lower then MTU!`、`Sending reply: ERROR_COMMIT`。该会话显式配置 `mru=1492`，MTU1480 低于 MRU，被 commit 脚本拒绝。
 - **旧 guardd 缺陷**：VyOS CLI helper 将 commit 脚本失败掩盖为成功退出；旧 guardd 只根据命令返回码，不比较提交前后指纹，于是错误进入 PROBATION 并允许 confirm。幸运的是配置实际未改变，因此没有破坏生产，但“确认成功”是假的，且可能误导操作者。
 - 该记录在 API 历史中仍为 `chg-8786c8f8-93cf-48d7-80bd-2954aa21a410`、旧状态 applied；为保留审计真实性未擅自改库。它应被视为**无效/未生效的失败尝试**，不能作为 MTU 修改成功证据。生产配置随后核对仍为原始值；自动恢复路径发现配置已是1492，无需另行恢复。
+- **1480 断流的机制追查**：只读检查生产实际 `/usr/libexec/vyos/conf_mode/interfaces_pppoe.py`、`/usr/share/vyos/templates/pppoe/peer.j2` 与日志：模板把 `mtu`/`mru` 写入 pppd peer 配置；verify 明确要求 `mru <= mtu`，否则报该 ERROR_COMMIT。更关键的是，get_config 的 `shutdown_required` 关键选项列表只含 access-concentrator/connect-on-demand/service-name/source-interface/vrf/no-default-route/authentication/host-uniq/dhcpv6-options/ipv6，**不包含 mtu/mru**。因此正在运行的会话不会因 MTU/MRU 变更重启 pppd；apply 走 `PPPoEIf.update()` 在线更新内核接口。若旧配置/手工同时改低并提交成功，运行中的 pppd 与内核接口可能出现发送上限/接收协商不一致，大包被丢弃；生产配置中也没有 TCP MSS clamp/scrub 规则可兜底，TCP 大包可能持续卡死，表现就是严重断流。该机制与用户反馈一致，但为避免再次影响生产未主动复现 1480；历史 journal 仅保留 12/25 起日志，未找到过去 1480 成功提交的直接记录，故不把历史事件说成已实测重放。
 
 ### 4.3 已实施并验证的热修复
 
 1. **guardd 提交后置条件**（`go/internal/guard/engine.go`）：apply 命令返回后必须重新采集运行配置指纹。若采集失败或 post fingerprint == pre fingerprint，不进入 APPLIED/PROBATION，改走失败处理；配置未变时返回 `APPLY_FAILED` 并持久化非活动的 `ROLLED_BACK`，API 不会提供确认。若部分变更指纹不同，仍按既有 APPLY_UNCERTAIN/PROBATION 监护回滚。
 2. **preflight MRU 约束**：只读 WAN 模型增加 MRU；变更准备上下文读取显式 MRU（只读，不进入 action JSON，也不被修改）。当目标 MTU < 已配置显式 MRU 时返回 400 `VALIDATION_ERROR`，提示“PPPoE MTU 1480 不能小于会话已配置的 MRU 1492…”。WAN UI 显示 MTU/MRU，并在编辑提示中说明该约束。
+2a. **进一步禁止在线改 MTU**：根据上述 pppd 不重启机制，preflight 还要求：若会话当前 enabled 且目标仍 enabled，只要 MTU 发生变化（升高或降低）就返回 400，明确说明在线修改危险。只有禁用会话（或同一原子变更同时将 enabled 设为 false）才可改 MTU；若最终启用来自原禁用，安全因为 pppd 尚在停止状态，之后启动会读取新 peer 配置。UI 对 enabled 会话的 MTU 输入禁用并提示当前 MRU 只读；关闭启用开关后可编辑；重新打开但 MTU 已改时客户端也会阻止提交。该限制的 API/UI 热更新已部署生产，API SHA-256=`8479490c…684aef`、guardd SHA-256=`b3cbbec0…e45394`。
 3. 新构建已热更新生产并重启 guardd/API，nginx 与容器未动。生产复测：
-   - API 暂存 mtu1480 被 400 拒绝，错误信息明确，API 变更历史条数不增加、无暂存记录；
+   - API 暂存 mtu1480（enabled=true）被 400 以 MRU1492 约束拒绝；mtu1500（同样 enabled=true）被 400 以“不支持在线改 MTU”拒绝。两次均无暂存/历史新增，移动与联通仍 connected、原始 MTU/MRU1492；生产 UI 实测启用会话 MTU 输入禁用、关闭启用开关后解锁、重新启用后客户端拒绝改动，未提交任何编辑；
    - 绕过应用层直接向 guardd API socket 提交 mtu1479（root 所有但仅据 API uid 授权），新 guardd 真实返回 `ok=false, code=APPLY_FAILED, state=ROLLED_BACK, error="VyOS did not apply the change: no effective configuration change after commit-confirm; VyOS may have rejected the commit"`；
    - 负测前后移动完整配置哈希与联通完整配置哈希均不变；两条线仍 connected；mobile MTU/MRU=[1492,1492]；
    - 日志确认新失败路径没有 applied/PROBATION/COMMITTED；guardd 服务仍 active，但该交易为非活动 `ROLLED_BACK`。
@@ -67,7 +69,7 @@
 ## 5. 当前建议与后续
 
 - 生产可立即以 `http://10.233.0.1/` 试用 admin 登录；先改初始密码、启 MFA。
-- 当前移动线可安全演示/使用的是说明字段与受约束的启停；生产该会话显式 MRU1492，因此**不能通过当前窄写入降低 MTU**。若需要调整 MTU/MRU，应扩展为成对校验写入或由人工维护窗口先调整 MRU，再写入 MTU。
+- 当前移动线可安全演示/使用的是说明字段与受约束的启停；生产该会话启用中且显式 MRU1492，因此**当前窄写入禁止在线修改 MTU（升高或降低都不允许）**。若确实需要调整 MTU/MRU，应先在维护窗口禁用线路，再以成对校验并确保 pppd 彻底重启/重新协商的方式实施和回滚；不应仅降低 MTU 在线提交。
 - 当前窄写入不支持新建/删除会话、凭据、源接口、默认路由/按需拨号、负载均衡/分流或 IPv6 规则写入；不能宣称完整多拨平台已投产。
 - 未在真实生产执行 enabled 切换（避免主动断开移动线）；已在隔离 lab 完成该闭环验证。移动线成功拨号/流量切换未测。
 - 本次没有修改 VyOS boot hook，重启持久性未验证；若保留服务，下一步需确认最小持久化方案并重新评估 guardd 的硬件 watchdog、备份口令与通知 webhook。

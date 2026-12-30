@@ -227,6 +227,10 @@ function WanSessionEditModal({ session, onClose }: { session: WanSession | null;
       return;
     }
     const previousMtu = session.mtu === null || session.mtu === undefined ? null : session.mtu;
+    if (session.enabled && enabled && nextMtu !== previousMtu) {
+      setFormError('当前会话已启用，禁止在线修改 MTU；请先关闭启用开关，在同一受控变更中禁用后再调整。');
+      return;
+    }
     if (nextDescription === (session.description ?? '').trim() && nextMtu === previousMtu && enabled === session.enabled) {
       setFormError('说明、MTU 与启用状态均未变化，没有可暂存的修改。');
       return;
@@ -279,8 +283,8 @@ function WanSessionEditModal({ session, onClose }: { session: WanSession | null;
         </label>
         <label className="field">
           <span className="field-label">MTU <em>可选</em></span>
-          <input className="input mono" type="number" inputMode="numeric" min={576} max={9000} step={1} value={mtuText} onChange={(event) => setMtuText(event.target.value)} placeholder="留空恢复 VyOS 默认（常见 PPPoE 值为 1492）" disabled={saving} />
-          <span className="field-hint">允许范围 576–9000；若会话显式配置了 MRU，MTU 不得低于该 MRU（当前 MRU：{session?.mru ?? '未显式配置'}）。本表单不修改 MRU、物理口、VLAN、PPPoE 对端或防火墙 MSS 策略。</span>
+          <input className="input mono" type="number" inputMode="numeric" min={576} max={9000} step={1} value={mtuText} onChange={(event) => setMtuText(event.target.value)} placeholder="留空恢复 VyOS 默认（常见 PPPoE 值为 1492）" disabled={saving || Boolean(session?.enabled && enabled)} />
+          <span className="field-hint">{session?.enabled && enabled ? `当前会话已启用：禁止在线修改 MTU。VyOS 不会为 MTU 变更重启 pppd，可能造成 MTU/MRU 不一致与持续丢包；需先关闭启用开关（可在同一受控变更中禁用并改 MTU）。当前 MRU：${session?.mru ?? '未显式配置'} 仅只读展示。` : '仅禁用会话可调整 MTU，允许范围 576–9000；若会话显式配置了 MRU，MTU 不得低于该 MRU（当前 MRU：'}{session?.enabled && enabled ? '' : `${session?.mru ?? '未显式配置'}）。本表单不修改 MRU、物理口、VLAN、PPPoE 对端或防火墙 MSS 策略。`}</span>
         </label>
         <div className="wan-edit-switch-row">
           <div>

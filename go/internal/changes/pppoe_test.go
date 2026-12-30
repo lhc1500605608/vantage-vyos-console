@@ -95,7 +95,7 @@ func TestPPPoeSessionEditRiskAndLeafChanges(t *testing.T) {
 	}{
 		{"description only", "pppoe0", "新说明", true, 1492, "low", "更新 PPPoE 会话 pppoe0", []string{"set interfaces pppoe pppoe0 description 新说明"}},
 		{"clear description", "pppoe0", "", true, 1492, "low", "更新 PPPoE 会话 pppoe0", []string{"delete interfaces pppoe pppoe0 description"}},
-		{"clear mtu", "pppoe0", "电信主用", true, nil, "medium", "更新 PPPoE 会话 pppoe0", []string{"delete interfaces pppoe pppoe0 mtu"}},
+		{"clear mtu on disabled session", "pppoe1", "联通备用", false, nil, "medium", "更新 PPPoE 会话 pppoe1", []string{"delete interfaces pppoe pppoe1 mtu"}},
 		{"enable backup", "pppoe1", "联通备用", true, 1492, "high", "更新 PPPoE 会话 pppoe1", []string{"delete interfaces pppoe pppoe1 disable"}},
 		{"disable primary", "pppoe0", "电信主用", false, 1492, "high", "更新 PPPoE 会话 pppoe0", []string{"set interfaces pppoe pppoe0 disable"}},
 	}
@@ -148,7 +148,7 @@ func TestPPPoeSessionEditRejectsNoChangeMissingUnsupportedAndInvalid(t *testing.
 		wantAppError(t, err, 400, "VALIDATION_ERROR")
 	}
 	for _, boundary := range []int{576, 9000} {
-		if _, err := PrepareChange(*ctx, pppoeEditInput(t, pppoeDraft("pppoe0", "边界", true, boundary)), 1000); err != nil {
+		if _, err := PrepareChange(*ctx, pppoeEditInput(t, pppoeDraft("pppoe0", "边界", false, boundary)), 1000); err != nil {
 			t.Errorf("mtu %d should be accepted: %v", boundary, err)
 		}
 	}
@@ -172,19 +172,49 @@ func TestPPPoeSessionEditRejectsNoChangeMissingUnsupportedAndInvalid(t *testing.
 	wantAppError(t, err, 400, "UNSUPPORTED_CHANGE")
 }
 
+func TestPPPoeActiveSessionCannotChangeMtuOnline(t *testing.T) {
+	ctx := pppoeWriteContext()
+	// pppoe0 is enabled and pppoe1 disabled. Increasing above MRU is still
+	// forbidden while active because VyOS updates the kernel MTU in place
+	// without restarting pppd/renegotiating MRU.
+	_, err := PrepareChange(*ctx, pppoeEditInput(t, pppoeDraft("pppoe0", "电信主用", true, 1500)), 1000)
+	wantAppError(t, err, 400, "VALIDATION_ERROR")
+	if err == nil || !strings.Contains(err.Error(), "不支持在线改 MTU") {
+		t.Fatalf("active online MTU must be rejected with explicit safety reason: %v", err)
+	}
+	// Lowering while keeping enabled is rejected by the same online rule.
+	_, err = PrepareChange(*ctx, pppoeEditInput(t, pppoeDraft("pppoe0", "电信主用", true, 1400)), 1000)
+	wantAppError(t, err, 400, "VALIDATION_ERROR")
+	// Disabling in the same atomic change permits MTU adjustment; final pppd
+	// configuration is disabled and applied after the commit.
+	prepared, err := PrepareChange(*ctx, pppoeEditInput(t, pppoeDraft("pppoe0", "电信主用", false, 1480)), 1000)
+	if err != nil {
+		t.Fatalf("disable + MTU in one change should be accepted for a stopped session: %v", err)
+	}
+	if prepared.Risk != "high" || len(prepared.Operations) != 2 || prepared.Operations[0].Path[3] != "mtu" || prepared.Operations[1].Path[3] != "disable" {
+		t.Fatalf("disable+MTU operations mismatch: risk=%s ops=%+v", prepared.Risk, prepared.Operations)
+	}
+	// A disabled session may be edited, including MTU, before a later enable.
+	prepared, err = PrepareChange(*ctx, pppoeEditInput(t, pppoeDraft("pppoe1", "联通备用", false, 1400)), 1000)
+	if err != nil || prepared.Risk != "medium" || len(prepared.Operations) != 1 {
+		t.Fatalf("disabled session MTU edit mismatch: prepared=%+v err=%v", prepared, err)
+	}
+}
+
 func TestPPPoeMtuCannotGoBelowExplicitMRU(t *testing.T) {
 	ctx := pppoeWriteContext()
 	ctx.PPPoeSessions[0].MRU = Ptr(1492)
+	ctx.PPPoeSessions[0].Enabled = false
 	_, err := PrepareChange(*ctx, pppoeEditInput(t, pppoeDraft("pppoe0", "电信主用", true, 1480)), 1000)
 	wantAppError(t, err, 400, "VALIDATION_ERROR")
 	if err == nil || !strings.Contains(err.Error(), "MRU 1492") {
 		t.Fatalf("error must explain explicit MRU constraint: %v", err)
 	}
 	// Equal to the existing value is a no-op, not an MRU validation error.
-	_, err = PrepareChange(*ctx, pppoeEditInput(t, pppoeDraft("pppoe0", "电信主用", true, 1492)), 1000)
+	_, err = PrepareChange(*ctx, pppoeEditInput(t, pppoeDraft("pppoe0", "电信主用", false, 1492)), 1000)
 	wantAppError(t, err, 409, "NO_CHANGE")
-	// Increasing above the explicit MRU remains representable in preflight.
-	preparedHigher, err := PrepareChange(*ctx, pppoeEditInput(t, pppoeDraft("pppoe0", "电信主用", true, 1500)), 1000)
+	// Increasing above the explicit MRU remains representable for a disabled session.
+	preparedHigher, err := PrepareChange(*ctx, pppoeEditInput(t, pppoeDraft("pppoe0", "电信主用", false, 1500)), 1000)
 	if err != nil {
 		t.Fatalf("MTU 1500 should pass preflight when explicit MRU is 1492: %v", err)
 	}
@@ -192,7 +222,7 @@ func TestPPPoeMtuCannotGoBelowExplicitMRU(t *testing.T) {
 		t.Fatalf("MTU change operation must touch only mtu, never MRU: %+v", preparedHigher.Operations)
 	}
 	// Explicit MRU context must never enter the persisted action payload/JSON.
-	prepared, err := PrepareChange(*ctx, pppoeEditInput(t, pppoeDraft("pppoe0", "新说明", true, 1492)), 1000)
+	prepared, err := PrepareChange(*ctx, pppoeEditInput(t, pppoeDraft("pppoe0", "新说明", false, 1492)), 1000)
 	if err != nil {
 		t.Fatal(err)
 	}

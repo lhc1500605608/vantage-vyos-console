@@ -1965,6 +1965,9 @@ func prepareTypedChange(ctx *PrepareContext, typ string, payload json.RawMessage
 		if d.MTU != nil && existing.MRU != nil && *d.MTU < *existing.MRU {
 			return nil, validationError("PPPoE MTU %d 不能小于会话已配置的 MRU %d；当前窄写入不修改 MRU，请保留满足 MTU ≥ MRU 的配置或先在 VyOS 中调整。", *d.MTU, *existing.MRU)
 		}
+		if !intPtrEqual(d.MTU, existing.MTU) && existing.Enabled && d.Enabled {
+			return nil, validationError("PPPoE 会话 %s 当前已启用：生产 VyOS 不会因 MTU/MRU 变更重启 pppd，在线改 MTU 可能造成 MTU/MRU 不一致与持续丢包。请先在同一受控变更中禁用会话再改 MTU（或仅在禁用会话上调整），本控制台不支持在线改 MTU。", d.Name)
+		}
 		next := PPPoeSessionSettings{Name: d.Name, Description: d.Description, Enabled: d.Enabled, MTU: d.MTU, MRU: existing.MRU}
 		previous := *existing
 		if next.Description == previous.Description && next.Enabled == previous.Enabled && intPtrEqual(next.MTU, previous.MTU) {

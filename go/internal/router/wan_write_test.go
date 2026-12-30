@@ -69,6 +69,10 @@ func TestLivePreparePPPoeMtuBelowConfiguredMRURejected(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "MRU 1492") {
 		t.Fatalf("production-shaped explicit MRU must reject lower MTU in preflight, got %v", err)
 	}
+	_, err = svc.PrepareChange(t.Context(), []byte(`{"type":"pppoe.session.edit","payload":{"name":"pppoe0","description":"WAN1-Mobile","enabled":true,"mtu":1500}}`))
+	if err == nil || !strings.Contains(err.Error(), "不支持在线改 MTU") {
+		t.Fatalf("enabled production-shaped session must reject online MTU changes, got %v", err)
+	}
 	data, err := svc.Wan(t.Context())
 	if err != nil {
 		t.Fatal(err)
