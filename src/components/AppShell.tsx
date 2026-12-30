@@ -21,6 +21,7 @@ import {
   Menu,
   Moon,
   Radio,
+  RadioTower,
   Route,
   Search,
   Server,
@@ -66,6 +67,7 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       { to: '/interfaces', label: '接口管理', icon: Cable },
       { to: '/routing', label: '路由管理', icon: Route },
+      { to: '/wan', label: 'WAN / 多拨', icon: RadioTower },
       { to: '/nat', label: 'NAT 转发', icon: ArrowLeftRight },
       { to: '/dhcp', label: 'DHCP 服务', icon: Server },
       { to: '/clients', label: '终端设备', icon: Users },
@@ -104,6 +106,7 @@ const SEARCH_PAGES: { path: string; title: string; group: string; icon: LucideIc
   { path: '/', title: '网络概览', group: '控制台', icon: LayoutDashboard, keywords: 'dashboard overview 首页 总览 流量 状态 概览' },
   { path: '/interfaces', title: '接口管理', group: '网络', icon: Cable, keywords: 'interface eth0 wan lan 网卡 接口' },
   { path: '/routing', title: '路由管理', group: '网络', icon: Route, keywords: 'route static 静态路由 下一跳 网关' },
+  { path: '/wan', title: '多线接入 · WAN 与 PPPoE', group: '网络', icon: RadioTower, keywords: 'wan pppoe multi-wan 多拨 多线 宽带 拨号 默认出口 默认路由 负载均衡 故障切换 聚合 运行态' },
   { path: '/nat', title: 'NAT 与端口转发', group: '网络', icon: ArrowLeftRight, keywords: 'nat dnat port forward 映射 端口转发' },
   { path: '/dhcp', title: 'DHCP 服务', group: '网络', icon: Server, keywords: 'dhcp dns 租约 地址池 静态分配' },
   { path: '/clients', title: '终端设备', group: '网络', icon: Users, keywords: 'client device 终端 设备 在线 隔离' },

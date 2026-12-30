@@ -15,6 +15,7 @@ type Service interface {
 	Overview(ctx context.Context, rangeStr string) (*OverviewData, error)
 	Interfaces(ctx context.Context) ([]InterfaceInfo, error)
 	Routes(ctx context.Context) (*RouteData, error)
+	Wan(ctx context.Context) (*WanData, error)
 	Firewall(ctx context.Context) (*FirewallData, error)
 	Nat(ctx context.Context) (*NatData, error)
 	Clients(ctx context.Context) (*ClientData, error)

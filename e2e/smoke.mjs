@@ -124,7 +124,7 @@ const step = async (name, fn) => {
       const logout = document.querySelector('.profile-logout')?.getBoundingClientRect().bottom ?? Infinity;
       return { items: links.length, last: Math.max(...links), logout, height: window.innerHeight, scrollOverflow: sidebar ? sidebar.scrollHeight - sidebar.clientHeight : 0 };
     });
-    assert.equal(desktopShell.items, 19, 'all desktop navigation entries are present');
+    assert.equal(desktopShell.items, 20, 'all desktop navigation entries are present');
     assert.ok(desktopShell.last <= desktopShell.height && desktopShell.logout <= desktopShell.height, `sidebar links and logout fit fully at 1440x900: ${JSON.stringify(desktopShell)}`);
     assert.ok(desktopShell.scrollOverflow <= 1, 'desktop sidebar does not hide bottom entries behind internal scrolling');
     assert.match(await page.title(), /概览/);

@@ -11,6 +11,9 @@ import (
 
 const maxLockFileBytes = 128
 
+// ErrRunLocked reports that another process holds the managed-directory lock.
+var ErrRunLocked = errors.New("another backup operation is already running in this directory")
+
 // dirLock is an exclusive advisory lock held through an O_EXCL lock file in
 // the managed output directory. It serializes `backup run` and `backup prune`
 // across processes; release removes the file.
@@ -54,7 +57,7 @@ func acquireRunLock(dir string) (*dirLock, error) {
 				continue
 			}
 		}
-		return nil, fmt.Errorf("another backup operation is already running in this directory (lock: %s)", path)
+		return nil, fmt.Errorf("%w (lock: %s)", ErrRunLocked, path)
 	}
 	return nil, errors.New("could not acquire the backup directory lock")
 }

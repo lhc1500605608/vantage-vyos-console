@@ -209,7 +209,14 @@ func run(args []string, stderr io.Writer) int {
 	}
 	defer apiLn.Close()
 
-	svc := &service{engine: engine, started: started, version: version, pid: os.Getpid()}
+	backupSvc := loadGuardBackupService(store, os.Getenv)
+	defer backupSvc.Close()
+	if backupSvc.Code() == "READY" {
+		logf("event=backup_service state=ready")
+	} else {
+		logf("event=backup_service state=disabled code=%s", backupSvc.Code())
+	}
+	svc := &service{engine: engine, backups: backupSvc, started: started, version: version, pid: os.Getpid()}
 	adminServer := &ipc.Server{AllowedUIDs: adminUIDs, PeerOf: ipc.PeerCredentials, Handler: svc.handleAdmin}
 	apiServer := &ipc.Server{AllowedUIDs: apiUIDs, PeerOf: ipc.PeerCredentials, Handler: svc.handleAPI}
 	serveErrors := make(chan error, 2)

@@ -38,6 +38,7 @@ import { cx, formatCount, formatDateTime, formatTime, formatUptime, roleLabel } 
 import { HostHealthDetails, formatBytePair } from '../components/hostHealth';
 import { AlertsOpsPanel } from '../components/AlertsOpsPanel';
 import { BackupCliCard } from '../components/BackupCliCard';
+import { BackupManagerPanel } from '../components/BackupManagerPanel';
 import type { AuditLogEntry, SystemData } from '../../shared/types';
 import '../styles/secondary.css';
 
@@ -99,8 +100,8 @@ export function SystemPage() {
   const toast = useToast();
   const [tab, setTab] = useState<'audit' | 'config'>('audit');
   const [auditPage, setAuditPage] = useState(1);
-  // Bumped by the page-level Refresh button so the admin-only alert panel reloads with the rest of the page.
-  const [alertsRefreshToken, setAlertsRefreshToken] = useState(0);
+  // Bumped by the page-level Refresh button so the admin-only alert and backup panels reload with the rest of the page.
+  const [adminRefreshToken, setAdminRefreshToken] = useState(0);
   const system = useApi<SystemData>('/system');
   const auditLog = useApi<AuditLogPage>(isAdmin ? `/admin/audit?page=${auditPage}&pageSize=10` : null);
   const config = useApi<ConfigText>(isAdmin && tab === 'config' ? '/config/running' : null);
@@ -112,7 +113,7 @@ export function SystemPage() {
     system.refetch();
     if (isAdmin) {
       auditLog.refetch();
-      setAlertsRefreshToken((value) => value + 1);
+      setAdminRefreshToken((value) => value + 1);
     }
     if (isAdmin && tab === 'config') config.refetch();
     void changes.refresh();
@@ -328,12 +329,20 @@ export function SystemPage() {
           {isAdmin && (
             <AlertsOpsPanel
               backendSupportsAlerts={Boolean(meta?.features)}
-              refreshToken={alertsRefreshToken}
+              refreshToken={adminRefreshToken}
             />
           )}
 
-          {/* Admin-only read-only CLI reference for encrypted backups (B1/B2): static text, no API call. */}
-          {isAdmin && <BackupCliCard />}
+          {/* Admin-only encrypted backup management. The Go API advertises meta.features and serves /api/backups/*;
+              the legacy Node server has neither, so it keeps only the static CLI reference and is never probed. */}
+          {isAdmin && (meta?.features ? (
+            <>
+              <BackupManagerPanel refreshToken={adminRefreshToken} />
+              <BackupCliCard compact />
+            </>
+          ) : (
+            <BackupCliCard />
+          ))}
 
           <section className="card system-log-card">
             <div className="system-log-head">

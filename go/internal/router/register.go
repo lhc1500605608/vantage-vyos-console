@@ -40,7 +40,7 @@ type Module struct {
 
 // Register builds the router/change/telemetry services from srv's config and
 // store and mounts all of their routes on srv's mux: overview/interfaces/routes/
-// firewall/nat/clients/dhcp/security/system/config-runnning/search/wireguard,
+// wan/firewall/nat/clients/dhcp/security/system/config-runnning/search/wireguard,
 // security event resolution, /api/changes*, /api/audit/* and /api/ingest/flows.
 // It must be called exactly once per server (telemetry routes are mounted here).
 func Register(srv *httpapi.Server) error {
@@ -143,6 +143,7 @@ func (m *Module) Mount(srv *httpapi.Server) {
 	srv.HandleFunc("GET /api/overview", m.handleOverview)
 	srv.HandleFunc("GET /api/interfaces", m.handleInterfaces)
 	srv.HandleFunc("GET /api/routes", m.handleRoutes)
+	srv.HandleFunc("GET /api/wan", m.handleWan)
 	srv.HandleFunc("GET /api/firewall", m.handleFirewall)
 	srv.HandleFunc("GET /api/nat", m.handleNat)
 	srv.HandleFunc("GET /api/clients", m.handleClients)
@@ -224,6 +225,15 @@ func (m *Module) handleInterfaces(w http.ResponseWriter, r *http.Request) {
 
 func (m *Module) handleRoutes(w http.ResponseWriter, r *http.Request) {
 	data, err := m.router.Routes(r.Context())
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	httpapi.WriteJSON(w, http.StatusOK, data)
+}
+
+func (m *Module) handleWan(w http.ResponseWriter, r *http.Request) {
+	data, err := m.router.Wan(r.Context())
 	if err != nil {
 		fail(w, err)
 		return

@@ -92,6 +92,41 @@ type AlertsConfig struct {
 
 const defaultAlertGuardSocket = "/run/vantage/guardd-api.sock"
 
+// defaultBackupGuardSocket is guardd's restricted API socket for the admin
+// Web backup endpoints. Backups never use the admin socket.
+const defaultBackupGuardSocket = "/run/vantage/guardd-api.sock"
+
+// resolveBackupGuardSocket resolves guardd's API socket for the admin-only
+// Web backup module from VANTAGE_GUARD_SOCKET. off/disabled/none/direct leave
+// the module registered but unavailable; an explicit socket path is used
+// as-is (validated by load).
+func resolveBackupGuardSocket(env func(string) string) string {
+	raw := strings.TrimSpace(env("VANTAGE_GUARD_SOCKET"))
+	switch strings.ToLower(raw) {
+	case "":
+		return defaultBackupGuardSocket
+	case "off", "disabled", "none", "direct":
+		return ""
+	}
+	return raw
+}
+
+// validSocketPath mirrors the alert socket path validation: an absolute Unix
+// or Windows path without whitespace, control characters or ".." segments.
+func validSocketPath(socket string) bool {
+	if socket == "" || len(socket) > 200 || strings.TrimSpace(socket) != socket || strings.Contains(socket, "..") {
+		return false
+	}
+	for _, r := range socket {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	unixAbs := strings.HasPrefix(socket, "/")
+	winAbs := len(socket) >= 3 && ((socket[0] >= 'A' && socket[0] <= 'Z') || (socket[0] >= 'a' && socket[0] <= 'z')) && socket[1] == ':' && (socket[2] == '\\' || socket[2] == '/')
+	return unixAbs || winAbs
+}
+
 // DefaultAlertsConfig returns the documented alert defaults: disabled webhook,
 // warning minimum severity, 90% memory/disk, 80C temperature, 15 minute cooldown.
 func DefaultAlertsConfig() AlertsConfig {
@@ -322,6 +357,10 @@ type Config struct {
 	Containers                ContainersConfig
 	Registry                  RegistryConfig
 	Alerts                    AlertsConfig
+	// BackupSocket is guardd's restricted API socket used by the admin-only
+	// Web backup endpoints (VANTAGE_GUARD_SOCKET). Empty keeps the routes
+	// registered but reports backups as unavailable.
+	BackupSocket string
 }
 
 func (c *Config) IsDemo() bool { return c.Mode == model.ModeDemo }
@@ -557,6 +596,10 @@ func load(get func(string) (string, bool), getenv func(string) string) (Config, 
 	if err != nil {
 		return Config{}, err
 	}
+	backupSocket := resolveBackupGuardSocket(env)
+	if backupSocket != "" && !validSocketPath(backupSocket) {
+		return Config{}, errors.New("VANTAGE_GUARD_SOCKET 不是有效的 Unix socket 绝对路径。")
+	}
 
 	cfg := Config{
 		Mode:                      mode,
@@ -609,8 +652,9 @@ func load(get func(string) (string, bool), getenv func(string) string) (Config, 
 			PublicHost:       publicHost,
 			DefaultBindIP:    defaultBindIP,
 		},
-		Registry: RegistryConfig{APIURL: registryURL, TimeoutMs: registryTimeout},
-		Alerts:   alertsCfg,
+		Registry:     RegistryConfig{APIURL: registryURL, TimeoutMs: registryTimeout},
+		Alerts:       alertsCfg,
+		BackupSocket: backupSocket,
 	}
 	if cfg.Mode != model.ModeLive {
 		cfg.Containers.Host = ""

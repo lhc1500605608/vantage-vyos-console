@@ -14,6 +14,8 @@
 
 > **生产运维第三波（2026-12-29）**：guardd API socket新增严格只读状态，外发告警现可直接观测`RESCUE_HOLD`、`ROLLED_BACK`、`COMMITTED`并与数据库回退信号去重/降级；`vantage-ctl backup run/list/verify-all/prune`支持批处理、原子manifest、锁与安全保留；NAT页以完整只读表展示全部Source NAT规则、禁用项、MASQUERADE/固定地址转换、未知结构与多WAN配置摘要，明确Source NAT不可写，DNAT仍按原流程可管理。详见 [第三波验收记录](docs/PRODUCTION-WAVE3.md)。
 
+> **All-in-one 第五阶段第一波（2026-12-30）**：完成隔离 iKuai V4 只读多拨/分流基准文档；新增 `GET /api/wan` 与“WAN / 多拨”只读态势页（多 PPPoE 会话配置+内核运行态、动态双栈地址、默认出口、健康/速率/错误，凭据绝不回显，明确尚不开放拨号写入）；Web 加密备份可通过 guardd 特权桥接由管理员执行状态查看、立即备份、纯内存校验和下载密文，恢复仍仅CLI，口令仅留root环境。详见 [第五阶段记录](docs/PRODUCTION-WAVE5.md)、[iKuai基准](docs/IKUAI-BENCHMARK.md)。
+
 ![Vantage 概览](docs/screenshots/overview-light.png)
 
 ## 目录

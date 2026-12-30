@@ -9,6 +9,7 @@ import { LoginPage } from './pages/LoginPage';
 import { OverviewPage } from './pages/OverviewPage';
 import { InterfacesPage } from './pages/InterfacesPage';
 import { RoutingPage } from './pages/RoutingPage';
+import { WanPage } from './pages/WanPage';
 import { NatPage } from './pages/NatPage';
 import { DhcpPage } from './pages/DhcpPage';
 import { ClientsPage } from './pages/ClientsPage';
@@ -94,6 +95,7 @@ function AppRoutes() {
         <Route path="/" element={<OverviewPage />} />
         <Route path="/interfaces" element={<InterfacesPage />} />
         <Route path="/routing" element={<RoutingPage />} />
+        <Route path="/wan" element={<WanPage />} />
         <Route path="/nat" element={<NatPage />} />
         <Route path="/dhcp" element={<DhcpPage />} />
         <Route path="/clients" element={<ClientsPage />} />

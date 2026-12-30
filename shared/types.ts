@@ -1626,6 +1626,148 @@ export interface RegistryInstallInput {
   volumes: { name: string; containerPath: string }[];
 }
 
+/** Read-only WAN / PPPoE posture (GET /api/wan). Authentication values are never part of this contract. */
+export type WanHealth = 'connected' | 'disconnected' | 'dialing_or_down' | 'disabled' | 'unknown';
+
+export interface WanRuntime {
+  available: boolean;
+  up: boolean | null;
+  operState: string | null;
+  carrier: boolean | null;
+  lowerUp: boolean | null;
+  addresses: string[];
+  rxBytes: number | null;
+  txBytes: number | null;
+  rxErrors: number | null;
+  txErrors: number | null;
+  rxDrops: number | null;
+  txDrops: number | null;
+  rxBps: number | null;
+  txBps: number | null;
+}
+
+export interface WanSession {
+  name: string;
+  kind: 'pppoe' | string;
+  description: string;
+  enabled: boolean;
+  sourceInterface: string;
+  hasUsername: boolean;
+  hasPasswordConfigured: boolean;
+  authRedacted: boolean;
+  defaultRoute: string | null;
+  mtu: number | null;
+  dialOnDemandSeconds: number | null;
+  ipv6Enabled: boolean | null;
+  configuredIPv4: string[];
+  configuredIPv6: string[];
+  runtime: WanRuntime;
+  defaultEgress: boolean;
+  health: WanHealth | string;
+  reasons: string[];
+}
+
+export interface WanSummary {
+  total: number;
+  enabled: number;
+  connected: number;
+  disconnected: number;
+  multiWan: boolean;
+  defaultEgressInterfaces: string[];
+  defaultEgressV6: string[];
+  runtimeAvailable: boolean;
+}
+
+export interface WanCapabilities {
+  write: boolean;
+  loadBalancing: boolean;
+  reason: string;
+}
+
+export interface WanData {
+  mode: OperatingMode | string;
+  generatedAt: number;
+  summary: WanSummary;
+  sessions: WanSession[];
+  capabilities: WanCapabilities;
+  notices: string[];
+}
+
+/** Admin-only encrypted backup management (GET /api/backups/status, POST /run, POST /verify, GET /download/{name}). */
+export interface BackupEntry {
+  name: string;
+  size: number;
+  /** RFC 3339 timestamp from guardd. */
+  createdAt: string;
+  snapshot: string;
+  hostname: string;
+  formatVersion: number;
+}
+
+export interface BackupLastOperation {
+  kind: 'run' | 'verify' | string;
+  startedAt: string;
+  finishedAt: string;
+  ok: boolean;
+  code?: 'OK' | 'FAILED' | 'BUSY' | 'TIMEOUT' | 'CANCELED' | string;
+  name?: string;
+  size?: number;
+  kept?: number;
+  pruned?: number;
+  skipped?: number;
+  verified?: number;
+  failed?: number;
+}
+
+export interface BackupLimits {
+  maxDownloadBytes: number;
+  downloadChunkBytes: number;
+  jobTimeoutSeconds?: number;
+}
+
+export interface BackupStatus {
+  reachable: boolean;
+  supported: boolean;
+  available: boolean;
+  configured: boolean;
+  code: string;
+  notice?: string;
+  retention: number;
+  entries: BackupEntry[];
+  totalEntries: number;
+  updatedAt?: string | null;
+  lastOperation?: BackupLastOperation | null;
+  busy: boolean;
+  restorePolicy: 'cli-only' | string;
+  limits: BackupLimits;
+}
+
+export interface BackupRunResult {
+  name: string;
+  size: number;
+  createdAt: string;
+  snapshot: string;
+  kept: number;
+  pruned: number;
+  skipped: number;
+  retention: number;
+}
+
+export interface BackupVerifyEntry {
+  name: string;
+  ok: boolean;
+  size: number;
+  reason?: string;
+}
+
+export interface BackupVerifyResult {
+  ok: boolean;
+  total: number;
+  passed: number;
+  failed: number;
+  results: BackupVerifyEntry[];
+}
+
 export interface ApiErrorShape {
   error: {
     code: string;

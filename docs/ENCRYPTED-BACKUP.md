@@ -265,3 +265,118 @@ echo "verify-all exit=$?"   # 0=全部通过；1=有失败/没有任何备份；
 - `go/internal/backup` 新增：`Run` 4 轮创建 N=3 轮转（第 4 次仅删最旧、manifest/文件 0600、无锁与临时残留、保留项可 verify、manifest 无口令/明文）、`--snapshot` 透传、无 `--prune` 不删除但 manifest 跟踪、独立 `Prune`（含缺失条目对账与幂等）、失败不 prune 不改 manifest（源错误/无效 fingerprint/取消/损坏 manifest、锁释放）、外来文件/未入 manifest 的合法命名文件/坏 magic 文件/符号链接不被删除、被跟踪文件变符号链接时跳过不跟随、manifest 严格校验（损坏 JSON、版本、重复、路径穿越、缺失 updatedAt、符号链接、超大、非法字段）、并发锁（文件锁、活 PID 锁、不可解析锁 fail closed、非 Windows 死 PID 陈旧锁清理、符号链接锁拒绝）、`ListBackups`/`VerifyAll`（正确计数、篡改/错口令/托管命名垃圾、外来文件忽略、符号链接 skipped、空/缺目录、只读不改 manifest 与文件）。
 - `go/cmd/vantage-ctl` 新增：B2 帮助纯 ASCII、新参数解析与 `--keep` 边界、缺必需参数退出 2、缺口令不创建目录、经 `run()` 的 `backup run`（`--prune` 轮转、无 `--prune` 不删除、自定义 `--prefix`、无口令/明文泄漏）、`list`（无需口令、`INVALID` 计数与退出码 1）、`verify-all`（正确 0、篡改/错口令/垃圾候选 1 与计数）、`prune`（删除跟踪旧备份、保留外来文件、无 manifest 拒绝）、缺/空目录行为。
 - 仍为 fake/注入时钟与临时目录单测，不执行真实 vbash、systemd、cron、rclone、生产或 Lab 操作。真实路由器上的定时任务与离机链路需管理员在实验环境演练后自行部署；本次未安装任何 timer/cron。
+
+## 8. Web 管理（仅管理员：状态 / 立即备份 / 校验 / 下载密文）
+
+第五阶段（2026-12-29）。guardd 仍是唯一持有备份口令、读写备份目录的组件；`vantage-api` 以非 root 的 `vantage-api` 用户运行，只通过现有的、按 peer UID 授权的 guardd API socket（`VANTAGE_GUARD_SOCKET`，默认 `/run/vantage/guardd-api.sock`）调用严格受限的备份操作。**不提供 Web restore / prune / delete**：恢复仍仅限 CLI `vantage-ctl backup restore`。
+
+### 8.1 guardd 配置（root-only `/config/vantage/env/guardd.env`，0600）
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `VANTAGE_BACKUP_DIR` | `/config/vantage/backups` | 唯一受管备份目录。必须为绝对路径、无 `..` 段、非符号链接的真实目录；Unix 上须为仅属主可访问（`0700`）。不存在时首次 `run` 以 `0700` 创建（不会在仅查看状态时创建）。 |
+| `VANTAGE_BACKUP_KEEP` | `14` | 保留份数，整数 `1..1000`。`run` 成功后按既有 `Run` 逻辑清理超出保留的最新之外且已入 manifest 的旧备份。 |
+| `VANTAGE_BACKUP_PASSPHRASE_FILE` | 未设置 | 口令文件：普通文件、非符号链接、Unix 上属主为 guardd 运行用户且权限 `0600`（root:root 0600），去除末尾 CR/LF 后须满足口令强度。 |
+| `VANTAGE_BACKUP_PASSPHRASE` | 未设置 | 口令的环境变量替代来源（root-only env；不得提交到仓库）。与 `_FILE` 二者只能设置一个。 |
+
+- 口令强度沿用现有规则：至少 12 个字符、至多 1024 字节、合法 UTF-8、单行、非纯空白。**未配置口令、口令过弱、两个来源同时设置、口令文件不可用、目录/保留配置非法时，Web 备份为 disabled**：guardd 仍正常启动并保护路由；`GET /api/backups/status` 返回 `configured:false`、稳定的 `code` 与静态 `notice`；`run`/`verify`/`download` 返回 `503 BACKUP_DISABLED`。不会自动生成弱密钥、不会回退到默认口令。
+- 口令只存在于 guardd 进程内存（`backup.Service` 私有副本），不写入目录/manifest、不返回给 API、不记录到日志或审计；guardd 退出时 `Close()` 清零。guardd 日志只记录 `event=backup_service state=ready|disabled code=...`。
+- 审计与错误不回显口令、明文配置、密文、绝对路径或原始文件错误文本；只暴露固定错误码、托管备份名、大小、计数与时间。
+
+### 8.2 HTTP API 契约（全部 `RequireRole(admin)`；写请求受全局 CSRF 保护）
+
+写请求（`POST /api/backups/run|verify`）必须带 `Content-Type: application/json` 与 `X-Vantage-Client: web`（与现有全局 CSRF 校验一致，可为空请求体）；非管理员返回 `403 FORBIDDEN`，未登录 `401 UNAUTHENTICATED`，缺 CSRF 头 `403 CSRF_FAILED`，非 JSON `415`。错误统一为 `{"error":{"code":"...","message":"..."}}`。
+
+#### GET `/api/backups/status`
+
+正常、disabled、guardd 不可达或版本过旧时均返回 `200`（便于前端展示不可用原因）；仅在 guardd 返回非预期错误时返回 `502/503`。响应：
+
+```json
+{
+  "reachable": true,
+  "supported": true,
+  "available": true,
+  "configured": true,
+  "code": "READY",
+  "notice": "Encrypted backups are enabled. ... restore is available only from the CLI ...",
+  "retention": 14,
+  "entries": [
+    {"name": "vantage-backup-20261229T120000Z-0123456789ab.vngbak", "size": 1234,
+     "createdAt": "2026-12-29T12:00:00Z", "snapshot": "lkg-....boot", "hostname": "vyos-lab", "formatVersion": 1}
+  ],
+  "totalEntries": 1,
+  "updatedAt": "2026-12-29T12:00:00Z",
+  "lastOperation": {"kind": "run", "startedAt": "...", "finishedAt": "...", "ok": true,
+                    "code": "OK", "name": "vantage-backup-...vngbak", "size": 1234, "kept": 1, "pruned": 0},
+  "busy": false,
+  "restorePolicy": "cli-only",
+  "limits": {"maxDownloadBytes": 33574952, "downloadChunkBytes": 262144, "jobTimeoutSeconds": 90}
+}
+```
+
+- `entries` 仅来自严格校验的 manifest（最近 20 份，新→旧），不含路径、指纹、口令或密文；`totalEntries` 为 manifest 总数；`updatedAt` 为 manifest `updatedAt`；没有备份时 `entries: []`。
+- `lastOperation` 是 guardd 进程内最近一次 `run`/`verify` 的安全汇总（`kind: "run"|"verify"`，计数、生成名、`ok`、`code`），进程重启后为空。`run` 的 `code` 可为 `OK`/`FAILED`/`BUSY`/`TIMEOUT`/`CANCELED`；`verify` 为 `OK`/`FAILED`/`TIMEOUT`。
+- `code` 取值：`READY`；`DISABLED_NOT_CONFIGURED`、`DISABLED_WEAK_PASSPHRASE`、`DISABLED_PASSPHRASE_FILE`、`DISABLED_AMBIGUOUS_PASSPHRASE`、`DISABLED_INVALID_BACKUP_DIR`、`DISABLED_INVALID_RETENTION`、`DISABLED_NO_SNAPSHOT_SOURCE`；API 层补充 `GUARD_UNREACHABLE`（guardd 不可达或 `VANTAGE_GUARD_SOCKET` 为 off）与 `UNSUPPORTED`（旧 guardd 拒绝备份操作或 API socket 未授权该调用）。
+- `reachable`：API 能与 guardd API socket 通信并得到可识别应答；`supported`：guardd 支持受限备份操作；`available = reachable && supported && configured`。`configured:false` 时仍会尽量返回 `retention` 与可读的 manifest `entries`（仅元数据）。
+
+#### POST `/api/backups/run`
+
+无参数、空 JSON 请求体。调用既有 `backup.Run` 创建一份新备份（最新 LKG；AES-256-GCM + scrypt；`0600` 原子写）并在成功后按 `VANTAGE_BACKUP_KEEP` 清理。`200` 响应：
+
+```json
+{"name":"vantage-backup-20261229T120000Z-0123456789aa.vngbak","size":1234,
+ "createdAt":"2026-12-29T12:00:00Z","snapshot":"lkg-....boot","kept":14,"pruned":1,"skipped":0,"retention":14}
+```
+
+不含服务器路径（`file`/`manifestPath` 不返回）、明文、口令或密文。`pruned`/`skipped` 为计数。失败码：`409 BACKUP_BUSY`（guardd 内已有任务或 CLI 持有目录锁）、`503 BACKUP_DISABLED`、`503 BACKUP_UNAVAILABLE`、`504 BACKUP_TIMEOUT`、`502 BACKUP_FAILED`。失败不会清理旧备份（沿用 `Run` 语义）。
+
+#### POST `/api/backups/verify`
+
+无参数、空 JSON 请求体。由 guardd 逐份对 manifest 跟踪的备份在**内存中**执行完整 `VerifyFile`（AES-GCM 认证/解密/头部与载荷一致性/配置校验和），不写文件、不改配置/guardd 路由状态、不需要 `vantage-api` 读文件。`200` 响应（即使存在失败项也是 `200`，以 `ok` 区分；同时写失败审计）：
+
+```json
+{"ok":false,"total":2,"passed":1,"failed":1,
+ "results":[{"name":"vantage-backup-...vngbak","ok":false,"size":1234,"reason":"decrypt_failed"},
+            {"name":"vantage-backup-...vngbak","ok":true,"size":1234}]}
+```
+
+`reason` 为固定码：`missing`、`not_regular`、`unreadable`、`size_mismatch`、`too_large`、`decrypt_failed`、`invalid_file`；不回显原始错误、路径、密文或明文。结果按 manifest `createdAt` 新→旧。单次最多校验 `1000` 份（超过返回 `422 BACKUP_TOO_MANY`，请用 CLI `verify-all`）。其它失败码：`409 BACKUP_BUSY`、`503 BACKUP_DISABLED`、`503 BACKUP_UNAVAILABLE`、`504 BACKUP_TIMEOUT`、`502 BACKUP_FAILED`（例如 manifest 损坏）。
+
+#### GET `/api/backups/download/{name}`
+
+- `name` 必须严格匹配托管命名 `<prefix>-YYYYMMDDTHHMMSSZ-<12 hex>.vngbak`（无 `/`、`\\`、`..`、控制字符）且在 manifest 中有记录；否则 `400 BACKUP_INVALID_NAME`。合法格式但未入 manifest / 文件缺失 → `404 BACKUP_NOT_FOUND`；文件为符号链接/非普通文件/大小与 manifest 不一致/非备份 magic → `409 BACKUP_FILE_UNSAFE`；任务进行中 → `409 BACKUP_BUSY`。
+- 成功 `200`，响应头：`Content-Type: application/octet-stream`、`Content-Disposition: attachment; filename="<name>"`、`Content-Length`、`Cache-Control: no-store`、`X-Content-Type-Options: nosniff`；响应体为**原始密文文件字节**（与磁盘文件逐字节相同，不含明文/口令/额外包装）。
+- 读取路径：API 不直接读备份文件，也不落地临时密文；guardd 先校验目录/manifest/文件安全性，按 `256 KiB` 原始密文分块返回（每块 JSON base64 约 350 KiB，远低于 IPC 1 MiB 行上限），首块附带整份密文的 SHA-256 与总大小；API 在内存中拼接（上限为格式上限 `MaxBackupBytes = 33,574,952` 字节，约 32 MiB + 包头）并核对总大小、块边界、整文件 SHA-256 与备份 magic，任一不符返回 `502 BACKUP_DOWNLOAD_INTEGRITY`，不发送部分数据。每块请求都是新的 guardd IPC 连接，带独立 10 秒超时；guardd 在每块重新校验名称、manifest 跟踪、非符号链接、大小与 magic。manifest 跟踪文件在下载期间被并发清理/替换时，API 丢弃已拼出的整份数据并返回错误。
+- 该路由只返回上述受管密文，不接受任何路径参数或任意文件名，也不返回 manifest、口令文件、快照、状态目录或其它任何文件。
+
+#### 明确不提供
+
+`POST /api/backups/restore`、`/api/backups/prune`、`/api/backups/delete` 等均未注册（`404`）；API socket 的备份操作集合只有 `backup-status`、`backup-run`、`backup-verify`、`backup-download`。恢复、独立 prune、口令轮换、离机复制仍仅通过 `vantage-ctl backup ...` 在主机端执行。
+
+### 8.3 guardd API socket 受限协议（与 `router` 共用同一 socket，独立 op 名）
+
+复用 `go/internal/ipc` 的按行 JSON 协议与 peer UID 白名单（`VANTAGE_GUARD_API_UIDS` / `vantage-api` 用户；未授权 peer 在读取请求前即被 `FORBIDDEN` 拒绝）。新增请求字段 `name`/`offset`/`length` 与响应字段 `backupStatus`/`backupRun`/`backupVerify`/`backupChunk`；其余操作若携带这些字段或备份操作携带任何额外字段均返回 `INVALID_REQUEST`。请求解码仍 `DisallowUnknownFields`。
+
+| `op` | 请求参数 | `ok:true` 响应字段 |
+| --- | --- | --- |
+| `backup-status` | 无 | `backupStatus`（同上 `Status`，但无 API 层的 `reachable/supported/available`） |
+| `backup-run` | 无 | `backupRun`（同上 `RunSummary`） |
+| `backup-verify` | 无 | `backupVerify`（同上 `VerifySummary`） |
+| `backup-download` | `name`（严格托管名，且在 manifest 中）、`offset`（`>=0`）、`length`（`1..262144`） | `backupChunk: {name, offset, totalSize, sha256(仅 offset=0), data(base64)}` |
+
+协议错误码：`BACKUP_DISABLED`（消息为静态 notice）、`BACKUP_BUSY`、`INVALID_NAME`、`NOT_FOUND`、`UNSAFE_FILE`、`INVALID_REQUEST`、`TOO_MANY`、`BACKUP_TIMEOUT`、`BACKUP_CANCELED`、`BACKUP_FAILED`、`FORBIDDEN`。guardd 不返回任何路径或原始错误文本。
+
+### 8.4 并发、超时与生命周期
+
+- guardd `backup.Service` 用读写锁实现单飞：`run`/`verify` 取排他锁（`TryLock`，已有任务立即 `BACKUP_BUSY`，不排队），`download` 取共享读锁（有任务立即 `BACKUP_BUSY`，多个下载可并行）。`run` 还受既有 `.vantage-backup.lock` 目录锁保护，与 CLI `vantage-ctl backup run/prune` 互斥（锁被占用同样映射为 `BACKUP_BUSY` → HTTP 409）。
+- guardd 任务超时 `90s`（`Service.jobTimeout`）；API IPC 超时：status `3s`、run/verify `100s`、每块 download `10s`、dial `2s`；HTTP 下载总时长由块数×单块超时自然有界。备份任务在 guardd 的每连接 goroutine 中执行，不占用主循环，不影响 guardd 探针心跳/看门狗；`run` 的 scrypt/IO 可能短时占用 CPU。
+- API 模块在 `vantage-api` 退出时 `Close()` 取消在途 guardd 调用；guardd 退出时等待在途任务/下载后清零内存口令。下载不写任何临时文件，API 与 guardd 都不缓存密文到磁盘。
+
+### 8.5 测试与边界
+
+- `go/internal/backup` 新增 `Service` 单测：缺口令/弱口令/非法目录（相对路径、`..`、普通文件、Unix 下 `0755` 目录）/非法保留/空源均 disabled 且不创建目录、不泄漏口令或路径；`Run` 保留轮转（keep=2，第 3 次清理 1 份）与 manifest 一致；`Status` 最近 20 份截断、`totalEntries`、`busy`、`lastOperation`、无路径/指纹/口令/明文；`Verify` 全部通过、篡改密文 `decrypt_failed`、错误口令同一泛化原因、目录/符号链接/大小不符/非备份内容/缺失的固定 `reason`；分块下载（37 字节块）重组与磁盘密文逐字节相同、首块 SHA-256 正确、无明文/口令；路径穿越/非托管名/未入 manifest/空名/越界 offset 与 length/未跟踪托管命名文件/符号链接/错误大小/非 magic 全部拒绝；`Run`/`Verify`/下载与 `opMu` 互斥及目录锁占用返回 `ErrBusy` 且不删他人锁；损坏 manifest 时四操作均失败、不误删且错误不含 canary；校验 1000 份上限与 status 截断；disabled 时仍可读既有 manifest 元数据。
+- `go/cmd/vantage-guardd` 新增：无口令默认 disabled；env 口令与口令文件两种启用路径；两者同时设置、弱口令/含换行口令、非数字/越界 keep、相对/`..` 目录、缺失口令文件均 disabled 且 notice 不回显口令/路径；guardd API handler 对 `backup-status/run/verify/download` 的参数走私、非法/穿越名、未跟踪名、`restore-lkg`/`backup-restore`/`backup-prune`/`backup-delete` 全部拒绝，不触碰 router backend；无口令时 status 仍返回说明、其它备份操作 `BACKUP_DISABLED`。
+- `go/internal/backupweb` 新增使用真实 `ipc.Server`（Unix socket，注入 peer 身份）与真实 `httpapi.Server`（demo 模式、真实登录会话）的端到端测试：未登录 `401`；operator/viewer 对四个路由全部 `403` 且不触发任何操作；缺少 `X-Vantage-Client` 的 POST `403 CSRF_FAILED`、非 JSON `415`；admin `run` 三次（keep=2）→ 磁盘仅剩最新 2 份、第 3 次 `pruned=1`；`status` 的最近条目/`lastOperation`/`retention`/`limits` 且 JSON 不含口令、明文 canary、目录、指纹；`verify` 全通过；`download` 以 100 字节块跨多次 IPC 重组后与磁盘密文逐字节相同（随后再以默认块大小下载另一份），响应头正确；审计含 `backups.run/verify/download` 成功记录，详情/目标不含口令、明文、路径、指纹；拒绝非法名、未跟踪托管命名文件（含目录内外来文件）、多种 `..`/`%2F`/`%5C`/双重编码穿越、`restore/prune/delete` 路由不存在（`404`）、`GET /api/backups/run` 非 200；Unix 上跟踪文件被替换为符号链接时下载 `409 BACKUP_FILE_UNSAFE` 且不返回密文；拒绝后原密文仍可完整下载。
+- 同一端到端套件另覆盖：guardd 无口令时 `available/configured=false`、`run/verify/download` 均 `503 BACKUP_DISABLED` 且不创建目录、失败尝试写审计；并发 `run` 阻塞在快照源时第二个 `run`、`verify`、`download` 立即 `409 BACKUP_BUSY`，首个任务完成后可继续 `verify` 成功；旧 guardd 拒绝备份 op 时 status `reachable:true,supported:false,code:"UNSUPPORTED"`、写操作 `503 BACKUP_UNAVAILABLE`；socket 不存在 → status `GUARD_UNREACHABLE`；`VANTAGE_GUARD_SOCKET=off` → 路由保留但 `GUARD_UNREACHABLE` 且写操作 `503`；未授权 peer 在 `ipc.Server` 层即被 `FORBIDDEN` 拒绝且拿不到任何状态/下载数据（直接连接读取拒绝行恒为 `FORBIDDEN`；客户端在服务端读取请求前即关闭连接时，完整请求可能因 RST 竞态表现为 `GUARD_IO`，Windows 上更常见，同样不产生任何操作或数据）；直接 IPC 请求验证未知字段、参数走私、`restore/delete/prune` 拒绝、穿越名 `INVALID_NAME`、未跟踪托管名 `NOT_FOUND`、超大 length `INVALID_REQUEST`；客户端对篡改的整文件摘要返回 `INTEGRITY`、对 chunk 名称不符返回 `GUARD_PROTOCOL`，均不返回部分数据。
+- `go/internal/config` 新增：`VANTAGE_GUARD_SOCKET` 默认值、显式覆盖、`off/disabled/none/direct` 禁用、相对/`..`/控制字符/超长拒绝；`ALERT_GUARD_SOCKET` 不影响备份模块。
+- 未在真实 VyOS 上部署或运行；所有测试使用临时目录、临时 Unix socket 与快速 KDF（`N=16384`）加速，真实默认 KDF 为既有 `N=32768,R=8,P=1`。Windows 测试跳过 POSIX 权限位与符号链接部分；Linux 上这些断言生效。真实环境需在实验机验证：guardd.env 中口令文件权限（root:root 0600）、备份目录 `0700`、`vantage-api` 对 socket 的访问、以及通过反向代理打开 Web 下载后浏览器保存的密文字节与磁盘一致。

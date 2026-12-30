@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"vantage/internal/backup"
 	"vantage/internal/guard"
 	"vantage/internal/vyos"
 )
@@ -27,6 +28,12 @@ type Request struct {
 	TxID     string        `json:"txId,omitempty"`
 	Snapshot string        `json:"snapshot,omitempty"`
 	Service  string        `json:"service,omitempty"`
+	// Name/Offset/Length are used only by the restricted backup download
+	// operation: Name must be a strict managed backup name already tracked by
+	// guardd's manifest, and Offset/Length select a bounded ciphertext chunk.
+	Name   string `json:"name,omitempty"`
+	Offset int64  `json:"offset,omitempty"`
+	Length int    `json:"length,omitempty"`
 }
 
 type RestartInfo struct {
@@ -83,6 +90,13 @@ type Response struct {
 	Rescue      *guard.RescueResult  `json:"rescue,omitempty"`
 	Restart     *RestartInfo         `json:"restart,omitempty"`
 	Daemon      *DaemonInfo          `json:"daemon,omitempty"`
+	// Restricted encrypted-backup operations on the API socket. Responses
+	// contain only safe summaries or bounded ciphertext chunks, never paths,
+	// passphrases or configuration plaintext.
+	BackupStatus *backup.Status        `json:"backupStatus,omitempty"`
+	BackupRun    *backup.RunSummary    `json:"backupRun,omitempty"`
+	BackupVerify *backup.VerifySummary `json:"backupVerify,omitempty"`
+	BackupChunk  *backup.Chunk         `json:"backupChunk,omitempty"`
 }
 
 func ErrorResponse(code, message string) Response {

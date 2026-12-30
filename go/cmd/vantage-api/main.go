@@ -17,6 +17,7 @@ import (
 
 	"vantage/internal/alerts"
 	"vantage/internal/apps"
+	"vantage/internal/backupweb"
 	"vantage/internal/config"
 	"vantage/internal/httpapi"
 	"vantage/internal/ops"
@@ -56,6 +57,13 @@ func main() {
 	if err := ops.Register(srv); err != nil {
 		log.Fatalf("[vantage] diagnostics/WoL/Tailscale registration failed: %v", err)
 	}
+	// Admin-only encrypted backup management: guardd owns the passphrase and
+	// backup files; the API reaches it only through the restricted API socket.
+	backupModule := backupweb.NewModule(cfg.BackupSocket)
+	if err := backupModule.Register(srv); err != nil {
+		log.Fatalf("[vantage] encrypted backup registration failed: %v", err)
+	}
+	defer backupModule.Close()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
