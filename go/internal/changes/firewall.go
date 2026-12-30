@@ -6,12 +6,14 @@ import (
 	"strings"
 )
 
-// IPv6ReadOnlyReason explains why firewall ipv6 rules cannot be written.
-const IPv6ReadOnlyReason = "IPv6 防火墙规则当前仅支持只读查看，本控制台不会写入或修改 IPv6 规则。"
+const IPv6GroupUnsupportedReason = "规则使用了对象组或接口组，IPv6 编辑暂不支持这些引用。"
 
 var (
 	writableFirewallProtocols = map[string]bool{
 		"tcp": true, "udp": true, "tcp_udp": true, "icmp": true,
+	}
+	writableIPv6FirewallProtocols = map[string]bool{
+		"tcp": true, "udp": true, "tcp_udp": true, "ipv6-icmp": true,
 	}
 	validConnectionStates = map[string]bool{
 		"new": true, "established": true, "related": true, "invalid": true, "untracked": true,
@@ -26,6 +28,39 @@ var (
 // IsWritableFirewallProtocol reports whether the write path can express the
 // VyOS protocol value losslessly.
 func IsWritableFirewallProtocol(value string) bool { return writableFirewallProtocols[value] }
+
+func IsWritableIPv6FirewallProtocol(value string) bool {
+	return writableIPv6FirewallProtocols[value]
+}
+
+func firewallFamilyTitle(family string) string {
+	if normalizeFirewallFamily(family) == FirewallFamilyIPv6 {
+		return "IPv6 "
+	}
+	return ""
+}
+
+func firewallActionTitle(verb, family, noun string) string {
+	if normalizeFirewallFamily(family) == FirewallFamilyIPv6 {
+		return verb + " IPv6 " + noun
+	}
+	return verb + noun
+}
+
+func normalizeFirewallFamily(family string) string {
+	switch strings.ToLower(strings.TrimSpace(family)) {
+	case "", FirewallFamilyIPv4:
+		return FirewallFamilyIPv4
+	case FirewallFamilyIPv6:
+		return FirewallFamilyIPv6
+	default:
+		return ""
+	}
+}
+
+func firewallIPv6UsesGroups(rule FirewallRule) bool {
+	return rule.SourceGroup != nil || rule.DestinationGroup != nil || rule.SourcePortGroup != nil || rule.DestinationPortGroup != nil || strDeref(rule.InboundInterfaceGroup) != ""
+}
 
 // IsValidFirewallConnectionState reports whether value is a VyOS connection-state.
 func IsValidFirewallConnectionState(value string) bool { return validConnectionStates[value] }
@@ -72,11 +107,12 @@ func ReadOnlyReasonForUnsupported(codes []string) string {
 // if a caller hand-builds a rule object (or an older record lacks the ReadOnly
 // flag), values outside the writable model are still refused.
 func FirewallRuleReadOnlyReason(rule FirewallRule) string {
-	if rule.Family == FirewallFamilyIPv6 {
-		return IPv6ReadOnlyReason
-	}
-	if rule.Family != "" && rule.Family != FirewallFamilyIPv4 {
+	family := normalizeFirewallFamily(rule.Family)
+	if family == "" {
 		return "规则地址族（" + rule.Family + "）不受支持，已锁定为只读。"
+	}
+	if family == FirewallFamilyIPv6 && firewallIPv6UsesGroups(rule) {
+		return IPv6GroupUnsupportedReason
 	}
 	if rule.ReadOnly {
 		if rule.ReadOnlyReason != nil && strings.TrimSpace(*rule.ReadOnlyReason) != "" {
@@ -90,8 +126,14 @@ func FirewallRuleReadOnlyReason(rule FirewallRule) string {
 	if rule.Action != "accept" && rule.Action != "drop" && rule.Action != "reject" {
 		return "规则的 action（" + rule.Action + "）无法由本控制台无损重建，已锁定为只读。"
 	}
-	if rule.Protocol != nil && !IsWritableFirewallProtocol(*rule.Protocol) {
-		return "规则的 protocol（" + *rule.Protocol + "）无法由本控制台无损重建，已锁定为只读。"
+	if rule.Protocol != nil {
+		allowed := IsWritableFirewallProtocol(*rule.Protocol)
+		if family == FirewallFamilyIPv6 {
+			allowed = IsWritableIPv6FirewallProtocol(*rule.Protocol)
+		}
+		if !allowed {
+			return "规则的 protocol（" + *rule.Protocol + "）无法由本控制台无损重建，已锁定为只读。"
+		}
 	}
 	hasName := strDeref(rule.InboundInterface) != ""
 	hasGroup := strDeref(rule.InboundInterfaceGroup) != ""
@@ -116,8 +158,12 @@ func FirewallRuleReadOnlyReason(rule FirewallRule) string {
 	}
 	hasIcmp := strDeref(rule.IcmpType) != "" || strDeref(rule.IcmpCode) != "" || strDeref(rule.IcmpTypeName) != ""
 	if hasIcmp {
-		if rule.Protocol == nil || *rule.Protocol != "icmp" {
-			return "规则带有 icmp 条件但 protocol 不是 icmp，无法无损重建，已锁定为只读。"
+		expectedProtocol := "icmp"
+		if family == FirewallFamilyIPv6 {
+			expectedProtocol = "ipv6-icmp"
+		}
+		if rule.Protocol == nil || *rule.Protocol != expectedProtocol {
+			return "规则带有 ICMP 条件但 protocol 不匹配，无法无损重建，已锁定为只读。"
 		}
 		if v := strDeref(rule.IcmpType); v != "" && !IsValidFirewallIcmpNumber(v) {
 			return "规则的 icmp type（" + v + "）不受支持，已锁定为只读。"
@@ -136,8 +182,11 @@ func FirewallRuleReadOnlyReason(rule FirewallRule) string {
 }
 
 // assertWritableRule is the defensive gate used by edit/toggle/delete.
-func assertWritableRule(rule *FirewallRule, action string) error {
+func assertWritableRule(rule *FirewallRule, action, family string) error {
 	reason := FirewallRuleReadOnlyReason(*rule)
+	if reason == "" && normalizeFirewallFamily(rule.Family) != normalizeFirewallFamily(family) {
+		reason = "规则地址族与当前变更不一致，已锁定为只读。"
+	}
 	if reason == "" {
 		return nil
 	}

@@ -155,6 +155,7 @@ func validateAliasName(raw string) (string, error) {
 
 type firewallDraft struct {
 	Chain                 string            `json:"chain"`
+	Family                string            `json:"family,omitempty"`
 	Description           string            `json:"description"`
 	Action                string            `json:"action"`
 	Protocol              string            `json:"protocol"`
@@ -199,6 +200,10 @@ func validateFirewallDraft(d *firewallDraft) error {
 	if !validChain(d.Chain) {
 		return validationError("输入参数无效：chain。")
 	}
+	d.Family = normalizeFirewallFamily(d.Family)
+	if d.Family == "" {
+		return validationError("输入参数无效：family。")
+	}
 	desc, err := validateDescription(d.Description)
 	if err != nil {
 		return err
@@ -208,9 +213,31 @@ func validateFirewallDraft(d *firewallDraft) error {
 		return validationError("输入参数无效：action。")
 	}
 	switch d.Protocol {
-	case "any", "tcp", "udp", "tcp_udp", "icmp":
+	case "any", "tcp", "udp", "tcp_udp":
+	case "icmp":
+		if d.Family == FirewallFamilyIPv6 {
+			return validationError("IPv6 规则的 ICMP 协议请选择 ipv6-icmp。")
+		}
+	case "ipv6-icmp":
+		if d.Family != FirewallFamilyIPv6 {
+			return validationError("ipv6-icmp 仅适用于 IPv6 规则。")
+		}
 	default:
 		return validationError("输入参数无效：protocol。")
+	}
+	if d.Family == FirewallFamilyIPv6 {
+		for _, item := range []struct {
+			set   bool
+			label string
+		}{
+			{d.SourceGroup != nil || d.DestinationGroup != nil, "来源或目的对象"},
+			{d.SourcePortGroup != nil || d.DestinationPortGroup != nil, "端口对象"},
+			{d.InboundInterfaceGroup != nil, "接口组"},
+		} {
+			if item.set {
+				return validationError("IPv6 规则暂不支持%s。", item.label)
+			}
+		}
 	}
 	d.InboundInterface = normalizeOptionalTrimmed(d.InboundInterface)
 	if d.InboundInterface != nil && !IsValidFirewallInterfaceName(*d.InboundInterface) {
@@ -251,7 +278,11 @@ func validateFirewallDraft(d *firewallDraft) error {
 	d.IcmpTypeName = normalizeOptionalTrimmed(d.IcmpTypeName)
 	hasIcmp := d.IcmpType != nil || d.IcmpCode != nil || d.IcmpTypeName != nil
 	if hasIcmp {
-		if d.Protocol != "icmp" {
+		expectedProtocol := "icmp"
+		if d.Family == FirewallFamilyIPv6 {
+			expectedProtocol = "ipv6-icmp"
+		}
+		if d.Protocol != expectedProtocol {
 			return validationError("只有 ICMP 规则可以指定 ICMP 类型或代码。")
 		}
 		if d.IcmpType != nil && !IsValidFirewallIcmpNumber(*d.IcmpType) {
@@ -754,10 +785,32 @@ func requireAlias(ctx *PrepareContext, ref *FirewallAliasRef, types []string, la
 	return &FirewallAliasRef{Type: alias.Type, Name: alias.Name}, nil
 }
 
-func normalizeHost(value, label string) (*string, error) {
+func normalizeHost(value, label, family string) (*string, error) {
 	trimmed := strings.TrimSpace(value)
 	if trimmed == "" {
 		return nil, nil
+	}
+	if family == FirewallFamilyIPv6 {
+		invalid := func() (*string, error) {
+			return nil, validationError("%s必须是有效的 IPv6 地址或 CIDR 网段。", label)
+		}
+		if strings.Contains(trimmed, "%") {
+			return invalid()
+		}
+		if strings.Contains(trimmed, "/") {
+			prefix, err := netip.ParsePrefix(trimmed)
+			if err != nil || !prefix.Addr().Is6() || prefix.Addr().Is4In6() {
+				return invalid()
+			}
+			normalized := prefix.Masked().String()
+			return &normalized, nil
+		}
+		addr, err := netip.ParseAddr(trimmed)
+		if err != nil || !addr.Is6() || addr.Is4In6() || addr.Zone() != "" {
+			return invalid()
+		}
+		normalized := addr.String()
+		return &normalized, nil
 	}
 	if !isValidHostAddress(trimmed) {
 		return nil, validationError("%s必须是有效的 IPv4 地址或 CIDR 网段。", label)
@@ -824,12 +877,29 @@ func finish(action Action, title, summary, risk string) (*PreparedChange, error)
 	}, nil
 }
 
-func findRule(ctx *PrepareContext, chain string, id int) (*FirewallRule, error) {
+func firewallRulesForFamily(state *FirewallChainState, family string) ([]FirewallRule, error) {
+	if state == nil {
+		return nil, validationError("输入参数无效：chain。")
+	}
+	if family == FirewallFamilyIPv6 {
+		if state.IPv6 == nil {
+			return nil, NewAppError(409, "IPV6_UNSUPPORTED", "当前环境不支持 IPv6 防火墙写入。")
+		}
+		return state.IPv6.Rules, nil
+	}
+	return state.Rules, nil
+}
+
+func findRule(ctx *PrepareContext, chain string, id int, family string) (*FirewallRule, error) {
 	state := ctx.Firewall[chain]
 	if state != nil {
-		for i := range state.Rules {
-			if state.Rules[i].ID == id {
-				return &state.Rules[i], nil
+		rules, err := firewallRulesForFamily(state, family)
+		if err != nil {
+			return nil, err
+		}
+		for i := range rules {
+			if rules[i].ID == id {
+				return &rules[i], nil
 			}
 		}
 	}
@@ -888,6 +958,7 @@ func validatePPPoeSessionDraft(d *pppoeSessionDraft) error {
 }
 
 type ruleFields struct {
+	Family                string
 	Description           string
 	Action                string
 	Protocol              *string
@@ -922,6 +993,10 @@ func makeRule(fields ruleFields) ActionFirewallRule {
 		enabled = *fields.Enabled
 	}
 	now := fields.Now
+	family := normalizeFirewallFamily(fields.Family)
+	if family == "" {
+		family = FirewallFamilyIPv4
+	}
 	states := []string{}
 	if len(fields.ConnectionState) > 0 {
 		states = append(states, fields.ConnectionState...)
@@ -949,7 +1024,7 @@ func makeRule(fields ruleFields) ActionFirewallRule {
 			IcmpType:              fields.IcmpType,
 			IcmpCode:              fields.IcmpCode,
 			IcmpTypeName:          fields.IcmpTypeName,
-			Family:                FirewallFamilyIPv4,
+			Family:                family,
 			ReadOnly:              false,
 			ReadOnlyReason:        nil,
 			Unsupported:           []string{},
@@ -975,11 +1050,11 @@ func ruleFromDraft(ctx *PrepareContext, d *firewallDraft, now int64, id int, ena
 	if d.Destination != nil {
 		destinationText = *d.Destination
 	}
-	source, err := normalizeHost(sourceText, "源地址")
+	source, err := normalizeHost(sourceText, "源地址", d.Family)
 	if err != nil {
 		return ActionFirewallRule{}, err
 	}
-	destination, err := normalizeHost(destinationText, "目的地址")
+	destination, err := normalizeHost(destinationText, "目的地址", d.Family)
 	if err != nil {
 		return ActionFirewallRule{}, err
 	}
@@ -1022,7 +1097,11 @@ func ruleFromDraft(ctx *PrepareContext, d *firewallDraft, now int64, id int, ena
 		v := d.Protocol
 		protocol = &v
 	}
+	if d.Family == FirewallFamilyIPv6 {
+		sourceGroup, destinationGroup, sourcePortGroup, destinationPortGroup = nil, nil, nil, nil
+	}
 	return makeRule(ruleFields{
+		Family:                d.Family,
 		Description:           d.Description,
 		Action:                d.Action,
 		Protocol:              protocol,
@@ -1094,10 +1173,11 @@ func prepareTypedChange(ctx *PrepareContext, typ string, payload json.RawMessage
 			return nil, err
 		}
 		state := ctx.Firewall[d.Chain]
-		if state == nil {
-			return nil, validationError("输入参数无效：chain。")
+		rules, err := firewallRulesForFamily(state, d.Family)
+		if err != nil {
+			return nil, err
 		}
-		id, err := nextRuleID(state.Rules, ctx.Reserved.firewall(d.Chain))
+		id, err := nextRuleID(rules, ctx.Reserved.firewallForFamily(d.Chain, d.Family))
 		if err != nil {
 			return nil, err
 		}
@@ -1111,7 +1191,7 @@ func prepareTypedChange(ctx *PrepareContext, typ string, payload json.RawMessage
 		if d.Action == "accept" {
 			risk = "low"
 		}
-		return finish(action, fmt.Sprintf("新增防火墙规则 #%d", id), fmt.Sprintf("%s · %s · %s", ChainLabels[d.Chain], d.Description, d.Action), risk)
+		return finish(action, firewallActionTitle("新增", d.Family, fmt.Sprintf("防火墙规则 #%d", id)), fmt.Sprintf("%s%s · %s · %s", firewallFamilyTitle(d.Family), ChainLabels[d.Chain], d.Description, d.Action), risk)
 
 	case ActFirewallRuleEdit:
 		d, err := decodeStrict[firewallDraft](payload)
@@ -1127,14 +1207,14 @@ func prepareTypedChange(ctx *PrepareContext, typ string, payload json.RawMessage
 		if err := validateFirewallDraft(&d); err != nil {
 			return nil, err
 		}
-		existing, err := findRule(ctx, d.Chain, d.ID)
+		existing, err := findRule(ctx, d.Chain, d.ID, d.Family)
 		if err != nil {
 			return nil, err
 		}
 		if err := assertNotManaged(existing, "编辑"); err != nil {
 			return nil, err
 		}
-		if err := assertWritableRule(existing, "编辑"); err != nil {
+		if err := assertWritableRule(existing, "编辑", d.Family); err != nil {
 			return nil, err
 		}
 		rule, err := ruleFromDraft(ctx, &d, now, d.ID, existing.Enabled)
@@ -1154,7 +1234,7 @@ func prepareTypedChange(ctx *PrepareContext, typ string, payload json.RawMessage
 		if rule.Action == "accept" {
 			risk = "low"
 		}
-		return finish(action, fmt.Sprintf("修改防火墙规则 #%d", d.ID), fmt.Sprintf("%s · %s → %s", ChainLabels[d.Chain], existing.Description, rule.Description), risk)
+		return finish(action, firewallActionTitle("修改", d.Family, fmt.Sprintf("防火墙规则 #%d", d.ID)), fmt.Sprintf("%s%s · %s → %s", firewallFamilyTitle(d.Family), ChainLabels[d.Chain], existing.Description, rule.Description), risk)
 
 	case ActFirewallDefaultSet:
 		if err := requireKeys(payload, "chain", "defaultAction"); err != nil {
@@ -1164,26 +1244,36 @@ func prepareTypedChange(ctx *PrepareContext, typ string, payload json.RawMessage
 		if err := json.Unmarshal(payload, &d); err != nil {
 			return nil, validationError("输入参数无效。")
 		}
-		if err := strictFields(payload, "chain", "defaultAction"); err != nil {
+		if err := strictFieldsWithOptional(payload, []string{"family"}, "chain", "defaultAction"); err != nil {
 			return nil, err
 		}
 		if !validChain(d.Chain) || (d.DefaultAction != "accept" && d.DefaultAction != "drop") {
 			return nil, validationError("输入参数无效。")
+		}
+		d.Family = normalizeFirewallFamily(d.Family)
+		if d.Family == "" {
+			return nil, validationError("输入参数无效：family。")
 		}
 		state := ctx.Firewall[d.Chain]
 		if state == nil {
 			return nil, validationError("输入参数无效。")
 		}
 		current := state.DefaultAction
+		if d.Family == FirewallFamilyIPv6 {
+			if state.IPv6 == nil {
+				return nil, NewAppError(409, "IPV6_UNSUPPORTED", "当前环境不支持 IPv6 防火墙写入。")
+			}
+			current = state.IPv6.DefaultAction
+		}
 		if current == d.DefaultAction {
 			return nil, Errorf(409, "NO_CHANGE", "%s链默认动作已经是 %s。", ChainLabels[d.Chain], d.DefaultAction)
 		}
-		action := NewAction(ActFirewallDefaultSet, FirewallDefaultPayload{Chain: d.Chain, DefaultAction: d.DefaultAction})
+		action := NewAction(ActFirewallDefaultSet, FirewallDefaultPayload{Chain: d.Chain, DefaultAction: d.DefaultAction, Family: d.Family})
 		risk := "medium"
 		if d.DefaultAction == "drop" {
 			risk = "high"
 		}
-		return finish(action, "修改"+ChainLabels[d.Chain]+"链默认动作", current+" → "+d.DefaultAction, risk)
+		return finish(action, firewallActionTitle("修改", d.Family, ChainLabels[d.Chain]+"链默认动作"), current+" → "+d.DefaultAction, risk)
 
 	case ActFirewallAliasAdd:
 		d, err := decodeStrict[aliasDraft](payload)
@@ -1300,14 +1390,14 @@ func prepareTypedChange(ctx *PrepareContext, typ string, payload json.RawMessage
 		if !validChain(d.Chain) {
 			return nil, validationError("输入参数无效：chain。")
 		}
-		rule, err := findRule(ctx, d.Chain, d.ID)
+		rule, err := findRule(ctx, d.Chain, d.ID, d.Family)
 		if err != nil {
 			return nil, err
 		}
 		if err := assertNotManaged(rule, "启用或禁用"); err != nil {
 			return nil, err
 		}
-		if err := assertWritableRule(rule, "启用或禁用"); err != nil {
+		if err := assertWritableRule(rule, "启用或禁用", d.Family); err != nil {
 			return nil, err
 		}
 		if rule.Enabled == d.Enabled {
@@ -1317,12 +1407,12 @@ func prepareTypedChange(ctx *PrepareContext, typ string, payload json.RawMessage
 			}
 			return nil, Errorf(409, "NO_CHANGE", "规则 #%d 已处于%s状态。", d.ID, state)
 		}
-		action := NewAction(ActFirewallRuleToggle, FirewallRuleTogglePayload{Chain: d.Chain, ID: d.ID, Enabled: d.Enabled})
+		action := NewAction(ActFirewallRuleToggle, FirewallRuleTogglePayload{Chain: d.Chain, ID: d.ID, Enabled: d.Enabled, Family: d.Family})
 		verb := "禁用"
 		if d.Enabled {
 			verb = "启用"
 		}
-		return finish(action, fmt.Sprintf("%s防火墙规则 #%d", verb, d.ID), ChainLabels[d.Chain]+" · "+rule.Description, "medium")
+		return finish(action, firewallActionTitle(verb, d.Family, fmt.Sprintf("防火墙规则 #%d", d.ID)), firewallFamilyTitle(d.Family)+ChainLabels[d.Chain]+" · "+rule.Description, "medium")
 
 	case ActFirewallRuleDelete:
 		d, err := decodeToggleDraft(payload, false)
@@ -1332,18 +1422,18 @@ func prepareTypedChange(ctx *PrepareContext, typ string, payload json.RawMessage
 		if !validChain(d.Chain) {
 			return nil, validationError("输入参数无效：chain。")
 		}
-		rule, err := findRule(ctx, d.Chain, d.ID)
+		rule, err := findRule(ctx, d.Chain, d.ID, d.Family)
 		if err != nil {
 			return nil, err
 		}
 		if err := assertNotManaged(rule, "删除"); err != nil {
 			return nil, err
 		}
-		if err := assertWritableRule(rule, "删除"); err != nil {
+		if err := assertWritableRule(rule, "删除", d.Family); err != nil {
 			return nil, err
 		}
-		action := NewAction(ActFirewallRuleDelete, FirewallRuleDeletePayload{Chain: d.Chain, ID: d.ID})
-		return finish(action, fmt.Sprintf("删除防火墙规则 #%d", d.ID), ChainLabels[d.Chain]+" · "+rule.Description, "medium")
+		action := NewAction(ActFirewallRuleDelete, FirewallRuleDeletePayload{Chain: d.Chain, ID: d.ID, Family: d.Family})
+		return finish(action, firewallActionTitle("删除", d.Family, fmt.Sprintf("防火墙规则 #%d", d.ID)), firewallFamilyTitle(d.Family)+ChainLabels[d.Chain]+" · "+rule.Description, "medium")
 
 	case ActNatRuleAdd:
 		d, err := decodeStrict[natDraft](payload)
@@ -2377,6 +2467,16 @@ func (r *ReservedIDs) firewall(chain string) []int {
 	return r.FirewallRules[chain]
 }
 
+func (r *ReservedIDs) firewallForFamily(chain, family string) []int {
+	if normalizeFirewallFamily(family) != FirewallFamilyIPv6 {
+		return r.firewall(chain)
+	}
+	if r == nil {
+		return nil
+	}
+	return r.FirewallRules["ipv6:"+chain]
+}
+
 func (r *ReservedIDs) natIDs() []int {
 	if r == nil {
 		return nil
@@ -2395,6 +2495,7 @@ type toggleDraft struct {
 	Chain   string `json:"chain"`
 	ID      int    `json:"id"`
 	Enabled bool   `json:"enabled"`
+	Family  string `json:"family,omitempty"`
 }
 
 func decodeToggleDraft(raw json.RawMessage, withEnabled bool) (*toggleDraft, error) {
@@ -2405,7 +2506,7 @@ func decodeToggleDraft(raw json.RawMessage, withEnabled bool) (*toggleDraft, err
 	if err := requireKeys(raw, keys...); err != nil {
 		return nil, err
 	}
-	if err := strictFields(raw, keys...); err != nil {
+	if err := strictFieldsWithOptional(raw, []string{"family"}, keys...); err != nil {
 		return nil, err
 	}
 	var d toggleDraft
@@ -2414,6 +2515,10 @@ func decodeToggleDraft(raw json.RawMessage, withEnabled bool) (*toggleDraft, err
 	}
 	if d.ID < 1 || d.ID > 999999 {
 		return nil, validationError("输入参数无效：id。")
+	}
+	d.Family = normalizeFirewallFamily(d.Family)
+	if d.Family == "" {
+		return nil, validationError("输入参数无效：family。")
 	}
 	return &d, nil
 }
@@ -2450,6 +2555,29 @@ func strictFields(raw json.RawMessage, allowed ...string) error {
 		if _, ok := m[key]; !ok {
 			return validationError("输入参数无效：缺少字段 %s。", key)
 		}
+	}
+	for key := range m {
+		if !set[key] {
+			return validationError("输入参数无效。")
+		}
+	}
+	return nil
+}
+
+func strictFieldsWithOptional(raw json.RawMessage, optional []string, required ...string) error {
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &m); err != nil || m == nil {
+		return validationError("输入参数无效。")
+	}
+	set := make(map[string]bool, len(required)+len(optional))
+	for _, key := range required {
+		set[key] = true
+		if _, ok := m[key]; !ok {
+			return validationError("输入参数无效：缺少字段 %s。", key)
+		}
+	}
+	for _, key := range optional {
+		set[key] = true
 	}
 	for key := range m {
 		if !set[key] {

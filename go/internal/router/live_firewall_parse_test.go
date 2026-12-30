@@ -166,12 +166,12 @@ func TestParseProductionIPv4AndIPv6Firewall(t *testing.T) {
 		t.Errorf("numeric-protocol rule90 must be read-only: %+v", r90)
 	}
 
-	// Notices: one per locked IPv4 rule plus one IPv6 read-only notice.
-	if len(notices) != 4 {
-		t.Fatalf("notices = %d, want 4: %v", len(notices), notices)
+	// Notices: one per unsupported rule in either family; lossless IPv6 rules are writable.
+	if len(notices) != 5 {
+		t.Fatalf("notices = %d, want 5: %v", len(notices), notices)
 	}
 	joinedNotices := strings.Join(notices, "\n")
-	for _, want := range []string{"规则 input #50", "leaf:time", "规则 input #70", "source.address:multiple", "规则 input #90", "protocol:17", "IPv6 规则仅只读展示；本控制台只写 IPv4 规则。"} {
+	for _, want := range []string{"规则 input #50", "leaf:time", "规则 input #70", "source.address:multiple", "规则 input #90", "protocol:17", "规则 forward #2010", "source.group", "destination.port-group", "规则 input #1020", "leaf:hop-limit"} {
 		if !strings.Contains(joinedNotices, want) {
 			t.Errorf("notices missing %q:\n%s", want, joinedNotices)
 		}
@@ -183,14 +183,14 @@ func TestParseProductionIPv4AndIPv6Firewall(t *testing.T) {
 		t.Fatalf("forward chain mismatch: %+v", forward)
 	}
 
-	// IPv6 input/forward/output filters are parsed read-only.
+	// IPv6 filters use the same lossless model; only unsupported rules are locked.
 	v6input := input.IPv6
-	if v6input == nil || !v6input.Configured || !v6input.ReadOnly || v6input.DefaultAction != "drop" || len(v6input.Rules) != 2 {
+	if v6input == nil || !v6input.Configured || v6input.ReadOnly || v6input.DefaultAction != "drop" || len(v6input.Rules) != 2 {
 		t.Fatalf("ipv6 input mismatch: %+v", v6input)
 	}
 	v6r1010 := ruleByID(t, v6input.Rules, 1010)
-	if !v6r1010.ReadOnly || v6r1010.ReadOnlyReason == nil || *v6r1010.ReadOnlyReason != changes.IPv6ReadOnlyReason || v6r1010.Family != changes.FirewallFamilyIPv6 || strVal(v6r1010.InboundInterface) != "lo" || v6r1010.Action != "accept" {
-		t.Errorf("ipv6 rule 1010 mismatch: %+v", v6r1010)
+	if v6r1010.ReadOnly || v6r1010.ReadOnlyReason != nil || len(v6r1010.Unsupported) != 0 || v6r1010.Family != changes.FirewallFamilyIPv6 || strVal(v6r1010.InboundInterface) != "lo" || v6r1010.Action != "accept" {
+		t.Errorf("lossless IPv6 rule 1010 mismatch: %+v", v6r1010)
 	}
 	v6r1020 := ruleByID(t, v6input.Rules, 1020)
 	if !v6r1020.ReadOnly || strVal(v6r1020.Source) != "2001:db8::/32" || !containsStringList(v6r1020.Unsupported, "leaf:hop-limit") {
@@ -202,7 +202,7 @@ func TestParseProductionIPv4AndIPv6Firewall(t *testing.T) {
 		t.Fatalf("ipv6 forward mismatch: %+v", v6forward)
 	}
 	v6r2010 := v6forward.Rules[0]
-	if !v6r2010.ReadOnly || v6r2010.Family != changes.FirewallFamilyIPv6 || strVal(v6r2010.InboundInterface) != "br0" || strVal(v6r2010.Protocol) != "tcp" ||
+	if !v6r2010.ReadOnly || v6r2010.ReadOnlyReason == nil || !containsStringList(v6r2010.Unsupported, "source.group") || !containsStringList(v6r2010.Unsupported, "destination.port-group") || v6r2010.Family != changes.FirewallFamilyIPv6 || strVal(v6r2010.InboundInterface) != "br0" || strVal(v6r2010.Protocol) != "tcp" ||
 		strVal(v6r2010.DestinationPort) != "443" || v6r2010.DestinationPortGroup == nil || v6r2010.DestinationPortGroup.Name != "WEB_PORTS" ||
 		v6r2010.SourceGroup == nil || v6r2010.SourceGroup.Name != "OFFICE_NETS" ||
 		strings.Join(v6r2010.ConnectionState, ",") != "established" || strVal(v6r2010.LimitRate) != "10/second" || v6r2010.LimitBurst == nil || *v6r2010.LimitBurst != 20 {
@@ -210,11 +210,11 @@ func TestParseProductionIPv4AndIPv6Firewall(t *testing.T) {
 	}
 
 	v6output := chains[changes.ChainOutput].IPv6
-	if v6output == nil || !v6output.Configured || !v6output.ReadOnly || v6output.DefaultAction != "accept" || len(v6output.Rules) != 1 {
+	if v6output == nil || !v6output.Configured || v6output.ReadOnly || v6output.DefaultAction != "accept" || len(v6output.Rules) != 1 {
 		t.Fatalf("ipv6 output mismatch: %+v", v6output)
 	}
 	v6r3010 := v6output.Rules[0]
-	if !v6r3010.ReadOnly || strVal(v6r3010.Protocol) != "ipv6-icmp" || strVal(v6r3010.IcmpTypeName) != "echo-request" || len(v6r3010.Unsupported) != 0 {
+	if v6r3010.ReadOnly || v6r3010.ReadOnlyReason != nil || strVal(v6r3010.Protocol) != "ipv6-icmp" || strVal(v6r3010.IcmpTypeName) != "echo-request" || len(v6r3010.Unsupported) != 0 {
 		t.Errorf("ipv6 output rule 3010 mismatch: %+v", v6r3010)
 	}
 
@@ -368,9 +368,8 @@ func TestLiveProductionFirewallPrepare(t *testing.T) {
 		})
 	}
 
-	// IPv6 rules live in a separate read-only namespace. IDs only exist in the
-	// IPv6 chain, so no write action can reach them (404 NOT_FOUND), and none of
-	// the generateable operations touch firewall ipv6.
+	// Omitting family keeps the legacy IPv4 namespace, so IDs that exist only in
+	// the IPv6 chain are not found instead of being silently mutated in IPv4.
 	for _, id := range []int{1010, 1020} {
 		_, err := prepare(t, changes.ActFirewallRuleEdit, map[string]any{
 			"id": id, "chain": "input", "description": "篡改 IPv6", "action": "accept", "protocol": "any", "inboundInterface": "br0", "log": false,

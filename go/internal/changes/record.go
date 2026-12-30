@@ -109,16 +109,19 @@ type FirewallRuleTogglePayload struct {
 	Chain   string `json:"chain"`
 	ID      int    `json:"id"`
 	Enabled bool   `json:"enabled"`
+	Family  string `json:"family,omitempty"`
 }
 
 type FirewallRuleDeletePayload struct {
-	Chain string `json:"chain"`
-	ID    int    `json:"id"`
+	Chain  string `json:"chain"`
+	ID     int    `json:"id"`
+	Family string `json:"family,omitempty"`
 }
 
 type FirewallDefaultPayload struct {
 	Chain         string `json:"chain"`
 	DefaultAction string `json:"defaultAction"`
+	Family        string `json:"family,omitempty"`
 }
 
 type FirewallAliasPayload struct {

@@ -47,6 +47,8 @@ import type {
   FirewallAliasRef,
   FirewallChain,
   FirewallData,
+  FirewallFamily,
+  FirewallProtocol,
   FirewallRule,
   FirewallRuleDraft,
   InterfaceInfo,
@@ -60,13 +62,73 @@ const CHAIN_META: Record<FirewallChain, { label: string; short: string; summary:
 
 const CHAINS: FirewallChain[] = ['forward', 'input', 'output'];
 
-type RuleFamily = 'ipv4' | 'ipv6';
+const DRAFT_PROTOCOLS: Record<FirewallFamily, { value: FirewallProtocol; label: string }[]> = {
+  ipv4: [
+    { value: 'any', label: '任意协议' },
+    { value: 'tcp', label: 'TCP' },
+    { value: 'udp', label: 'UDP' },
+    { value: 'tcp_udp', label: 'TCP + UDP' },
+    { value: 'icmp', label: 'ICMP' },
+  ],
+  ipv6: [
+    { value: 'any', label: '任意协议' },
+    { value: 'tcp', label: 'TCP' },
+    { value: 'udp', label: 'UDP' },
+    { value: 'tcp_udp', label: 'TCP + UDP' },
+    { value: 'ipv6-icmp', label: 'ICMPv6' },
+  ],
+};
+
+/** Non-nil protocols the lossless model can rebuild for stored rules. */
+const WRITABLE_RULE_PROTOCOLS: Record<FirewallFamily, string[]> = {
+  ipv4: ['tcp', 'udp', 'tcp_udp', 'icmp'],
+  ipv6: ['tcp', 'udp', 'tcp_udp', 'ipv6-icmp'],
+};
+
+function isPortProtocol(protocol: string): boolean {
+  return protocol === 'tcp' || protocol === 'udp' || protocol === 'tcp_udp';
+}
+
+function isIcmpProtocol(protocol: string): boolean {
+  return protocol === 'icmp' || protocol === 'ipv6-icmp';
+}
+
+function normalizeRuleFamily(value: FirewallRule['family']): FirewallFamily | 'invalid' {
+  if (value === undefined || value === null || value === '') return 'ipv4';
+  if (value === 'ipv4' || value === 'ipv6') return value;
+  return 'invalid';
+}
+
+function ruleProtocolForDraft(rule: FirewallRule, family: FirewallFamily): FirewallProtocol {
+  const value = typeof rule.protocol === 'string' ? rule.protocol.trim() : '';
+  if (!value) return 'any';
+  return DRAFT_PROTOCOLS[family].some((option) => option.value === value) ? (value as FirewallProtocol) : 'any';
+}
+
+function protocolDisplay(protocol: string): string {
+  return protocol === 'ipv6-icmp' ? 'ICMPv6' : protocol.toUpperCase();
+}
+
+function icmpLabel(protocol: string | null | undefined): string {
+  return protocol === 'ipv6-icmp' ? 'ICMPv6' : 'ICMP';
+}
+
+function ruleUsesGroups(rule: FirewallRule): boolean {
+  return Boolean(
+    rule.sourceGroup ||
+      rule.destinationGroup ||
+      rule.sourcePortGroup ||
+      rule.destinationPortGroup ||
+      rule.inboundInterfaceGroup,
+  );
+}
 
 interface RuleDraftState {
   chain: FirewallChain;
+  family: FirewallFamily;
   description: string;
   action: FirewallAction;
-  protocol: 'any' | 'tcp' | 'udp' | 'tcp_udp' | 'icmp';
+  protocol: FirewallProtocol;
   source: string;
   sourcePort: string;
   destination: string;
@@ -91,6 +153,7 @@ interface RuleDraftState {
 
 const EMPTY_DRAFT: RuleDraftState = {
   chain: 'forward',
+  family: 'ipv4',
   description: '',
   action: 'accept',
   protocol: 'any',
@@ -114,9 +177,11 @@ const EMPTY_DRAFT: RuleDraftState = {
 };
 
 const ADVANCED_FIELDS = ['sourceGroup', 'destinationGroup', 'sourcePort', 'sourcePortGroup', 'destinationPortGroup'] as const;
+const ADVANCED_IPV6_FIELDS = ['sourcePort'] as const;
 
 function advancedFieldCount(draft: RuleDraftState): number {
-  return ADVANCED_FIELDS.filter((key) => Boolean(draft[key])).length;
+  const fields: readonly (typeof ADVANCED_FIELDS)[number][] = draft.family === 'ipv6' ? ADVANCED_IPV6_FIELDS : ADVANCED_FIELDS;
+  return fields.filter((key) => Boolean(draft[key])).length;
 }
 
 function defaultActionTone(value: string): string {
@@ -132,21 +197,31 @@ function defaultActionShort(value: string): string {
 }
 
 /**
- * A rule is locked when the backend marks it read-only or lists attributes that
- * cannot be rebuilt losslessly. IPv6 rules are always a read-only mirror.
- * Legacy/demo records carry none of these fields and stay editable as before.
+ * A rule is locked when the backend marks it read-only, lists attributes that
+ * cannot be rebuilt losslessly, or its family/protocol/groups are outside the
+ * writable subset for the active family. Legacy/demo records carry none of the
+ * family or lock fields and stay editable as IPv4 rules.
  */
-function ruleIsLocked(rule: FirewallRule, family: RuleFamily): boolean {
-  if (family === 'ipv6' || rule.family === 'ipv6') return true;
+function ruleIsLocked(rule: FirewallRule, family: FirewallFamily): boolean {
   if (rule.readOnly === true) return true;
   if (Array.isArray(rule.unsupported) && rule.unsupported.length > 0) return true;
+  const ruleFamily = normalizeRuleFamily(rule.family);
+  if (ruleFamily === 'invalid' || ruleFamily !== family) return true;
+  if (family === 'ipv6' && ruleUsesGroups(rule)) return true;
+  const protocol = typeof rule.protocol === 'string' ? rule.protocol.trim() : '';
+  if (protocol && !WRITABLE_RULE_PROTOCOLS[family].includes(protocol)) return true;
   return false;
 }
 
-function ruleLockReason(rule: FirewallRule, family: RuleFamily): string {
+function ruleLockReason(rule: FirewallRule, family: FirewallFamily): string {
   const reason = typeof rule.readOnlyReason === 'string' ? rule.readOnlyReason.trim() : '';
   if (reason) return reason;
-  if (family === 'ipv6' || rule.family === 'ipv6') return 'IPv6 规则当前只读。';
+  const ruleFamily = normalizeRuleFamily(rule.family);
+  if (ruleFamily === 'invalid') return '规则地址族不受支持，已锁定。';
+  if (ruleFamily !== family) return `规则属于 ${ruleFamily === 'ipv6' ? 'IPv6' : 'IPv4'}，与当前视图不一致，已锁定。`;
+  if (family === 'ipv6' && ruleUsesGroups(rule)) return 'IPv6 规则暂不支持对象组或接口组，已锁定。';
+  const protocol = typeof rule.protocol === 'string' ? rule.protocol.trim() : '';
+  if (protocol && !WRITABLE_RULE_PROTOCOLS[family].includes(protocol)) return `协议 ${protocol} 不受支持，已锁定。`;
   const codes = Array.isArray(rule.unsupported) ? rule.unsupported : [];
   if (codes.length > 0) return `含不支持的条件（${codes.join('、')}），已锁定。`;
   if (rule.readOnly === true) return '该规则含不支持的条件，已锁定编辑。';
@@ -176,7 +251,7 @@ function ruleConditionEntries(rule: FirewallRule): { label: string; value: strin
   if (rule.sourcePortGroup) entries.push({ label: '源端口对象', value: `@${rule.sourcePortGroup.name}` });
   if (rule.destination) entries.push({ label: '目的地址', value: rule.destination });
   if (rule.destinationGroup) entries.push({ label: '目的对象', value: `@${rule.destinationGroup.name}` });
-  if (rule.protocol) entries.push({ label: '协议', value: rule.protocol.toUpperCase() });
+  if (rule.protocol) entries.push({ label: '协议', value: protocolDisplay(rule.protocol) });
   if (rule.destinationPort) entries.push({ label: '目的端口', value: rule.destinationPort });
   if (rule.destinationPortGroup) entries.push({ label: '目的端口对象', value: `@${rule.destinationPortGroup.name}` });
   const states = connectionStatesOf(rule);
@@ -185,7 +260,7 @@ function ruleConditionEntries(rule: FirewallRule): { label: string; value: strin
     entries.push({ label: '限速', value: `${rule.limitRate}${rule.limitBurst !== null && rule.limitBurst !== undefined ? ` · burst ${rule.limitBurst}` : ''}` });
   }
   const icmp = icmpConditionParts(rule);
-  if (icmp.length > 0) entries.push({ label: 'ICMP', value: icmp.join(' · ') });
+  if (icmp.length > 0) entries.push({ label: icmpLabel(rule.protocol), value: icmp.join(' · ') });
   entries.push({ label: '记录日志', value: rule.log ? '开启' : '关闭' });
   return entries;
 }
@@ -201,7 +276,7 @@ function MatchConditions({ rule }: { rule: FirewallRule }) {
   if (rule.destination) chips.push({ label: '目的', value: rule.destination });
   if (rule.destinationGroup) chips.push({ label: '目的对象', value: `@${rule.destinationGroup.name}` });
   if (rule.protocol) {
-    const protocolLabel = rule.protocol.toUpperCase();
+    const protocolLabel = protocolDisplay(rule.protocol);
     chips.push({ label: '协议', value: rule.destinationPort ? `${protocolLabel} :${rule.destinationPort}` : protocolLabel });
   }
   if (rule.destinationPortGroup) chips.push({ label: '目的端口对象', value: `@${rule.destinationPortGroup.name}` });
@@ -215,7 +290,7 @@ function MatchConditions({ rule }: { rule: FirewallRule }) {
     });
   }
   const icmp = icmpConditionParts(rule);
-  if (icmp.length > 0) chips.push({ label: 'ICMP', value: icmp.join(' · ') });
+  if (icmp.length > 0) chips.push({ label: icmpLabel(rule.protocol), value: icmp.join(' · ') });
   return (
     <div className="match-list">
       {chips.length === 0 ? (
@@ -246,15 +321,15 @@ export function FirewallPage() {
   const editable = canWrite(user?.role);
   const [modalOpen, setModalOpen] = useState(false);
   const [draft, setDraft] = useState<RuleDraftState>(EMPTY_DRAFT);
-  const [editTarget, setEditTarget] = useState<{ chain: FirewallChain; id: number; description: string } | null>(null);
+  const [editTarget, setEditTarget] = useState<{ chain: FirewallChain; family: FirewallFamily; id: number; description: string } | null>(null);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [toggling, setToggling] = useState<string | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<{ chain: FirewallChain; rule: FirewallRule } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{ chain: FirewallChain; family: FirewallFamily; rule: FirewallRule } | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [defaultBusy, setDefaultBusy] = useState(false);
-  const [rawFamily, setRawFamily] = useState<RuleFamily>('ipv4');
+  const [rawFamily, setRawFamily] = useState<FirewallFamily>('ipv4');
   // Actual interfaces for the inbound-interface suggestions; failure never blocks free input.
   const interfacesApi = useApi<InterfaceInfo[]>('/interfaces', { refreshMs: modalOpen ? 30000 : undefined });
   const interfaceOptions = useMemo(
@@ -266,8 +341,8 @@ export function FirewallPage() {
     () => CHAINS.some((item) => Boolean(data?.chains[item]?.ipv6)),
     [data],
   );
-  // Demo and legacy servers have no IPv6 mirror: always stay on the IPv4 view.
-  const activeFamily: RuleFamily = hasIPv6Model ? rawFamily : 'ipv4';
+  // Demo and legacy servers carry no IPv6 chain: always stay on the IPv4 view.
+  const activeFamily: FirewallFamily = hasIPv6Model ? rawFamily : 'ipv4';
 
   useEffect(() => {
     if (highlightId === null || !data) return;
@@ -286,24 +361,29 @@ export function FirewallPage() {
 
   const totals = useMemo(() => {
     const chains = data?.chains;
-    let logRules = 0;
-    let locked = 0;
-    let ipv4Rules = 0;
-    let ipv6Rules = 0;
+    const ipv4 = { rules: 0, logRules: 0, locked: 0 };
+    const ipv6 = { rules: 0, logRules: 0, locked: 0 };
     if (chains) {
       for (const chainName of CHAINS) {
         const state = chains[chainName];
         for (const rule of state.rules) {
-          ipv4Rules += 1;
-          if (rule.enabled && rule.log) logRules += 1;
-          if (rule.readOnly === true || rule.family === 'ipv6' || (Array.isArray(rule.unsupported) && rule.unsupported.length > 0)) locked += 1;
+          ipv4.rules += 1;
+          if (rule.enabled && rule.log) ipv4.logRules += 1;
+          if (ruleIsLocked(rule, 'ipv4')) ipv4.locked += 1;
         }
-        const v6 = state.ipv6;
-        if (v6 && Array.isArray(v6.rules)) ipv6Rules += v6.rules.length;
+        const v6Rules = state.ipv6 && Array.isArray(state.ipv6.rules) ? state.ipv6.rules : [];
+        for (const rule of v6Rules) {
+          ipv6.rules += 1;
+          if (rule.enabled && rule.log) ipv6.logRules += 1;
+          if (ruleIsLocked(rule, 'ipv6')) ipv6.locked += 1;
+        }
       }
     }
-    return { logRules, locked, ipv4Rules, ipv6Rules };
+    return { ipv4, ipv6 };
   }, [data]);
+  const activeTotals = activeFamily === 'ipv6' ? totals.ipv6 : totals.ipv4;
+  // Legacy Node servers use strict draft schemas without a family field: only live models send it.
+  const familyPayload = (family: FirewallFamily): { family?: FirewallFamily } => (hasIPv6Model ? { family } : {});
 
   const aliases = data?.aliases ?? [];
   const hostAliases = aliases.filter((alias) => alias.type !== 'port');
@@ -315,34 +395,35 @@ export function FirewallPage() {
   const currentDefaultAction = activeFamily === 'ipv6' ? (ipv6Chain?.defaultAction ?? 'accept') : (chain?.defaultAction ?? 'accept');
 
   const openModal = () => {
-    // New rules are always IPv4 (the write model); never open the form from the IPv6 mirror.
-    if (activeFamily === 'ipv6') return;
     setEditTarget(null);
-    setDraft({ ...EMPTY_DRAFT, chain: activeChain });
+    setDraft({ ...EMPTY_DRAFT, chain: activeChain, family: activeFamily });
     setAdvancedOpen(false);
     setFormError(null);
     setModalOpen(true);
   };
 
   const openFromRule = (rule: FirewallRule, editing: boolean) => {
-    if (ruleIsLocked(rule, activeFamily)) return;
-    setEditTarget(editing ? { chain: activeChain, id: rule.id, description: rule.description } : null);
+    const family = activeFamily;
+    if (ruleIsLocked(rule, family)) return;
+    setEditTarget(editing ? { chain: activeChain, family, id: rule.id, description: rule.description } : null);
     const nextDraft: RuleDraftState = {
       chain: activeChain,
+      family,
       description: editing ? rule.description : `${rule.description}（副本）`.slice(0, 60),
       action: rule.action,
-      protocol: (rule.protocol === 'tcp' || rule.protocol === 'udp' || rule.protocol === 'tcp_udp' || rule.protocol === 'icmp' ? rule.protocol : 'any'),
+      protocol: ruleProtocolForDraft(rule, family),
       source: rule.source ?? '',
       sourcePort: rule.sourcePort ?? '',
       destination: rule.destination ?? '',
       destinationPort: rule.destinationPort ?? '',
-      sourceGroup: rule.sourceGroup?.name ?? '',
-      destinationGroup: rule.destinationGroup?.name ?? '',
-      sourcePortGroup: rule.sourcePortGroup?.name ?? '',
-      destinationPortGroup: rule.destinationPortGroup?.name ?? '',
+      // IPv6 has no object/inbound-interface group support in this phase: never carry stale group names.
+      sourceGroup: family === 'ipv4' ? rule.sourceGroup?.name ?? '' : '',
+      destinationGroup: family === 'ipv4' ? rule.destinationGroup?.name ?? '' : '',
+      sourcePortGroup: family === 'ipv4' ? rule.sourcePortGroup?.name ?? '' : '',
+      destinationPortGroup: family === 'ipv4' ? rule.destinationPortGroup?.name ?? '' : '',
       log: rule.log,
       inboundInterface: rule.inboundInterface ?? '',
-      inboundInterfaceGroup: rule.inboundInterfaceGroup ?? '',
+      inboundInterfaceGroup: family === 'ipv4' ? rule.inboundInterfaceGroup ?? '' : '',
       // Lossless conditions are carried over verbatim so edit/copy never silently drops them.
       connectionState: connectionStatesOf(rule),
       limitRate: rule.limitRate ?? '',
@@ -361,32 +442,35 @@ export function FirewallPage() {
   const updateDraft = <K extends keyof RuleDraftState>(key: K, value: RuleDraftState[K]) => {
     setDraft((prev) => {
       const next = { ...prev, [key]: value };
-      if (key === 'protocol' && value !== 'tcp' && value !== 'udp' && value !== 'tcp_udp') {
-        next.destinationPort = '';
-        next.sourcePort = '';
-        next.destinationPortGroup = '';
-        next.sourcePortGroup = '';
-      }
-      if (key === 'protocol' && value !== 'icmp') {
-        // icmp type/code only apply to protocol icmp; the backend rejects them otherwise.
-        next.icmpType = '';
-        next.icmpCode = '';
-        next.icmpTypeName = '';
+      if (key === 'protocol') {
+        const nextProtocol = String(value);
+        if (!isPortProtocol(nextProtocol)) {
+          next.destinationPort = '';
+          next.sourcePort = '';
+          next.destinationPortGroup = '';
+          next.sourcePortGroup = '';
+        }
+        if (!isIcmpProtocol(nextProtocol)) {
+          // icmp type/code only apply to ICMP/ICMPv6; the backend rejects them otherwise.
+          next.icmpType = '';
+          next.icmpCode = '';
+          next.icmpTypeName = '';
+        }
       }
       return next;
     });
   };
 
-  const portEnabled = draft.protocol === 'tcp' || draft.protocol === 'udp' || draft.protocol === 'tcp_udp';
+  const portEnabled = isPortProtocol(draft.protocol);
   const advancedCount = advancedFieldCount(draft);
 
   const preservedEntries: string[] = [];
-  if (draft.inboundInterfaceGroup) preservedEntries.push(`入站接口组 @${draft.inboundInterfaceGroup}`);
+  if (draft.family === 'ipv4' && draft.inboundInterfaceGroup) preservedEntries.push(`入站接口组 @${draft.inboundInterfaceGroup}`);
   if (draft.connectionState.length > 0) preservedEntries.push(`连接状态 ${draft.connectionState.join(', ')}`);
   if (draft.limitRate) preservedEntries.push(`限速 ${draft.limitRate}${draft.limitBurst ? ` · burst ${draft.limitBurst}` : ''}`);
-  if (draft.protocol === 'icmp') {
+  if (isIcmpProtocol(draft.protocol)) {
     const icmp = icmpConditionParts({ icmpType: draft.icmpType, icmpCode: draft.icmpCode, icmpTypeName: draft.icmpTypeName });
-    if (icmp.length > 0) preservedEntries.push(`ICMP ${icmp.join(' · ')}`);
+    if (icmp.length > 0) preservedEntries.push(`${icmpLabel(draft.protocol)} ${icmp.join(' · ')}`);
   }
 
   const resolveAlias = (name: string, allowed: FirewallAlias['type'][]): FirewallAliasRef | null => {
@@ -403,8 +487,9 @@ export function FirewallPage() {
       setFormError('请填写规则名称。');
       return;
     }
+    const inboundGroup = draft.family === 'ipv4' ? draft.inboundInterfaceGroup : '';
     const inboundName = draft.inboundInterface.trim();
-    if (!draft.inboundInterfaceGroup && inboundName && !/^[A-Za-z][A-Za-z0-9_.-]*$/.test(inboundName)) {
+    if (!inboundGroup && inboundName && !/^[A-Za-z][A-Za-z0-9_.-]*$/.test(inboundName)) {
       setFormError('接口名需以字母开头，可含字母、数字、_ . -。');
       return;
     }
@@ -413,6 +498,7 @@ export function FirewallPage() {
     try {
       const fields: FirewallRuleDraft = {
         chain: draft.chain,
+        ...familyPayload(draft.family),
         description: draft.description.trim(),
         action: draft.action,
         protocol: draft.protocol,
@@ -420,23 +506,28 @@ export function FirewallPage() {
         sourcePort: portEnabled ? draft.sourcePort.trim() || undefined : undefined,
         destination: draft.destination.trim() || undefined,
         destinationPort: portEnabled ? draft.destinationPort.trim() || undefined : undefined,
-        sourceGroup: resolveAlias(draft.sourceGroup, ['address', 'network', 'mac']),
-        destinationGroup: resolveAlias(draft.destinationGroup, ['address', 'network', 'mac']),
-        sourcePortGroup: portEnabled ? resolveAlias(draft.sourcePortGroup, ['port']) : null,
-        destinationPortGroup: portEnabled ? resolveAlias(draft.destinationPortGroup, ['port']) : null,
+        // IPv6 rejects object references in this phase, so group keys are omitted entirely.
+        ...(draft.family === 'ipv4'
+          ? {
+              sourceGroup: resolveAlias(draft.sourceGroup, ['address', 'network', 'mac']),
+              destinationGroup: resolveAlias(draft.destinationGroup, ['address', 'network', 'mac']),
+              sourcePortGroup: portEnabled ? resolveAlias(draft.sourcePortGroup, ['port']) : null,
+              destinationPortGroup: portEnabled ? resolveAlias(draft.destinationPortGroup, ['port']) : null,
+            }
+          : {}),
         log: draft.log,
       };
       // Lossless conditions are only sent when set. An edit is a full replacement, so omitting a
       // field still clears it on the Go backend, while legacy Node servers (which reject unknown
       // draft keys) keep working for classic IPv4 rules created without these conditions.
-      if (!draft.inboundInterfaceGroup && inboundName) fields.inboundInterface = inboundName;
-      if (draft.inboundInterfaceGroup) fields.inboundInterfaceGroup = draft.inboundInterfaceGroup;
+      if (!inboundGroup && inboundName) fields.inboundInterface = inboundName;
+      if (inboundGroup) fields.inboundInterfaceGroup = inboundGroup;
       if (draft.connectionState.length > 0) fields.connectionState = draft.connectionState;
       if (draft.limitRate) fields.limitRate = draft.limitRate;
       if (draft.limitRate && draft.limitBurst.trim() !== '' && Number.isFinite(Number(draft.limitBurst))) {
         fields.limitBurst = Number(draft.limitBurst);
       }
-      if (draft.protocol === 'icmp') {
+      if (isIcmpProtocol(draft.protocol)) {
         if (draft.icmpType) fields.icmpType = draft.icmpType;
         if (draft.icmpCode) fields.icmpCode = draft.icmpCode;
         if (draft.icmpTypeName) fields.icmpTypeName = draft.icmpTypeName;
@@ -453,10 +544,14 @@ export function FirewallPage() {
   };
 
   const handleDefaultAction = async (next: 'accept' | 'drop') => {
-    if (!editable || activeFamily !== 'ipv4' || !chain || chain.defaultAction === next) return;
+    const current = activeFamily === 'ipv6' ? (ipv6Chain?.defaultAction ?? 'accept') : chain?.defaultAction;
+    if (!editable || !current || current === next) return;
     setDefaultBusy(true);
     try {
-      const change = await changes.stage({ type: 'firewall.chain.default.set', payload: { chain: activeChain, defaultAction: next } });
+      const change = await changes.stage({
+        type: 'firewall.chain.default.set',
+        payload: { chain: activeChain, defaultAction: next, ...familyPayload(activeFamily) },
+      });
       toast.info(`“${change.title}”已暂存，请在页面底部应用。`, '已加入变更队列');
     } catch (err) {
       toast.error(errorMessage(err), '无法暂存默认动作');
@@ -465,12 +560,15 @@ export function FirewallPage() {
     }
   };
 
-  const handleToggle = async (targetChain: FirewallChain, rule: FirewallRule, enabled: boolean) => {
-    if (!editable || ruleIsLocked(rule, activeFamily)) return;
-    const key = `${targetChain}-${activeFamily}-${rule.id}`;
+  const handleToggle = async (targetChain: FirewallChain, family: FirewallFamily, rule: FirewallRule, enabled: boolean) => {
+    if (!editable || ruleIsLocked(rule, family)) return;
+    const key = `${targetChain}-${family}-${rule.id}`;
     setToggling(key);
     try {
-      const change = await changes.stage({ type: 'firewall.rule.toggle', payload: { chain: targetChain, id: rule.id, enabled } });
+      const change = await changes.stage({
+        type: 'firewall.rule.toggle',
+        payload: { chain: targetChain, id: rule.id, enabled, ...familyPayload(family) },
+      });
       toast.info(`“${change.title}”已暂存，请在页面底部应用。`, '已加入变更队列');
     } catch (err) {
       toast.error(errorMessage(err), '无法暂存更改');
@@ -480,10 +578,13 @@ export function FirewallPage() {
   };
 
   const handleDelete = async () => {
-    if (!deleteTarget || ruleIsLocked(deleteTarget.rule, activeFamily)) return;
+    if (!deleteTarget || ruleIsLocked(deleteTarget.rule, deleteTarget.family)) return;
     setDeleting(true);
     try {
-      const change = await changes.stage({ type: 'firewall.rule.delete', payload: { chain: deleteTarget.chain, id: deleteTarget.rule.id } });
+      const change = await changes.stage({
+        type: 'firewall.rule.delete',
+        payload: { chain: deleteTarget.chain, id: deleteTarget.rule.id, ...familyPayload(deleteTarget.family) },
+      });
       toast.info(`“${change.title}”已暂存，请在页面底部应用。`, '已加入变更队列');
       setDeleteTarget(null);
     } catch (err) {
@@ -511,11 +612,11 @@ export function FirewallPage() {
               type="button"
               className="btn btn-primary"
               onClick={openModal}
-              disabled={!editable || loading || activeFamily === 'ipv6'}
-              title={!editable ? '只读访客无法新建规则' : activeFamily === 'ipv6' ? 'IPv6 只读，请切回 IPv4 新建规则' : undefined}
+              disabled={!editable || loading}
+              title={!editable ? '只读访客无法新建规则' : activeFamily === 'ipv6' ? '新建 IPv6 规则' : undefined}
             >
               <Plus size={16} />
-              新建规则
+              {activeFamily === 'ipv6' ? '新建 IPv6 规则' : '新建规则'}
             </button>
           </>
         }
@@ -532,33 +633,35 @@ export function FirewallPage() {
               <Fragment key={`count-${item}`}>
                 <span className="fw-summary-item">
                   <span>{CHAIN_META[item].summary}</span>
-                  <strong>{formatCount(data.chains[item].rules.length)}</strong>
+                  <strong>
+                    {formatCount(activeFamily === 'ipv6' ? (data.chains[item].ipv6?.rules?.length ?? 0) : data.chains[item].rules.length)}
+                  </strong>
                 </span>
                 <span className="fw-summary-sep" aria-hidden="true">·</span>
               </Fragment>
             ))}
             <span className="fw-summary-item">
               <span>日志规则</span>
-              <strong>{formatCount(totals.logRules)}</strong>
+              <strong>{formatCount(activeTotals.logRules)}</strong>
             </span>
             <span className="fw-summary-sep" aria-hidden="true">·</span>
             <span className="fw-summary-item">
               <span>默认动作</span>
               <span className="fw-summary-defaults">
-                {CHAINS.map((item) => `${CHAIN_META[item].summary}${defaultActionShort(data.chains[item].defaultAction)}`).join(' / ')}
+                {CHAINS.map((item) => `${CHAIN_META[item].summary}${defaultActionShort(activeFamily === 'ipv6' ? (data.chains[item].ipv6?.defaultAction ?? 'accept') : data.chains[item].defaultAction)}`).join(' / ')}
               </span>
             </span>
             {hasIPv6Model && (
               <>
                 <span className="fw-summary-sep" aria-hidden="true">·</span>
                 <span className="fw-summary-item">
-                  <span>只读锁定</span>
-                  <strong title="已锁定、不可编辑的 IPv4 规则数">{formatCount(totals.locked)}</strong>
+                  <span>已锁定</span>
+                  <strong title="含不支持条件、不可编辑的规则数">{formatCount(activeTotals.locked)}</strong>
                 </span>
                 <span className="fw-summary-sep" aria-hidden="true">·</span>
                 <span className="fw-summary-item">
-                  <span>IPv6 只读规则</span>
-                  <strong>{formatCount(totals.ipv6Rules)}</strong>
+                  <span>IPv6 规则</span>
+                  <strong>{formatCount(totals.ipv6.rules)}</strong>
                 </span>
               </>
             )}
@@ -572,15 +675,13 @@ export function FirewallPage() {
                 onChange={setRawFamily}
                 className="segmented-sm"
                 options={[
-                  { value: 'ipv4', label: 'IPv4（可写）', count: totals.ipv4Rules },
-                  { value: 'ipv6', label: 'IPv6（只读）', count: totals.ipv6Rules },
+                  { value: 'ipv4', label: 'IPv4', count: totals.ipv4.rules },
+                  { value: 'ipv6', label: 'IPv6', count: totals.ipv6.rules },
                 ]}
               />
-              <span className="fw-family-note">
-                {activeFamily === 'ipv6'
-                  ? 'IPv6 防火墙当前只读。'
-                  : `IPv4 规则可编辑；另有 ${formatCount(totals.ipv6Rules)} 条 IPv6 规则只读${totals.locked > 0 ? `；${formatCount(totals.locked)} 条 IPv4 规则含不支持条件，已锁定` : ''}。`}
-              </span>
+              {activeTotals.locked > 0 && (
+                <span className="fw-family-note">{formatCount(activeTotals.locked)} 条规则含不支持条件，已锁定。</span>
+              )}
             </div>
           )}
 
@@ -599,16 +700,11 @@ export function FirewallPage() {
               <div className="fw-default">
                 <span>当前链默认动作</span>
                 <Badge tone={defaultActionTone(currentDefaultAction)} dot>{defaultActionLabel(currentDefaultAction)}</Badge>
-                {activeFamily === 'ipv6' && (
-                  <span className="fw-lock-tag" title="IPv6 默认动作只读">
-                    <Lock size={11} aria-hidden="true" /> 只读
-                  </span>
-                )}
-                {editable && activeFamily === 'ipv4' && (
+                {editable && (
                   <select
                     className="select fw-default-select"
-                    aria-label={`设置${CHAIN_META[activeChain].label}链默认动作`}
-                    value={chain?.defaultAction === 'accept' ? 'accept' : 'drop'}
+                    aria-label={activeFamily === 'ipv6' ? `设置 IPv6 ${CHAIN_META[activeChain].label}链默认动作` : `设置${CHAIN_META[activeChain].label}链默认动作`}
+                    value={currentDefaultAction === 'accept' ? 'accept' : 'drop'}
                     onChange={(event) => void handleDefaultAction(event.target.value as 'accept' | 'drop')}
                     disabled={defaultBusy || Boolean(changes.state?.staged.length) || Boolean(changes.state?.pendingConfirm)}
                     title="修改默认动作需暂存后应用"
@@ -635,13 +731,10 @@ export function FirewallPage() {
               activeFamily === 'ipv6' ? (
                 <EmptyState
                   compact
-                  icon={ipv6Chain?.configured ? ShieldCheck : Lock}
+                  icon={ShieldCheck}
                   title={ipv6Chain?.configured ? `IPv6 ${CHAIN_META[activeChain].label}链暂无规则` : `未配置 IPv6 ${CHAIN_META[activeChain].label}过滤链`}
-                  description={
-                    ipv6Chain?.configured
-                      ? `未命中任何规则时执行「${defaultActionLabel(currentDefaultAction)}」。IPv6 当前只读。`
-                      : '未配置该 IPv6 过滤链。IPv6 当前只读。'
-                  }
+                  description={`未命中任何规则时执行「${defaultActionLabel(currentDefaultAction)}」。`}
+                  action={editable ? <button type="button" className="btn btn-primary" onClick={openModal}><Plus size={15} />新建 IPv6 规则</button> : undefined}
                 />
               ) : (
                 <EmptyState
@@ -688,7 +781,7 @@ export function FirewallPage() {
                           <td>
                             <Switch
                               checked={rule.enabled}
-                              onChange={(next) => void handleToggle(activeChain, rule, next)}
+                              onChange={(next) => void handleToggle(activeChain, activeFamily, rule, next)}
                               disabled={!editable || locked || toggling === key}
                               loading={toggling === key}
                               label={`${rule.enabled ? '禁用' : '启用'}防火墙规则 #${rule.id} ${rule.description}`}
@@ -705,7 +798,7 @@ export function FirewallPage() {
                                 {!rule.enabled && <Badge tone="neutral">已停用</Badge>}
                                 {locked && (
                                   <span className="fw-lock-tag" title={lockReason || '该规则已锁定'}>
-                                    <Lock size={11} aria-hidden="true" /> {activeFamily === 'ipv6' || rule.family === 'ipv6' ? 'IPv6 只读' : '已锁定只读'}
+                                    <Lock size={11} aria-hidden="true" /> 已锁定
                                   </span>
                                 )}
                                 {rule.lastHitAt && <span className="fw-last-hit">最近命中 {formatTime(rule.lastHitAt, true)}</span>}
@@ -769,7 +862,7 @@ export function FirewallPage() {
                                 className="icon-btn danger-hover"
                                 title={locked ? `已锁定，无法删除：${lockReason}` : editable ? '删除规则' : '只读访客无法删除'}
                                 aria-label={`删除防火墙规则 #${rule.id} ${rule.description}`}
-                                onClick={() => setDeleteTarget({ chain: activeChain, rule })}
+                                onClick={() => setDeleteTarget({ chain: activeChain, family: activeFamily, rule })}
                                 disabled={!editable || locked}
                               >
                                 <Trash2 size={15} />
@@ -791,8 +884,12 @@ export function FirewallPage() {
       <Modal
         open={modalOpen}
         onClose={() => { if (!saving) setModalOpen(false); }}
-        title={editTarget ? `编辑防火墙规则 #${editTarget.id}` : '新建防火墙规则'}
-        subtitle={editTarget ? '保存后将整条替换该 IPv4 规则；已有入站接口、限速、连接状态等条件会原样保留。' : '新规则写入 IPv4，IPv6 当前只读。'}
+        title={editTarget
+          ? `编辑${draft.family === 'ipv6' ? ' IPv6' : ''}防火墙规则 #${editTarget.id}`
+          : draft.family === 'ipv6' ? '新建 IPv6 防火墙规则' : '新建防火墙规则'}
+        subtitle={editTarget
+          ? `保存后将整条替换该 ${draft.family === 'ipv6' ? 'IPv6' : 'IPv4'} 规则；已有入站接口、限速、连接状态等条件会原样保留。`
+          : `新规则写入 ${draft.family === 'ipv6' ? 'IPv6' : 'IPv4'}。`}
         icon={editTarget ? <Pencil size={20} /> : <ShieldCheck size={20} />}
         size="lg"
         closeDisabled={saving}
@@ -825,11 +922,9 @@ export function FirewallPage() {
             <label className="field">
               <span className="field-label">协议 <em>*</em></span>
               <select className="select" value={draft.protocol} onChange={(event) => updateDraft('protocol', event.target.value as RuleDraftState['protocol'])} disabled={saving}>
-                <option value="any">任意协议</option>
-                <option value="tcp">TCP</option>
-                <option value="udp">UDP</option>
-                <option value="tcp_udp">TCP + UDP</option>
-                <option value="icmp">ICMP</option>
+                {DRAFT_PROTOCOLS[draft.family].map((option) => (
+                  <option key={option.value} value={option.value}>{option.label}</option>
+                ))}
               </select>
             </label>
           </div>
@@ -850,13 +945,13 @@ export function FirewallPage() {
               maxLength={64}
               spellCheck={false}
               autoComplete="off"
-              disabled={saving || Boolean(draft.inboundInterfaceGroup)}
+              disabled={saving || (draft.family === 'ipv4' && Boolean(draft.inboundInterfaceGroup))}
             />
             <datalist id="fw-inbound-interface-options">
               {interfaceOptions.map((name) => <option key={name} value={name} />)}
             </datalist>
             <span className="field-hint">
-              {draft.inboundInterfaceGroup
+              {draft.family === 'ipv4' && draft.inboundInterfaceGroup
                 ? `使用入站接口组 @${draft.inboundInterfaceGroup}，将原样保留。`
                 : '仅匹配从该接口进入的流量，留空不限。'}
             </span>
@@ -865,11 +960,25 @@ export function FirewallPage() {
           <div className="form-grid">
             <label className="field">
               <span className="field-label">源地址</span>
-              <input className="input mono" value={draft.source} onChange={(event) => updateDraft('source', event.target.value)} placeholder="10.20.30.0/24 或 203.0.113.10" spellCheck={false} disabled={saving} />
+              <input
+                className="input mono"
+                value={draft.source}
+                onChange={(event) => updateDraft('source', event.target.value)}
+                placeholder={draft.family === 'ipv6' ? '2001:db8::/32 或 fd2d:b:25b1::1' : '10.20.30.0/24 或 203.0.113.10'}
+                spellCheck={false}
+                disabled={saving}
+              />
             </label>
             <label className="field">
               <span className="field-label">目的地址</span>
-              <input className="input mono" value={draft.destination} onChange={(event) => updateDraft('destination', event.target.value)} placeholder="10.10.10.0/24 或 172.16.30.10" spellCheck={false} disabled={saving} />
+              <input
+                className="input mono"
+                value={draft.destination}
+                onChange={(event) => updateDraft('destination', event.target.value)}
+                placeholder={draft.family === 'ipv6' ? '2001:db8::1 或 fd2d:b:25b1::/64' : '10.10.10.0/24 或 172.16.30.10'}
+                spellCheck={false}
+                disabled={saving}
+              />
             </label>
           </div>
 
@@ -905,38 +1014,42 @@ export function FirewallPage() {
           >
             <summary className="fw-advanced-toggle">
               <ChevronRight size={14} className="fw-advanced-chevron" aria-hidden="true" />
-              <span>高级匹配与对象引用</span>
+              <span>{draft.family === 'ipv6' ? '高级匹配' : '高级匹配与对象引用'}</span>
               {advancedCount > 0 && <span className="fw-advanced-count">已设 {advancedCount} 项</span>}
             </summary>
             <div className="fw-advanced-grid">
-              <label className="field fw-adv-src">
-                <span className="field-label">来源对象</span>
-                <select className="select" value={draft.sourceGroup} onChange={(event) => updateDraft('sourceGroup', event.target.value)} disabled={saving}>
-                  <option value="">不引用来源对象</option>
-                  {hostAliases.map((alias) => <option key={alias.name} value={alias.name}>@{alias.name} · {alias.description || alias.type}</option>)}
-                </select>
-              </label>
-              <label className="field fw-adv-dst">
-                <span className="field-label">目的对象</span>
-                <select className="select" value={draft.destinationGroup} onChange={(event) => updateDraft('destinationGroup', event.target.value)} disabled={saving}>
-                  <option value="">不引用目的对象</option>
-                  {hostAliases.map((alias) => <option key={alias.name} value={alias.name}>@{alias.name} · {alias.description || alias.type}</option>)}
-                </select>
-              </label>
-              <label className="field fw-adv-dportobj">
-                <span className="field-label">目的端口对象</span>
-                <select className="select" value={draft.destinationPortGroup} onChange={(event) => updateDraft('destinationPortGroup', event.target.value)} disabled={!portEnabled || saving}>
-                  <option value="">不引用端口对象</option>
-                  {portAliases.map((alias) => <option key={alias.name} value={alias.name}>@{alias.name} · {alias.members.join(', ').slice(0, 46)}</option>)}
-                </select>
-              </label>
-              <label className="field fw-adv-sportobj">
-                <span className="field-label">源端口对象</span>
-                <select className="select" value={draft.sourcePortGroup} onChange={(event) => updateDraft('sourcePortGroup', event.target.value)} disabled={!portEnabled || saving}>
-                  <option value="">不引用源端口对象</option>
-                  {portAliases.map((alias) => <option key={alias.name} value={alias.name}>@{alias.name} · {alias.description || '端口对象'}</option>)}
-                </select>
-              </label>
+              {draft.family === 'ipv4' && (
+                <>
+                  <label className="field fw-adv-src">
+                    <span className="field-label">来源对象</span>
+                    <select className="select" value={draft.sourceGroup} onChange={(event) => updateDraft('sourceGroup', event.target.value)} disabled={saving}>
+                      <option value="">不引用来源对象</option>
+                      {hostAliases.map((alias) => <option key={alias.name} value={alias.name}>@{alias.name} · {alias.description || alias.type}</option>)}
+                    </select>
+                  </label>
+                  <label className="field fw-adv-dst">
+                    <span className="field-label">目的对象</span>
+                    <select className="select" value={draft.destinationGroup} onChange={(event) => updateDraft('destinationGroup', event.target.value)} disabled={saving}>
+                      <option value="">不引用目的对象</option>
+                      {hostAliases.map((alias) => <option key={alias.name} value={alias.name}>@{alias.name} · {alias.description || alias.type}</option>)}
+                    </select>
+                  </label>
+                  <label className="field fw-adv-dportobj">
+                    <span className="field-label">目的端口对象</span>
+                    <select className="select" value={draft.destinationPortGroup} onChange={(event) => updateDraft('destinationPortGroup', event.target.value)} disabled={!portEnabled || saving}>
+                      <option value="">不引用端口对象</option>
+                      {portAliases.map((alias) => <option key={alias.name} value={alias.name}>@{alias.name} · {alias.members.join(', ').slice(0, 46)}</option>)}
+                    </select>
+                  </label>
+                  <label className="field fw-adv-sportobj">
+                    <span className="field-label">源端口对象</span>
+                    <select className="select" value={draft.sourcePortGroup} onChange={(event) => updateDraft('sourcePortGroup', event.target.value)} disabled={!portEnabled || saving}>
+                      <option value="">不引用源端口对象</option>
+                      {portAliases.map((alias) => <option key={alias.name} value={alias.name}>@{alias.name} · {alias.description || '端口对象'}</option>)}
+                    </select>
+                  </label>
+                </>
+              )}
               <label className="field fw-adv-sport">
                 <span className="field-label">源端口</span>
                 <input className="input mono" value={draft.sourcePort} onChange={(event) => updateDraft('sourcePort', event.target.value)} placeholder={portEnabled ? '通常留空' : '仅 TCP / UDP 支持端口'} spellCheck={false} disabled={!portEnabled || saving} />
@@ -948,10 +1061,10 @@ export function FirewallPage() {
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}
-        title="暂存删除防火墙规则？"
+        title={deleteTarget?.family === 'ipv6' ? '暂存删除 IPv6 防火墙规则？' : '暂存删除防火墙规则？'}
         description={
           deleteTarget ? (
-            <>将从 <strong>{CHAIN_META[deleteTarget.chain].label}链（IPv4）</strong> 删除规则 <strong>#{deleteTarget.rule.id} {deleteTarget.rule.description}</strong>。删除会先暂存，应用前现有策略继续生效。</>
+            <>将从 <strong>{CHAIN_META[deleteTarget.chain].label}链（{deleteTarget.family === 'ipv6' ? 'IPv6' : 'IPv4'}）</strong> 删除规则 <strong>#{deleteTarget.rule.id} {deleteTarget.rule.description}</strong>。删除会先暂存，应用前现有策略继续生效。</>
           ) : undefined
         }
         confirmLabel="暂存删除"

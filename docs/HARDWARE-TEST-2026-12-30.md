@@ -54,3 +54,25 @@
 - 此前按用户授权验证过 live 重启：确认重启后 `/config/vantage` 不存在、vantage-api/guardd inactive，live 临时部署、API key、备份口令与测试记录易失。用户强调 live 镜像本应易失，后续不再重复重启验证或以此打断测试。
 - 重新部署最新静态 Vantage/guardd/ctl/前端（含 CONFIRM_SECONDS=40、接口描述 high 风险提示），通过运行配置临时 API key、无 save；恢复 root-only 备份口令，API/guardd active，UI200/live ok，备份 READY/retention5，WAN runtimeAvailable=true、sessionCreate/sessionDelete=true，eth0 WAN/up/MTU1500。
 - 对 eth0 描述仅做 API 风险预演：暂存 `chg-14ad645b-c0db-4f11-b1f2-80e0ad5f4aaa`，返回 risk=high、summary 明示重新应用接口脚本/DHCP管理口释放续租/SSH-HTTP可能短暂中断；**未 apply，立即 discard**，状态 discarded，重新读取 eth0 仍 WAN/up，未触发接口重配。证明修复在真实硬件生效且安全预演不会中断管理。
+
+## IPv6 防火墙写入与真实 LAN 流量验收（2026-12-30 晚，仅 190）
+
+- **范围**：仅部署到测试机 `10.233.0.190` 的 live Vantage/guardd，生产 `10.233.0.1` 未部署、未重启、未修改。未写 NVMe。Vantage 生产前端另由用户反馈的纯文案清理部署过；本节 IPv6/watchdog 均不涉及生产。
+- **LAN IPv6**：硬件管理口原仅 link-local。`rdisc6 eth0` 读到 RA 前缀 `fd2d:b:25b1::/64`、DNS `fd2d:b:25b1::1`；临时内核设置 `accept_ra=2/autoconf=1` 后系统又获得 RA/SLAAC 地址及默认路由。另以 `ip -6 addr add fd2d:b:25b1::190/64 dev eth0` 添加明确测试地址。以上均为内核临时状态，未写入 VyOS 接口配置。硬件地址 `fd2d:b:25b1::190` 与网关 `fd2d:b:25b1::1` 真实互 ping 通，Windows 宿主也可经 LAN IPv6 ping 通硬件。
+- **写入能力**：IPv4/IPv6 共用无损规则模型；前端 IPv6 可选 `any/tcp/udp/tcp_udp/ipv6-icmp`，直接地址/CIDR、入站接口名、端口、连接状态、限速、ICMPv6 条件、日志、启停、编辑、删除、默认动作可写。对象组/接口组和未知叶子条件仍逐个只读。VyOS 路径白名单新增窄的 `firewall ipv6 <forward|input|output> filter default-action|rule <正整数>...`，同时收紧 IPv4/IPv6 校验；guardd 仍用原生回滚，rescue 规则保持 IPv4 管理面。
+- **真实新增 ICMPv6 入站**：Vantage 暂存/应用/确认 `chg-30ad005b-…`（新增 IPv6 input #10，drop，协议 ipv6-icmp/icmpv6 type-name echo-request，TCP/IPv4 管理不受影响），API显示 applied。内核 nft `VYOS_IPV6_INPUT_filter` 出现对应 `icmpv6 type echo-request ... drop`，命中 counter packets4；Windows 与 WSL 到 `fd2d:b:25b1::190` 的 ping 从0%丢包变为100%丢包，IPv4 `10.233.0.190` ping仍通，硬件到网关 IPv6 ping仍通。
+- **真实启停/编辑**：`chg-f7dc078d-…` 禁用后 ping恢复；`chg-3fb8b853-…` 重新启用后再次丢包；`chg-ffa5ab2c-…` 原地编辑为 accept 后 ping恢复，API显示 accept/enabled。均可独立核验的 applied 记录，无 pending。
+- **真实 TCP 端口过滤**：硬件临时 IPv6 HTTP 监听 `:18081`，WSL `curl -6 http://[fd2d:b:25b1::190]:18081/` 原为 HTTP200。`chg-09929d64-…` 新增 IPv6 input #20 drop tcp destination port18081，应用确认后连接超时；`chg-8355da81-…` 删除该规则后 HTTP200 恢复。监听进程和日志已清理，端口无监听。
+- **真实出站过滤**：`chg-4b6e35d1-…` 新增 IPv6 output #10 丢弃发往 `fd2d:b:25b1::1` 的 ICMPv6 echo-request，应用确认后硬件 ping 网关100%丢包；删除 `chg-553ce098-…` 后恢复。
+- **默认动作**：`chg-89f5f01f-…` 将 IPv6 forward 默认动作 accept→drop，API确认 drop、nft 出现 `FWD-filter default-action drop`，`chg-a554606b-…` 恢复 accept。仅测试硬件，未做真实转发故障注入。
+- **清理/恢复**：删除剩余 input/output 测试规则（`chg-e7567555-…`、`chg-553ce098-…`）；最终 API 显示 IPv4规则0、IPv6三条链规则0、默认均accept；Windows→硬件 ICMPv6、硬件→网关 ICMPv6 与 IPv6 TCP18081 均恢复。VyOS配置仅余空的 `firewall ipv6` filter 节点（forward 默认accept），无测试规则/描述；`pendingConfirm=None`、`staged=0`、服务 active。
+- **真实浏览器**：headless Chrome 登录硬件 WebUI，防火墙 input 切到 IPv6，新建按钮可用，协议选项确为 any/tcp/udp/tcp_udp/ipv6-icmp（显示 ICMPv6），地址占位为IPv6示例。填写 tcp、eth0、`fd2d:b:25b1::190/128`、目的端口18082并提交，UI实际暂存 `chg-54a4f374-…`，标题“新增 IPv6 防火墙规则 #10”、risk=low、6条IPv6 ops，无页面/控制台错误；立即 discard 为 discarded，未应用路由器，最终 staged=0。截图 `e2e/artifacts/hardware-ipv6-rule-form.png`（构建产物，不提交）。
+- **测试**：`go test ./internal/... ./cmd/...` 全通过；`npm test` 214通过/1跳过；`npm run typecheck`、`npm run build` 通过。
+
+## 硬件 watchdog 启用与喂狗验收（同上，仅 190）
+
+- 只读前置：`/dev/watchdog0` iTCO_wdt、`state=inactive timeout=30 nowayout=0`，systemd `RuntimeWatchdogUSec=0`、`RebootWatchdogUSec=10min`。
+- 在 live `/run/systemd/system.conf.d/90-watchdog-test.conf` 写入 `[Manager] RuntimeWatchdogSec=30s`，`systemctl daemon-reexec` 返回0；没有重启/关机/内核挂起/故障注入，没有改 VyOS 配置或 NVMe。
+- `watchdog0 state=active timeout=30 nowayout=0 identity=iTCO_wdt`；PID1 持有 `/dev/watchdog0`；systemd日志确认 `Watchdog running with a hardware timeout of 30s`。`WatchdogLastPingTimestampMonotonic` 在36秒连续采样内每约7.5–8.1秒推进，启用后观察约242秒（约8个周期）机器未复位；`boot_id`、PID1、uptime连续，SSH/frr/nginx/Vantage API/guardd/podman/vyos-configd均正常。IPv6测试全部完成并清理后再次核对仍为 active/30s。
+- 选择30s：与驱动实际硬件 timeout30 一致，systemd按至少每半个周期喂狗，实测约7.5–8.1s；不改写硬件超时、不设nowayout。没有做真实卡死复位注入或重启后验证，因此仅证明“开启且PID1持续喂狗不误复位”，不证明故障复位/持久化。
+- 持久化资产示例：[90-vyos-runtime-watchdog.conf.example](../deploy/go/90-vyos-runtime-watchdog.conf.example)。只作为维护窗口 opt-in 模板，**未自动安装生产**；`daemon-reload`不足以应用manager配置，需`daemon-reexec`或计划内重启；需确保镜像升级/启动钩子保留drop-in。190 live测试机重启后该运行时配置会消失，不会残留半配置。

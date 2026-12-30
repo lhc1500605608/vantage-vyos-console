@@ -381,6 +381,8 @@ export interface FirewallAlias {
 
 export type FirewallFamily = 'ipv4' | 'ipv6';
 
+export type FirewallProtocol = 'any' | 'tcp' | 'udp' | 'tcp_udp' | 'icmp' | 'ipv6-icmp';
+
 export interface FirewallRule {
   id: number;
   description: string;
@@ -427,12 +429,13 @@ export interface FirewallRule {
   unsupported?: string[] | null;
 }
 
-/** Read-only IPv6 filter mirror. Live mode always returns it for all three chains. */
+/** IPv6 filter chain. Live mode always returns it for all three chains. */
 export interface FirewallIPv6Chain {
   configured: boolean;
   defaultAction: string;
   rules: FirewallRule[];
-  readOnly: true;
+  /** Chain-level flag from older payloads; write access is decided per rule via FirewallRule.readOnly. */
+  readOnly?: boolean;
 }
 
 export interface FirewallChainState {
@@ -1046,9 +1049,11 @@ export interface ChangesState {
 
 export interface FirewallRuleDraft {
   chain: FirewallChain;
+  /** Omitted or 'ipv4' defaults to IPv4. */
+  family?: FirewallFamily;
   description: string;
   action: FirewallAction;
-  protocol: 'any' | 'tcp' | 'udp' | 'tcp_udp' | 'icmp';
+  protocol: FirewallProtocol;
   source?: string;
   destination?: string;
   destinationPort?: string;
@@ -1106,9 +1111,9 @@ export interface ReservationDraft {
 export type ChangeInput =
   | { type: 'firewall.rule.add'; payload: FirewallRuleDraft }
   | { type: 'firewall.rule.edit'; payload: FirewallRuleDraft & { id: number } }
-  | { type: 'firewall.rule.toggle'; payload: { chain: FirewallChain; id: number; enabled: boolean } }
-  | { type: 'firewall.rule.delete'; payload: { chain: FirewallChain; id: number } }
-  | { type: 'firewall.chain.default.set'; payload: { chain: FirewallChain; defaultAction: 'accept' | 'drop' } }
+  | { type: 'firewall.rule.toggle'; payload: { chain: FirewallChain; id: number; enabled: boolean; family?: FirewallFamily } }
+  | { type: 'firewall.rule.delete'; payload: { chain: FirewallChain; id: number; family?: FirewallFamily } }
+  | { type: 'firewall.chain.default.set'; payload: { chain: FirewallChain; defaultAction: 'accept' | 'drop'; family?: FirewallFamily } }
   | { type: 'firewall.alias.add'; payload: FirewallAliasDraft }
   | { type: 'firewall.alias.update'; payload: FirewallAliasDraft }
   | { type: 'firewall.alias.delete'; payload: { name: string } }

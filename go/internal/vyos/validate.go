@@ -78,8 +78,13 @@ func allowedPath(path []string) bool {
 	}
 	switch path[0] {
 	case "firewall":
-		if len(path) >= 5 && path[1] == "ipv4" && firewallChains[path[2]] && path[3] == "filter" {
-			return true
+		if path[1] == "ipv4" || path[1] == "ipv6" {
+			if len(path) == 5 && firewallChains[path[2]] && path[3] == "filter" && path[4] == "default-action" {
+				return true
+			}
+			if len(path) >= 6 && firewallChains[path[2]] && path[3] == "filter" && path[4] == "rule" && positiveRuleID(path[5]) {
+				return true
+			}
 		}
 		if len(path) >= 3 && path[1] == "group" && firewallGroups[path[2]] {
 			return true

@@ -1403,15 +1403,15 @@ func TestLiveJSONContractOverHTTP(t *testing.T) {
 		t.Errorf("untagged rule must not be labelled managed: %+v", rule30)
 	}
 	ipv6 := asMap(forward["ipv6"], "forward.ipv6")
-	if ipv6["configured"] != true || ipv6["readOnly"] != true || ipv6["defaultAction"] != "drop" {
-		t.Errorf("IPv6 read-only chain mismatch: %+v", ipv6)
+	if ipv6["configured"] != true || ipv6["readOnly"] != false || ipv6["defaultAction"] != "drop" {
+		t.Errorf("IPv6 chain mismatch: %+v", ipv6)
 	}
 	v6Rules := asList(ipv6["rules"], "forward.ipv6.rules")
 	if len(v6Rules) != 1 {
 		t.Fatalf("IPv6 rules len = %d", len(v6Rules))
 	}
 	v6Rule := asMap(v6Rules[0], "forward.ipv6.rules[0]")
-	if v6Rule["family"] != "ipv6" || v6Rule["readOnly"] != true || v6Rule["readOnlyReason"] == nil || v6Rule["unsupported"] == nil {
-		t.Errorf("IPv6 rule read-only fields mismatch: %+v", v6Rule)
+	if v6Rule["family"] != "ipv6" || v6Rule["readOnly"] != false || v6Rule["readOnlyReason"] != nil || v6Rule["unsupported"] == nil {
+		t.Errorf("IPv6 writable rule fields mismatch: %+v", v6Rule)
 	}
 }

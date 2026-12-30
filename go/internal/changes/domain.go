@@ -16,8 +16,8 @@ const (
 	AliasTypePort    = "port"
 	AliasTypeMac     = "mac"
 
-	// FirewallFamilyIPv4 marks rules that the write API can rebuild. IPv6 rules
-	// are parsed for read-only visibility and are never written by this console.
+	// FirewallFamilyIPv4 / FirewallFamilyIPv6 select the VyOS firewall table.
+	// Both use the same lossless rule model; unsupported leaves stay read-only.
 	FirewallFamilyIPv4 = "ipv4"
 	FirewallFamilyIPv6 = "ipv6"
 
@@ -115,8 +115,7 @@ type FirewallRule struct {
 	IcmpType     *string `json:"icmpType"`
 	IcmpCode     *string `json:"icmpCode"`
 	IcmpTypeName *string `json:"icmpTypeName"`
-	// Family is "ipv4" for writable rules and "ipv6" for read-only ones.
-	// Legacy demo records may leave it empty, which callers treat as IPv4.
+	// Family is "ipv4" or "ipv6". Legacy records may leave it empty, treated as IPv4.
 	Family string `json:"family"`
 	// ReadOnly marks rules that could not be rebuilt losslessly (unknown
 	// leaves, unsupported action/protocol, IPv6, ...). Unsupported lists the
@@ -133,8 +132,8 @@ type FirewallRule struct {
 	GroupID        *string  `json:"groupId"`
 }
 
-// FirewallIPv6Chain mirrors one IPv6 filter chain. It is exposed for read-only
-// visibility only: the console never generates firewall ipv6 write operations.
+// FirewallIPv6Chain is the firewall ipv6 filter view. Rules use the same
+// lossless subset as IPv4; unsupported rules remain individually read-only.
 type FirewallIPv6Chain struct {
 	Configured    bool           `json:"configured"`
 	DefaultAction string         `json:"defaultAction"`
@@ -146,8 +145,8 @@ type FirewallChainState struct {
 	Name          string         `json:"name"`
 	DefaultAction string         `json:"defaultAction"`
 	Rules         []FirewallRule `json:"rules"`
-	// IPv6 is the read-only mirror of firewall ipv6 <name> filter. It is nil
-	// for demo/legacy data that carries no IPv6 information.
+	// IPv6 is the firewall ipv6 <name> filter view. It is nil for demo/legacy
+	// data that carries no IPv6 information.
 	IPv6 *FirewallIPv6Chain `json:"ipv6,omitempty"`
 }
 

@@ -474,14 +474,16 @@ func TestFirewallReadOnlyRulesRejectedDefensively(t *testing.T) {
 		t.Fatalf("DiffForAction must refuse read-only rules")
 	}
 	ipv6Add := NewAction(ActFirewallRuleAdd, FirewallRuleAddPayload{Rule: ActionFirewallRule{Chain: ChainInput, FirewallRule: FirewallRule{ID: 77, Description: "v6", Action: "accept", Family: FirewallFamilyIPv6}}})
-	if _, err := OperationsForAction(ipv6Add, OperationDialect{}); err == nil {
-		t.Fatalf("OperationsForAction must refuse IPv6 rules")
+	ipv6Ops, err := OperationsForAction(ipv6Add, OperationDialect{})
+	if err != nil {
+		t.Fatalf("writable IPv6 rule must generate operations: %v", err)
+	}
+	if len(ipv6Ops) == 0 || ipv6Ops[0].Op != "set" || strings.Join(ipv6Ops[0].Path[:5], " ") != "firewall ipv6 input filter rule" {
+		t.Fatalf("unexpected IPv6 operations: %#v", ipv6Ops)
 	}
 
-	// The guard allowlist has no firewall ipv6 write surface; IPv6 is read-only
-	// by construction and the UI never offers mutations for it.
-	if err := vyos.ValidateChanges([]vyos.Change{{Action: "set", Path: []string{"firewall", "ipv6", "input", "filter", "rule", "10", "action"}, Value: "accept"}}); err == nil {
-		t.Fatalf("guard allowlist unexpectedly allows firewall ipv6 writes")
+	if err := vyos.ValidateChanges([]vyos.Change{{Action: "set", Path: []string{"firewall", "ipv6", "input", "filter", "rule", "10", "action"}, Value: "accept"}}); err != nil {
+		t.Fatalf("guard allowlist must allow the narrow firewall ipv6 filter surface: %v", err)
 	}
 }
 

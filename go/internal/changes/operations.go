@@ -100,7 +100,15 @@ func firewallRuleOps(chain string, rule FirewallRule) ([]VyosOp, error) {
 	if reason := FirewallRuleReadOnlyReason(rule); reason != "" {
 		return nil, fmt.Errorf("rule #%d is read-only and cannot be rebuilt losslessly: %s", rule.ID, reason)
 	}
-	base := []string{"firewall", "ipv4", chain, "filter", "rule", strconv.Itoa(rule.ID)}
+	family := normalizeFirewallFamily(rule.Family)
+	if family == "" {
+		return nil, fmt.Errorf("rule #%d has unsupported address family", rule.ID)
+	}
+	base := []string{"firewall", family, chain, "filter", "rule", strconv.Itoa(rule.ID)}
+	icmpNode := "icmp"
+	if family == FirewallFamilyIPv6 {
+		icmpNode = "icmpv6"
+	}
 	appendPath := func(prefix []string, suffix ...string) []string {
 		out := make([]string, 0, len(prefix)+len(suffix))
 		out = append(out, prefix...)
@@ -162,13 +170,13 @@ func firewallRuleOps(chain string, rule FirewallRule) ([]VyosOp, error) {
 		ops = append(ops, setOp(appendPath(base, "limit", "burst"), strconv.Itoa(*rule.LimitBurst)))
 	}
 	if v := strDeref(rule.IcmpType); v != "" {
-		ops = append(ops, setOp(appendPath(base, "icmp", "type"), v))
+		ops = append(ops, setOp(appendPath(base, icmpNode, "type"), v))
 	}
 	if v := strDeref(rule.IcmpCode); v != "" {
-		ops = append(ops, setOp(appendPath(base, "icmp", "code"), v))
+		ops = append(ops, setOp(appendPath(base, icmpNode, "code"), v))
 	}
 	if v := strDeref(rule.IcmpTypeName); v != "" {
-		ops = append(ops, setOp(appendPath(base, "icmp", "type-name"), v))
+		ops = append(ops, setOp(appendPath(base, icmpNode, "type-name"), v))
 	}
 	if rule.Log {
 		ops = append(ops, setOp(appendPath(base, "log")))
@@ -182,7 +190,15 @@ func firewallRuleOps(chain string, rule FirewallRule) ([]VyosOp, error) {
 // firewallRuleDiff mirrors firewallRuleOps line for line. It is only called
 // for writable rules (PrepareChange and firewallRuleOps enforce that).
 func firewallRuleDiff(chain string, rule FirewallRule, prefix string) []string {
-	base := "firewall ipv4 " + chain + " filter rule " + strconv.Itoa(rule.ID)
+	family := normalizeFirewallFamily(rule.Family)
+	if family == "" {
+		family = FirewallFamilyIPv4
+	}
+	base := "firewall " + family + " " + chain + " filter rule " + strconv.Itoa(rule.ID)
+	icmpNode := "icmp"
+	if family == FirewallFamilyIPv6 {
+		icmpNode = "icmpv6"
+	}
 	lines := []string{prefix + " " + base + " action " + quoteValue(rule.Action), prefix + " " + base + " description " + quoteValue(rule.Description)}
 	if v := strDeref(rule.Protocol); v != "" {
 		lines = append(lines, prefix+" "+base+" protocol "+quoteValue(v))
@@ -231,13 +247,13 @@ func firewallRuleDiff(chain string, rule FirewallRule, prefix string) []string {
 		lines = append(lines, prefix+" "+base+" limit burst "+quoteValue(strconv.Itoa(*rule.LimitBurst)))
 	}
 	if v := strDeref(rule.IcmpType); v != "" {
-		lines = append(lines, prefix+" "+base+" icmp type "+quoteValue(v))
+		lines = append(lines, prefix+" "+base+" "+icmpNode+" type "+quoteValue(v))
 	}
 	if v := strDeref(rule.IcmpCode); v != "" {
-		lines = append(lines, prefix+" "+base+" icmp code "+quoteValue(v))
+		lines = append(lines, prefix+" "+base+" "+icmpNode+" code "+quoteValue(v))
 	}
 	if v := strDeref(rule.IcmpTypeName); v != "" {
-		lines = append(lines, prefix+" "+base+" icmp type-name "+quoteValue(v))
+		lines = append(lines, prefix+" "+base+" "+icmpNode+" type-name "+quoteValue(v))
 	}
 	if rule.Log {
 		lines = append(lines, prefix+" "+base+" log")
@@ -400,7 +416,11 @@ func OperationsForAction(action Action, dialect OperationDialect) ([]VyosOp, err
 			return nil, err
 		}
 		chain := p.Rule.Chain
-		ops := []VyosOp{deleteOp([]string{"firewall", "ipv4", chain, "filter", "rule", strconv.Itoa(p.Rule.ID)})}
+		family := normalizeFirewallFamily(p.Rule.Family)
+		if family == "" {
+			return nil, fmt.Errorf("rule #%d has unsupported address family", p.Rule.ID)
+		}
+		ops := []VyosOp{deleteOp([]string{"firewall", family, chain, "filter", "rule", strconv.Itoa(p.Rule.ID)})}
 		more, err := firewallRuleOps(chain, p.Rule.FirewallRule)
 		if err != nil {
 			return nil, err
@@ -411,7 +431,11 @@ func OperationsForAction(action Action, dialect OperationDialect) ([]VyosOp, err
 		if err := action.Decode(&p); err != nil {
 			return nil, err
 		}
-		return []VyosOp{setOp([]string{"firewall", "ipv4", p.Chain, "filter", "default-action"}, p.DefaultAction)}, nil
+		family := normalizeFirewallFamily(p.Family)
+		if family == "" {
+			return nil, fmt.Errorf("unsupported firewall address family")
+		}
+		return []VyosOp{setOp([]string{"firewall", family, p.Chain, "filter", "default-action"}, p.DefaultAction)}, nil
 	case ActFirewallAliasAdd:
 		var p FirewallAliasPayload
 		if err := action.Decode(&p); err != nil {
@@ -474,7 +498,11 @@ func OperationsForAction(action Action, dialect OperationDialect) ([]VyosOp, err
 		if err := action.Decode(&p); err != nil {
 			return nil, err
 		}
-		path := []string{"firewall", "ipv4", p.Chain, "filter", "rule", strconv.Itoa(p.ID), "disable"}
+		family := normalizeFirewallFamily(p.Family)
+		if family == "" {
+			return nil, fmt.Errorf("unsupported firewall address family")
+		}
+		path := []string{"firewall", family, p.Chain, "filter", "rule", strconv.Itoa(p.ID), "disable"}
 		if p.Enabled {
 			return []VyosOp{deleteOp(path)}, nil
 		}
@@ -484,7 +512,11 @@ func OperationsForAction(action Action, dialect OperationDialect) ([]VyosOp, err
 		if err := action.Decode(&p); err != nil {
 			return nil, err
 		}
-		return []VyosOp{deleteOp([]string{"firewall", "ipv4", p.Chain, "filter", "rule", strconv.Itoa(p.ID)})}, nil
+		family := normalizeFirewallFamily(p.Family)
+		if family == "" {
+			return nil, fmt.Errorf("unsupported firewall address family")
+		}
+		return []VyosOp{deleteOp([]string{"firewall", family, p.Chain, "filter", "rule", strconv.Itoa(p.ID)})}, nil
 	case ActNatRuleAdd:
 		var p NatRulePayload
 		if err := action.Decode(&p); err != nil {
@@ -742,15 +774,19 @@ func DiffForAction(action Action, dialect OperationDialect) (string, error) {
 			return "", fmt.Errorf("rule #%d is read-only and cannot be rebuilt losslessly: %s", p.Rule.ID, reason)
 		}
 		rule := p.Rule
-		lines = append(lines, fmt.Sprintf("~ 修改防火墙规则 #%d（%s，原地替换全部匹配条件）", rule.ID, ChainLabels[rule.Chain]))
+		lines = append(lines, "~ "+firewallActionTitle("修改", rule.Family, fmt.Sprintf("防火墙规则 #%d（%s，原地替换全部匹配条件）", rule.ID, ChainLabels[rule.Chain])))
 		lines = append(lines, firewallRuleDiff(rule.Chain, rule.FirewallRule, "~ set")...)
 	case ActFirewallDefaultSet:
 		var p FirewallDefaultPayload
 		if err := action.Decode(&p); err != nil {
 			return "", err
 		}
-		lines = append(lines, fmt.Sprintf("~ 将%s链默认动作设为 %s", ChainLabels[p.Chain], quoteValue(p.DefaultAction)))
-		lines = append(lines, fmt.Sprintf("~ set firewall ipv4 %s filter default-action %s", p.Chain, quoteValue(p.DefaultAction)))
+		family := normalizeFirewallFamily(p.Family)
+		if family == "" {
+			return "", fmt.Errorf("unsupported firewall address family")
+		}
+		lines = append(lines, "~ "+firewallActionTitle("将", family, fmt.Sprintf("%s链默认动作设为 %s", ChainLabels[p.Chain], quoteValue(p.DefaultAction))))
+		lines = append(lines, fmt.Sprintf("~ set firewall %s %s filter default-action %s", family, p.Chain, quoteValue(p.DefaultAction)))
 	case ActFirewallAliasAdd:
 		var p FirewallAliasPayload
 		if err := action.Decode(&p); err != nil {
@@ -801,19 +837,27 @@ func DiffForAction(action Action, dialect OperationDialect) (string, error) {
 		if err := action.Decode(&p); err != nil {
 			return "", err
 		}
+		family := normalizeFirewallFamily(p.Family)
+		if family == "" {
+			return "", fmt.Errorf("unsupported firewall address family")
+		}
 		if p.Enabled {
-			lines = append(lines, fmt.Sprintf("~ 启用防火墙规则 #%d（%s）", p.ID, ChainLabels[p.Chain]))
-			lines = append(lines, fmt.Sprintf("- delete firewall ipv4 %s filter rule %d disable", p.Chain, p.ID))
+			lines = append(lines, "~ "+firewallActionTitle("启用", family, fmt.Sprintf("防火墙规则 #%d（%s）", p.ID, ChainLabels[p.Chain])))
+			lines = append(lines, fmt.Sprintf("- delete firewall %s %s filter rule %d disable", family, p.Chain, p.ID))
 		} else {
-			lines = append(lines, fmt.Sprintf("~ 禁用防火墙规则 #%d（%s）", p.ID, ChainLabels[p.Chain]))
-			lines = append(lines, fmt.Sprintf("+ set firewall ipv4 %s filter rule %d disable", p.Chain, p.ID))
+			lines = append(lines, "~ "+firewallActionTitle("禁用", family, fmt.Sprintf("防火墙规则 #%d（%s）", p.ID, ChainLabels[p.Chain])))
+			lines = append(lines, fmt.Sprintf("+ set firewall %s %s filter rule %d disable", family, p.Chain, p.ID))
 		}
 	case ActFirewallRuleDelete:
 		var p FirewallRuleDeletePayload
 		if err := action.Decode(&p); err != nil {
 			return "", err
 		}
-		lines = append(lines, fmt.Sprintf("- delete firewall ipv4 %s filter rule %d", p.Chain, p.ID))
+		family := normalizeFirewallFamily(p.Family)
+		if family == "" {
+			return "", fmt.Errorf("unsupported firewall address family")
+		}
+		lines = append(lines, fmt.Sprintf("- delete firewall %s %s filter rule %d", family, p.Chain, p.ID))
 	case ActNatRuleAdd:
 		var p NatRulePayload
 		if err := action.Decode(&p); err != nil {

@@ -607,10 +607,11 @@ func parseFirewallRuleNode(family string, id int, raw any) changes.FirewallRule 
 		switch len(vals) {
 		case 1:
 			rule.Protocol = changes.Ptr(vals[0])
-			// Current VyOS IPv6 rules use protocol ipv6-icmp and an icmpv6 node.
-			// Both are valid, modeled read-only IPv6 conditions; the write gate
-			// still refuses every IPv6 rule by family.
-			if !changes.IsWritableFirewallProtocol(vals[0]) && !(family == changes.FirewallFamilyIPv6 && vals[0] == "ipv6-icmp") {
+			allowed := changes.IsWritableFirewallProtocol(vals[0])
+			if family == changes.FirewallFamilyIPv6 {
+				allowed = changes.IsWritableIPv6FirewallProtocol(vals[0])
+			}
+			if !allowed {
 				add("protocol:" + vals[0])
 			}
 		case 0:
@@ -663,6 +664,23 @@ func parseFirewallRuleNode(family string, id int, raw any) changes.FirewallRule 
 
 	rule.Source, rule.SourcePort, rule.SourceGroup, rule.SourcePortGroup = parseFirewallEndpoint(node["source"], "source", add)
 	rule.Destination, rule.DestinationPort, rule.DestinationGroup, rule.DestinationPortGroup = parseFirewallEndpoint(node["destination"], "destination", add)
+	if family == changes.FirewallFamilyIPv6 {
+		if rule.SourceGroup != nil {
+			add("source.group")
+		}
+		if rule.DestinationGroup != nil {
+			add("destination.group")
+		}
+		if rule.SourcePortGroup != nil {
+			add("source.port-group")
+		}
+		if rule.DestinationPortGroup != nil {
+			add("destination.port-group")
+		}
+		if rule.InboundInterfaceGroup != nil {
+			add("inbound-interface.group")
+		}
+	}
 
 	addState := func(value string) {
 		if !changes.IsValidFirewallConnectionState(value) {
@@ -817,10 +835,7 @@ func parseFirewallRuleNode(family string, id int, raw any) changes.FirewallRule 
 	}
 
 	rule.Unsupported = unsupported
-	if family == changes.FirewallFamilyIPv6 {
-		rule.ReadOnly = true
-		rule.ReadOnlyReason = changes.Ptr(changes.IPv6ReadOnlyReason)
-	} else if len(unsupported) > 0 {
+	if len(unsupported) > 0 {
 		rule.ReadOnly = true
 		rule.ReadOnlyReason = changes.Ptr(changes.ReadOnlyReasonForUnsupported(unsupported))
 	}
@@ -838,7 +853,7 @@ func parseFirewallRules(chain, family string, filter configMap, notices *[]strin
 			continue
 		}
 		rule := parseFirewallRuleNode(family, id, raw)
-		if family == changes.FirewallFamilyIPv4 && rule.ReadOnly {
+		if rule.ReadOnly {
 			*notices = append(*notices, fmt.Sprintf("规则 %s #%d 含无法无损重建的配置（%s），已锁定为只读，不能编辑、启停或删除。", chain, id, strings.Join(rule.Unsupported, "、")))
 		}
 		rules = append(rules, rule)
@@ -850,7 +865,7 @@ func parseFirewallRules(chain, family string, filter configMap, notices *[]strin
 // parseFirewall mirrors parseFirewall in server/routers/live.ts, extended to:
 //   - parse production IPv4 conditions (inbound-interface, state, limit, icmp);
 //   - keep unsupported IPv4 rules visible as read-only instead of skipping them;
-//   - mirror firewall ipv6 filter chains as read-only data on each chain.
+//   - parse firewall ipv6 filter chains into the same lossless rule model.
 func parseFirewall(config configMap) (changes.FirewallSet, []string) {
 	chains := changes.FirewallSet{
 		changes.ChainForward: emptyLiveChain(changes.ChainForward),
@@ -860,7 +875,6 @@ func parseFirewall(config configMap) (changes.FirewallSet, []string) {
 	notices := []string{}
 	ipv4 := asObj(asObj(config["firewall"])["ipv4"])
 	ipv6 := asObj(asObj(config["firewall"])["ipv6"])
-	ipv6Seen := false
 	for _, chain := range changes.ChainNames {
 		filter := asObj(asObj(ipv4[chain])["filter"])
 		if len(filter) > 0 {
@@ -874,18 +888,14 @@ func parseFirewall(config configMap) (changes.FirewallSet, []string) {
 		v6default := "accept"
 		v6rules := []changes.FirewallRule{}
 		if v6configured {
-			ipv6Seen = true
 			if def := asString(v6filter["default-action"]); def != nil {
 				v6default = *def
 			}
 			v6rules = parseFirewallRules(chain, changes.FirewallFamilyIPv6, v6filter, &notices)
 		}
 		chains[chain].IPv6 = &changes.FirewallIPv6Chain{
-			Configured: v6configured, DefaultAction: v6default, Rules: v6rules, ReadOnly: true,
+			Configured: v6configured, DefaultAction: v6default, Rules: v6rules, ReadOnly: false,
 		}
-	}
-	if ipv6Seen {
-		notices = append(notices, "IPv6 规则仅只读展示；本控制台只写 IPv4 规则。")
 	}
 	return chains, notices
 }

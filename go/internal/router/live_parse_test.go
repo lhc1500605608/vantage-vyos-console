@@ -201,7 +201,7 @@ func TestParseFirewallAndAliasesLive(t *testing.T) {
 	if r10.ReadOnly || r10.ReadOnlyReason != nil || r10.Family != changes.FirewallFamilyIPv4 || len(r10.Unsupported) != 0 || r10.ConnectionState == nil || len(r10.ConnectionState) != 0 {
 		t.Errorf("writable rule 10 metadata mismatch: %+v", r10)
 	}
-	if fwd.IPv6 == nil || fwd.IPv6.Configured || !fwd.IPv6.ReadOnly || fwd.IPv6.DefaultAction != "accept" || len(fwd.IPv6.Rules) != 0 {
+	if fwd.IPv6 == nil || fwd.IPv6.Configured || fwd.IPv6.ReadOnly || fwd.IPv6.DefaultAction != "accept" || len(fwd.IPv6.Rules) != 0 {
 		t.Errorf("empty ipv6 mirror mismatch: %+v", fwd.IPv6)
 	}
 

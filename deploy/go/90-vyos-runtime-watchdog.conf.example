@@ -1,0 +1,9 @@
+# Opt-in systemd manager hardware watchdog drop-in, verified on VyOS 2026.11 / iTCO_wdt.
+# Install on persistent storage, for example:
+#   /config/vantage/systemd/90-vyos-runtime-watchdog.conf
+# Boot hook copies it to /etc/systemd/system.conf.d/ before starting services.
+# Apply without reboot: systemctl daemon-reexec (daemon-reload is not enough).
+# Validate on the target hardware in a maintenance window first. Do not auto-enable
+# on production until normal operation and reset behavior have been accepted.
+[Manager]
+RuntimeWatchdogSec=30s

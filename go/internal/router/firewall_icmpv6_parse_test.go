@@ -7,7 +7,7 @@ import (
 	"vantage/internal/changes"
 )
 
-func TestParseModernIPv6ICMPv6IsModeledButStillReadOnly(t *testing.T) {
+func TestParseModernIPv6ICMPv6IsWritable(t *testing.T) {
 	rule := parseFirewallRuleNode(changes.FirewallFamilyIPv6, 3010, map[string]any{
 		"action": "accept", "description": "modern icmpv6", "protocol": "ipv6-icmp",
 		"icmpv6": map[string]any{"type-name": "echo-request"},
@@ -18,12 +18,20 @@ func TestParseModernIPv6ICMPv6IsModeledButStillReadOnly(t *testing.T) {
 	if len(rule.Unsupported) != 0 {
 		t.Fatalf("valid modern IPv6 rule should not be marked with unsupported codes: %v", rule.Unsupported)
 	}
-	if !rule.ReadOnly || rule.ReadOnlyReason == nil || *rule.ReadOnlyReason != changes.IPv6ReadOnlyReason || rule.Family != changes.FirewallFamilyIPv6 {
-		t.Fatalf("modern IPv6 rule must remain strictly read-only: %+v", rule)
+	if rule.ReadOnly || rule.ReadOnlyReason != nil || rule.Family != changes.FirewallFamilyIPv6 {
+		t.Fatalf("lossless IPv6 ICMPv6 rule should be writable: %+v", rule)
 	}
 	opsAction := changes.NewAction(changes.ActFirewallRuleAdd, changes.FirewallRuleAddPayload{Rule: changes.ActionFirewallRule{Chain: changes.ChainInput, FirewallRule: rule}})
-	if _, err := changes.OperationsForAction(opsAction, changes.OperationDialect{}); err == nil {
-		t.Fatalf("read-only modern IPv6 rule must never produce write operations")
+	ops, err := changes.OperationsForAction(opsAction, changes.OperationDialect{})
+	if err != nil {
+		t.Fatalf("lossless IPv6 ICMPv6 rule must generate operations: %v", err)
+	}
+	joined := ""
+	for _, op := range ops {
+		joined += strings.Join(op.Path, " ") + "\n"
+	}
+	if !strings.Contains(joined, "firewall ipv6 input filter rule 3010 icmpv6 type-name") || !strings.Contains(joined, "protocol") {
+		t.Fatalf("IPv6 ICMPv6 operations not emitted under icmpv6 node: %s", joined)
 	}
 
 	numeric := parseFirewallRuleNode(changes.FirewallFamilyIPv6, 3020, map[string]any{
@@ -33,15 +41,15 @@ func TestParseModernIPv6ICMPv6IsModeledButStillReadOnly(t *testing.T) {
 	if strVal(numeric.IcmpType) != "128" || strVal(numeric.IcmpCode) != "0" || numeric.IcmpTypeName != nil || strVal(numeric.LimitRate) != "5/minute" || len(numeric.Unsupported) != 0 {
 		t.Fatalf("numeric modern icmpv6 conditions mismatch: %+v", numeric)
 	}
-	if !numeric.ReadOnly || numeric.ReadOnlyReason == nil || *numeric.ReadOnlyReason != changes.IPv6ReadOnlyReason {
-		t.Fatalf("numeric IPv6 rule must remain read-only: %+v", numeric)
+	if numeric.ReadOnly || numeric.ReadOnlyReason != nil {
+		t.Fatalf("lossless numeric ICMPv6 rule should be writable: %+v", numeric)
 	}
 
-	// Legacy configured icmp node remains accepted for display compatibility.
+	// Legacy configured icmp node remains readable and is normalized to icmpv6 on write.
 	legacy := parseFirewallRuleNode(changes.FirewallFamilyIPv6, 3030, map[string]any{
 		"action": "accept", "protocol": "ipv6-icmp", "icmp": map[string]any{"type-name": "echo-request"},
 	})
-	if strVal(legacy.IcmpTypeName) != "echo-request" || len(legacy.Unsupported) != 0 || !legacy.ReadOnly {
+	if strVal(legacy.IcmpTypeName) != "echo-request" || len(legacy.Unsupported) != 0 || legacy.ReadOnly {
 		t.Fatalf("legacy icmp shape mismatch: %+v", legacy)
 	}
 }
@@ -76,8 +84,8 @@ func TestParseFirewallModernICMPv6ThroughFullChain(t *testing.T) {
 	if v6 == nil || len(v6.Rules) != 1 || strVal(v6.Rules[0].IcmpTypeName) != "echo-request" || len(v6.Rules[0].Unsupported) != 0 {
 		t.Fatalf("modern ICMPv6 chain projection mismatch: %+v", v6)
 	}
-	if len(notices) != 1 || !strings.Contains(notices[0], "IPv6") || !strings.Contains(notices[0], "只读") {
-		t.Fatalf("expected only the read-only IPv6 notice, got %v", notices)
+	if len(notices) != 0 {
+		t.Fatalf("lossless IPv6 chain should not emit read-only notices, got %v", notices)
 	}
 	if len(chains[changes.ChainForward].Rules) != 0 {
 		t.Fatalf("modern IPv6 rule must not enter IPv4 writable rules")
