@@ -6,8 +6,10 @@ import {
   CheckCircle2,
   Clock3,
   Info,
+  KeyRound,
   LockKeyhole,
   Pencil,
+  Plus,
   RadioTower,
   RefreshCw,
   Route,
@@ -20,7 +22,7 @@ import { useToast } from '../context/ToastContext';
 import { errorMessage } from '../api';
 import { useDocumentTitle } from '../components/AppShell';
 import { formatBits, formatBytes, formatCount, formatDateTime } from '../lib/format';
-import type { WanBalanceRule, WanData, WanLoadBalancing, WanRuntime, WanSession, WanSessionEditDraft, WanSummary, WanVersionProfile } from '../../shared/types';
+import type { InterfaceInfo, SecretListResult, WanBalanceRule, WanData, WanLoadBalancing, WanRuntime, WanSession, WanSessionCreateDraft, WanSessionEditDraft, WanSummary, WanVersionProfile } from '../../shared/types';
 import '../styles/wan.css';
 
 const HEALTH_META: Record<string, { label: string; tone: string }> = {
@@ -188,6 +190,176 @@ function WanRuntimeBlock({ name, runtime }: { name: string; runtime: WanRuntime 
         </>
       )}
     </section>
+  );
+}
+
+function WanSessionCreateModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const changes = useChanges();
+  const toast = useToast();
+  const interfaces = useApi<InterfaceInfo[]>(open ? '/interfaces' : null);
+  const secrets = useApi<SecretListResult>(open ? '/admin/secrets' : null);
+  const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
+  const [sourceInterface, setSourceInterface] = useState('');
+  const [usernameSecret, setUsernameSecret] = useState('');
+  const [passwordSecret, setPasswordSecret] = useState('');
+  const [mtuText, setMtuText] = useState('');
+  const [mruText, setMruText] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setName('');
+    setDescription('');
+    setSourceInterface('');
+    setUsernameSecret('');
+    setPasswordSecret('');
+    setMtuText('');
+    setMruText('');
+    setFormError(null);
+  }, [open]);
+
+  const sourceOptions = (interfaces.data ?? []).filter((item) => item.name && !item.name.startsWith('pppoe'));
+  const secretOptions = secrets.data?.secrets ?? [];
+  const vaultAvailable = Boolean(secrets.data?.available);
+
+  const handleSubmit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (saving) return;
+    const normalizedName = name.trim();
+    if (!/^pppoe[0-9]{1,4}$/.test(normalizedName)) {
+      setFormError('会话接口名必须是 pppoe 加 1–4 位数字，例如 pppoe2。');
+      return;
+    }
+    if (!sourceInterface) {
+      setFormError('请选择已存在的物理/逻辑源接口（不能选择 PPPoE 接口）。');
+      return;
+    }
+    const secretPattern = /^[a-z][a-z0-9_]{1,63}$/;
+    if (!secretPattern.test(usernameSecret) || !secretPattern.test(passwordSecret)) {
+      setFormError('请分别选择用户名和密码的 Vault 密钥引用。');
+      return;
+    }
+    if (usernameSecret === passwordSecret) {
+      setFormError('用户名与密码必须引用两个不同的 Vault 密钥。');
+      return;
+    }
+    const parseOptional = (raw: string): number | null | 'invalid' => {
+      const value = raw.trim();
+      if (value === '') return null;
+      if (!/^[0-9]+$/.test(value)) return 'invalid';
+      const num = Number(value);
+      if (!Number.isInteger(num) || num < 576 || num > 9000) return 'invalid';
+      return num;
+    };
+    const mtu = parseOptional(mtuText);
+    const mru = parseOptional(mruText);
+    if (mtu === 'invalid' || mru === 'invalid') {
+      setFormError('MTU 与 MRU 可选，但填写时必须是 576–9000 的整数。');
+      return;
+    }
+    if (mtu !== null && mru !== null && mru > mtu) {
+      setFormError('MRU 不得大于 MTU。');
+      return;
+    }
+    const payload: WanSessionCreateDraft = { name: normalizedName, description: description.trim(), sourceInterface, usernameSecret, passwordSecret };
+    if (mtu !== null) payload.mtu = mtu;
+    if (mru !== null) payload.mru = mru;
+    setSaving(true);
+    setFormError(null);
+    try {
+      const change = await changes.stage({ type: 'pppoe.session.create', payload });
+      toast.info(`“${change.title}”已暂存为禁用会话；请在变更中心核对差异、应用并确认。凭据仅在应用时从 Vault 内存解析。`, '已加入变更队列');
+      onClose();
+    } catch (err) {
+      setFormError(errorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      onClose={() => { if (!saving) onClose(); }}
+      title="新建 PPPoE 会话（禁用状态）"
+      subtitle="仅管理员可操作；只提交 Vault 密钥引用，不接收明文用户名或密码。"
+      icon={<Plus size={20} />}
+      closeDisabled={saving}
+      footer={(
+        <>
+          <button type="button" className="btn btn-secondary" onClick={onClose} disabled={saving}>取消</button>
+          <button type="submit" form="wan-create-session-form" className="btn btn-primary" disabled={saving || !vaultAvailable || secretOptions.length < 2}>
+            {saving ? <Spinner size={15} /> : <Plus size={15} />}
+            {saving ? '正在暂存…' : '暂存禁用会话'}
+          </button>
+        </>
+      )}
+    >
+      <form id="wan-create-session-form" className="form-stack wan-edit-form" noValidate onSubmit={(event) => void handleSubmit(event)}>
+        <Notice tone="info" compact title="Vault 凭据边界">
+          请先在 <a href="/secrets">密钥库</a> 为用户名和密码分别创建加密密钥，再在此仅选择密钥名称。变更动作、差异、数据库和普通日志只保存引用；真实凭据仅在应用时于内存解析。新会话始终以 disable 配置，不会自动拨号；启用需另经高风险确认。guardd 的 root-only 完整配置快照仍属于受保护的配置备份边界。
+        </Notice>
+        {secrets.error && <Notice tone="danger" compact>读取 Vault 密钥列表失败：{secrets.error}</Notice>}
+        {!secrets.loading && secrets.data && !vaultAvailable && <Notice tone="warning" compact>Vault 当前不可用或未配置数据密钥，无法创建会话。</Notice>}
+        {!secrets.loading && vaultAvailable && secretOptions.length < 2 && <Notice tone="warning" compact>至少需要在密钥库中创建两项密钥（用户名一项、密码一项）才能新建。</Notice>}
+        <div className="form-grid form-grid-3">
+          <label className="field">
+            <span className="field-label">会话接口 <em>*</em></span>
+            <input className="input mono" value={name} onChange={(event) => setName(event.target.value)} placeholder="例如 pppoe2" maxLength={9} spellCheck={false} autoComplete="off" data-autofocus disabled={saving} />
+            <span className="field-hint">必须未被现有会话占用；pppoe + 1–4 位数字。</span>
+          </label>
+          <label className="field">
+            <span className="field-label">源接口 <em>*</em></span>
+            <select className="select mono" value={sourceInterface} onChange={(event) => setSourceInterface(event.target.value)} disabled={saving || interfaces.loading}>
+              <option value="">{interfaces.loading ? '正在读取接口…' : '请选择源接口'}</option>
+              {sourceOptions.map((item) => <option key={item.name} value={item.name}>{item.name}{item.description ? ` · ${item.description}` : ''}</option>)}
+            </select>
+            <span className="field-hint">后端再次验证接口存在于运行配置且不能是 PPPoE 接口。</span>
+          </label>
+          <label className="field">
+            <span className="field-label">说明 <em>可选</em></span>
+            <input className="input" value={description} onChange={(event) => setDescription(event.target.value)} placeholder="例如：备用移动宽带" maxLength={60} disabled={saving} />
+            <span className="field-hint">最多 60 个字符。</span>
+          </label>
+        </div>
+        <div className="form-grid">
+          <label className="field">
+            <span className="field-label"><KeyRound size={13} aria-hidden="true" /> 用户名 Vault 密钥 <em>*</em></span>
+            <select className="select mono" value={usernameSecret} onChange={(event) => setUsernameSecret(event.target.value)} disabled={saving || !vaultAvailable}>
+              <option value="">请选择密钥引用</option>
+              {secretOptions.map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}
+            </select>
+            <span className="field-hint">保存的是密钥名称，不是用户名值。</span>
+          </label>
+          <label className="field">
+            <span className="field-label"><KeyRound size={13} aria-hidden="true" /> 密码 Vault 密钥 <em>*</em></span>
+            <select className="select mono" value={passwordSecret} onChange={(event) => setPasswordSecret(event.target.value)} disabled={saving || !vaultAvailable}>
+              <option value="">请选择密钥引用</option>
+              {secretOptions.map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}
+            </select>
+            <span className="field-hint">必须与用户名引用不同；明文绝不回显或进入差异。</span>
+          </label>
+        </div>
+        <div className="form-grid">
+          <label className="field">
+            <span className="field-label">MTU <em>可选</em></span>
+            <input className="input mono" type="number" inputMode="numeric" min={576} max={9000} step={1} value={mtuText} onChange={(event) => setMtuText(event.target.value)} placeholder="留空使用 VyOS 默认（常见 1492）" disabled={saving} />
+          </label>
+          <label className="field">
+            <span className="field-label">MRU <em>可选</em></span>
+            <input className="input mono" type="number" inputMode="numeric" min={576} max={9000} step={1} value={mruText} onChange={(event) => setMruText(event.target.value)} placeholder="留空使用 VyOS 默认" disabled={saving} />
+            <span className="field-hint">可选范围 576–9000，若同时填写 MRU 不得大于 MTU。新会话禁用，后续启用不会自动改 MTU/MRU。</span>
+          </label>
+        </div>
+        <div className="wan-edit-preserve" role="note">
+          <LockKeyhole size={14} aria-hidden="true" />
+          <span>本表单不会读取或显示密钥值，不发送明文凭据；默认路由、按需拨号、IPv6、负载均衡和认证替换仍不可在此配置。</span>
+        </div>
+        {formError && <Notice tone="danger" compact>{formError}</Notice>}
+      </form>
+    </Modal>
   );
 }
 
@@ -569,6 +741,7 @@ export function WanPage() {
   useDocumentTitle('多线接入');
   const { meta, user } = useAuth();
   const [editSession, setEditSession] = useState<WanSession | null>(null);
+  const [createOpen, setCreateOpen] = useState(false);
   // The Go API advertises meta.features and serves /api/wan; the legacy Node server has neither.
   // Gating on the capability avoids issuing a guaranteed 404 on every visit to this page.
   const backendSupportsWan = Boolean(meta?.features);
@@ -586,6 +759,11 @@ export function WanPage() {
         description="运行态势只读；已有会话的说明、MTU 与启停可经变更中心受控提交，不提供拨号、新增/删除或负载均衡写入。"
         actions={backendSupportsWan ? (
           <>
+            {Boolean(data?.capabilities?.sessionCreate) && data?.mode === 'live' && user?.role === 'admin' && (
+              <button type="button" className="btn btn-primary" onClick={() => setCreateOpen(true)} disabled={!canWrite(user?.role)}>
+                <Plus size={15} />新建会话
+              </button>
+            )}
             <Badge tone="neutral"><LockKeyhole size={12} aria-hidden="true" />态势只读 · 变更受控</Badge>
             <button
               type="button"
@@ -675,6 +853,7 @@ export function WanPage() {
           )}
         </>
       )}
+      <WanSessionCreateModal open={createOpen} onClose={() => setCreateOpen(false)} />
       <WanSessionEditModal session={editSession} onClose={() => setEditSession(null)} />
     </div>
   );

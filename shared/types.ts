@@ -1126,7 +1126,8 @@ export type ChangeInput =
   | { type: 'wireguard.peer.add'; payload: WireGuardPeerDraft }
   | { type: 'wireguard.peer.edit'; payload: WireGuardPeerDraft }
   | { type: 'wireguard.peer.delete'; payload: { interface: string; name: string } }
-  | { type: 'pppoe.session.edit'; payload: WanSessionEditDraft };
+  | { type: 'pppoe.session.edit'; payload: WanSessionEditDraft }
+  | { type: 'pppoe.session.create'; payload: WanSessionCreateDraft };
 
 // ── System / audit trail ────────────────────────────────────────────────────
 
@@ -1775,6 +1776,17 @@ export interface WanLoadBalancing {
   rules: WanBalanceRule[];
   unsupported: string[];
   notice: string;
+}
+
+/** Admin-only creation of a disabled PPPoE session using two Vault secret references. */
+export interface WanSessionCreateDraft {
+  name: string;
+  description: string;
+  sourceInterface: string;
+  usernameSecret: string;
+  passwordSecret: string;
+  mtu?: number;
+  mru?: number;
 }
 
 /** Admin-only encrypted backup management (GET /api/backups/status, POST /run, POST /verify, GET /download/{name}). */

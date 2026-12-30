@@ -26,9 +26,10 @@ const (
 )
 
 const (
-	wanCapabilityReason     = "WAN 态势接口为只读：不支持新增、修改或删除 PPPoE 会话，不支持拨号/断开、默认路由切换或负载均衡配置。"
-	wanObservationNotice    = "WAN 态势读取 VyOS running config 的 interfaces pppoe；运行态复用 hostfacts 的接口合并结果与速率，不执行额外命令；认证信息仅返回是否已配置，用户名、密码与密钥值绝不返回。已有会话的说明、MTU 与启停只能另行暂存到变更中心，经差异确认、guardd 提交确认或自动回滚后才生效。"
-	wanLiveCapabilityReason = "支持已有 PPPoE 会话的说明、MTU 与启用状态编辑（经变更中心与 guardd）。不支持新增、删除会话、认证凭据、拨号/断开、默认路由、源接口、IPv6配置或负载均衡写入。"
+	wanCapabilityReason      = "WAN 态势接口为只读：不支持新增、修改或删除 PPPoE 会话，不支持拨号/断开、默认路由切换或负载均衡配置。"
+	wanObservationNotice     = "WAN 态势读取 VyOS running config 的 interfaces pppoe；运行态复用 hostfacts 的接口合并结果与速率，不执行额外命令；认证信息仅返回是否已配置，用户名、密码与密钥值绝不返回。已有会话的说明、MTU 与启停只能另行暂存到变更中心，经差异确认、guardd 提交确认或自动回滚后才生效。"
+	wanLiveCapabilityReason  = "支持已有 PPPoE 会话的说明、MTU 与启用状态编辑（经变更中心与 guardd）。当前 Vault 不可用，不支持新建会话；仍不支持删除会话、明文认证凭据、拨号/断开、默认路由、源接口、IPv6配置或负载均衡写入。"
+	wanVaultCapabilityReason = "支持已有 PPPoE 会话的说明、MTU 与启用状态编辑，并可由管理员引用 Vault 密钥新建禁用会话（凭据仅 apply 时解析）。不支持删除会话、读取或明文写回凭据、在线修改 MTU、默认路由、IPv6 或负载均衡写入。"
 )
 
 // WanCapabilities separates the narrow, controlled write slice from capabilities
@@ -43,8 +44,13 @@ type WanCapabilities struct {
 	Reason          string `json:"reason"`
 }
 
-func liveWanCapabilities() WanCapabilities {
-	return WanCapabilities{Write: true, SessionSettings: true, Reason: wanLiveCapabilityReason}
+func liveWanCapabilities(vaultAvailable bool) WanCapabilities {
+	capability := WanCapabilities{Write: true, SessionSettings: true, Reason: wanLiveCapabilityReason}
+	if vaultAvailable {
+		capability.SessionCreate = true
+		capability.Reason = wanVaultCapabilityReason
+	}
+	return capability
 }
 
 // WanSummary is the aggregate view of the PPPoE sessions and kernel defaults.
@@ -736,7 +742,7 @@ func (s *LiveService) Wan(ctx context.Context) (*WanData, error) {
 	data := buildWanData(changes.ModeLive, s.nowMs(), sessions, interfaces, kernelRoutes, routesAvailable, runtimeAvailable, routeErrors)
 	data.LoadBalancing = parseWanLoadBalancing(config)
 	data.VersionProfile = detectWanVersionProfile(s.client.Info(ctx).Version, config)
-	data.Capabilities = liveWanCapabilities()
+	data.Capabilities = liveWanCapabilities(s.secrets != nil)
 	return data, nil
 }
 

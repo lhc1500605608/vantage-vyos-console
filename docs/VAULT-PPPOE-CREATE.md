@@ -61,4 +61,11 @@
 5. **存储边界**：确认后扫描 API data（SQLite/WAL）、guardd journal 等非快照文件，新增明文命中为 0；但 guardd 的原生 LKG 快照 `lkg-...boot`、`.boot.commands`、`lkg.boot` 包含整份运行配置，因此必然包含会话凭据。这些文件为 root:root、目录0700、文件0600，属于既有完整配置备份信任边界，并非变更库/日志泄漏。operator/admin 无法通过 API 读取快照；但若 root 文件系统或 root 进程失陷，已有 PPPoE 凭据本来也可从 VyOS 配置读取，风险等级不高于现有配置保护。**若要求 guardd 快照也静态加密，应作为独立安全增强；在此之前不得宣称明文完全不存在于磁盘。**
 6. 清理：删除 lab `pppoe9` 配方并保存，核对 running `set interfaces pppoe` 行数为0；通过 API 删除两项测试 Vault 密钥；临时脚本和回滚二进制目录删除。guardd 历史 LKG 快照仍在隔离 lab root-only 目录中（仅测试值），未用于生产。
 
-该验收只证明后端创建/加密引用/解析/guardd 白名单/VyOS 实际落盘闭环；**仍未部署生产，不含 UI 创建表单、删除动作、凭据替换、真实线路启用或生产 Vault 密钥创建。**
+## 前端与生产部署更新
+
+- WAN 页新增管理员专用“新建会话”按钮：仅当实时后端 `capabilities.sessionCreate=true` 且当前用户为 admin 显示。普通用户/无 Vault 环境保持隐藏。
+- 弹窗从 `/api/interfaces` 排除 PPPoE 源接口、从 `/api/admin/secrets` 读取 Vault 名称；只提交引用名称，无用户名/密码输入框。校验 pppoe+1–4位数字、两个不同引用、可选 MTU/MRU 576–9000 且 MRU≤MTU。明确提示禁用创建不拨号、Vault 引用解析边界与 root-only 快照含完整配置。
+- 后端能力：Vault 可用时实时 API 返回 `sessionCreate=true`、`credentials=false`；Vault 不可用时保持 false。页面浏览器契约检查通过：管理员按钮、只选引用、非法 MRU 拦截、精确脱敏暂存 payload、零页面错误。
+- 全量 Go 测试/vet/gofmt/构建与前端 typecheck/build 通过。新 API/guardd/前端已部署生产（guardd/API active，UI200）；真实生产管理员 `/api/wan` 返回 `sessionCreate=true`、两线 connected。**未在生产创建任何 Vault 测试密钥或 PPPoE 会话**；实际创建仅在隔离 lab 验收。
+
+该验收证明后端创建/加密引用/解析/guardd 白名单/VyOS 实际落盘闭环及前端提交契约；**仍不含删除动作、凭据替换、真实线路启用或生产 Vault 密钥创建。**
