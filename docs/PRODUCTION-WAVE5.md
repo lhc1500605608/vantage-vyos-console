@@ -20,6 +20,8 @@
 - 8项新测试覆盖生产形态双PPPoE（动态IPv4+IPv6、脱敏密码、禁用、多默认出口、无facts）等；router与全量Go测试通过。
 - **新旧 VyOS PPPoE 语法兼容修正**：对照 VyOS rolling 官方文档后补齐当前语法 `authentication username/password`、`no-default-route`（默认自动安装）、`default-route-distance`、`connect-on-demand`+`idle-timeout`、`holdoff`、`ipv6 address autoconf`；同时保留早期 `default-route auto|force|none`、`dial-on-demand <seconds>`、旧 `authentication user/password` fixture兼容。新增 rolling+legacy双语法测试并验证无凭据泄漏；WAN页展示续拨等待/路由distance与更准确的默认/按需拨号说明。该解析适配不执行任何拨号或配置写入。
 
+- **负载均衡只读投影**：`GET /api/wan` 增加 `loadBalancing`，解析官方 rolling 文档定义的 `load-balancing wan`：`interface-health`（nexthop、failure-count、success-count、ping/TTL/custom-script 探测类型与目标/阈值）、数字规则（描述、入接口、各出口权重、协议、主备 failover、排除 exclude、逐包 per-packet、来源/目的地址/端口/对象组、limit），以及 disable-source-nat、sticky-connections inbound、flush-connections 标记。自定义 hook/探测脚本仅返回“已配置”布尔/标记，**不回显脚本路径或内容**；未建模字段仅返回字段代码，不返回原值。页面自动将配置展示为只读，不产生写操作，也不推断 VyOS 运行中实际选路或线路健康；这些仍以会话运行态和内核默认出口为准。解析器测试覆盖官方形状、权重/主备/排除/来源目的与限速、脚本与未知值不泄漏、空配置。**当前仅在单元测试/fixtures 中验证解析；未在真实 VyOS 上确认 `load-balancing wan` 可配置或运行，也没有执行任何写入/切换。** `capabilities.loadBalancing=false` 仍表示不开放写入。
+
 **尚未实现写入**：多拨会话新建/编辑/启停、自动重拨配置、策略路由/多线负载写入、线路健康测试目标/阈值、主备切换、按域名/应用分流。本轮是安全观测底座，不把规划能力说成已经可用。
 
 ## 3. Web 加密备份管理后端
@@ -40,7 +42,7 @@
 
 ## 4. 前端
 
-- 新 `/wan` “WAN / 多拨”只读态势页面：紧凑KPI、IPv4/IPv6默认出口、每PPPoe会话健康/默认出口/来源口/MTU/拨号模式/IPv6/认证布尔/动态地址/实时流量/错误丢包/reasons；无facts显示未采集，空会话区分live与demo；只读锁说明与“多拨聚合路线”明确规划中能力未开放。无输入/拨号/切换控件，只手动刷新。
+- 新 `/wan` “WAN / 多拨”只读态势页面：紧凑KPI、IPv4/IPv6默认出口、每PPPoe会话健康/默认出口/来源口/MTU/默认路由distance与断线重拨holdoff/拨号模式/IPv6/认证布尔/动态地址/实时流量/错误丢包/reasons；新增“WAN 负载均衡与健康策略”只读面板展示已配置的线路探测、规则权重/主备/排除/匹配/限速及未建模字段提示；无facts显示未采集，空会话区分live与demo；只读锁说明与“多拨聚合路线”明确规划中能力未开放。无输入/拨号/切换控件，只手动刷新。
 - 新增侧栏入口后从19变20，1440×900侧栏无内部滚动；旧Node缺`meta.features`不自动请求/api/wan。
 - 管理员系统页新增“加密备份管理”面板，保留精简CLI说明：状态/禁用原因、保留数、条目表、最近run/verify结果、立即备份/校验全部/逐行下载密文；busy禁用与轮询；下载前校验同源credentials/headers/content-type/附件名/长度/magic，不把密文送第三方；无口令输入框、无Web恢复/删除。旧Node保留原CLI说明卡不探测管理员端点，非管理员不挂载/不请求。
 - 契约mock实测10项：WAN四状态/空/未采集/移动端只读；备份启用/禁用/旧后端、run/verify失败/busy/下载篡改拒绝/非管理员零请求。既有Node E2E与最终原生Go E2E均18/18、0 console/page/HTTP errors；typecheck/build通过。

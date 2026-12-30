@@ -15,7 +15,7 @@ import { useApi } from '../hooks/useApi';
 import { useAuth } from '../context/AuthContext';
 import { useDocumentTitle } from '../components/AppShell';
 import { formatBits, formatBytes, formatCount, formatDateTime } from '../lib/format';
-import type { WanData, WanRuntime, WanSession, WanSummary } from '../../shared/types';
+import type { WanBalanceRule, WanData, WanLoadBalancing, WanRuntime, WanSession, WanSummary } from '../../shared/types';
 import '../styles/wan.css';
 
 const HEALTH_META: Record<string, { label: string; tone: string }> = {
@@ -258,6 +258,76 @@ function WanSessionCard({ session }: { session: WanSession }) {
   );
 }
 
+function matcherText(matcher: { addresses: string[]; ports: string[]; groups: string[] }): string {
+  const parts = [...matcher.addresses, ...matcher.ports.map((port) => `port ${port}`), ...matcher.groups.map((group) => `@${group}`)];
+  return parts.length > 0 ? parts.join(' · ') : '任意';
+}
+
+function WanBalanceRuleCard({ rule }: { rule: WanBalanceRule }) {
+  const mode = rule.exclude ? '排除（走系统路由表）' : rule.failover ? '故障切换（主备）' : rule.perPacketBalancing ? '逐包均衡' : '逐流均衡';
+  return (
+    <article className="wan-lb-rule">
+      <header className="wan-lb-rule-head">
+        <div><strong>规则 #{rule.id}</strong><span>{rule.description || '未填写描述'}</span></div>
+        <div className="wan-lb-chips"><Badge tone={rule.exclude ? 'neutral' : rule.failover ? 'warning' : 'info'}>{mode}</Badge>{rule.protocol && <Badge tone="neutral">{rule.protocol.toUpperCase()}</Badge>}</div>
+      </header>
+      <dl className="wan-lb-facts">
+        <div><dt>入接口</dt><dd className="mono">{rule.inboundInterface || '未配置'}</dd></div>
+        <div><dt>来源匹配</dt><dd>{matcherText(rule.source)}</dd></div>
+        <div><dt>目的匹配</dt><dd>{matcherText(rule.destination)}</dd></div>
+        <div><dt>线路 / 权重</dt><dd>{rule.interfaces.length > 0 ? rule.interfaces.map((path) => `${path.interface}${path.weight != null ? ` × ${path.weight}` : ''}`).join('、') : '未配置'}</dd></div>
+        {rule.limit && <div><dt>包速率限制</dt><dd className="mono">{[rule.limit.rate && `rate ${rule.limit.rate}`, rule.limit.burst && `burst ${rule.limit.burst}`, rule.limit.period, rule.limit.threshold && `threshold ${rule.limit.threshold}`].filter(Boolean).join(' · ') || '已配置'}</dd></div>}
+      </dl>
+      {rule.unsupported.length > 0 && <div className="wan-lb-unknown"><span>仅原样标记、未解释的字段代码：</span>{rule.unsupported.map((code) => <code key={code}>{code}</code>)}</div>}
+    </article>
+  );
+}
+
+function WanLoadBalancingPanel({ lb }: { lb: WanLoadBalancing }) {
+  return (
+    <section className="card wan-lb" aria-label="WAN负载均衡只读观测">
+      <div className="card-head">
+        <div>
+          <div className="card-title"><Activity size={16} aria-hidden="true" />WAN 负载均衡与健康策略</div>
+          <div className="card-sub">只读解析 VyOS <code>load-balancing wan</code>；不修改权重、主备、探测目标、脚本或会话表</div>
+        </div>
+        <Badge tone={lb.configured ? 'info' : 'neutral'}><LockKeyhole size={12} aria-hidden="true" />{lb.configured ? '已配置 · 只读' : '未配置 · 只读'}</Badge>
+      </div>
+      <div className="card-body wan-lb-body">
+        {!lb.configured ? <p className="wan-lb-note"><Info size={13} aria-hidden="true" /><span>{lb.notice}</span></p> : (
+          <>
+            <div className="wan-lb-chips">
+              {lb.disableSourceNat && <Badge tone="neutral">disable-source-nat</Badge>}
+              {lb.stickyConnectionsInbound && <Badge tone="neutral">sticky-connections inbound</Badge>}
+              {lb.flushConnections && <Badge tone="warning">flush-connections 已配置（可能影响现有会话）</Badge>}
+            </div>
+            <div className="wan-lb-section-title">线路健康探测 <span>{lb.interfaceHealth.length} 条线路</span></div>
+            {lb.interfaceHealth.length === 0 ? <p className="wan-lb-note">未配置 interface-health；未设置探测的线路由 VyOS 使用默认可用性假设，本页不推断其健康。</p> : (
+              <div className="wan-lb-health-grid">
+                {lb.interfaceHealth.map((item) => (
+                  <article className="wan-lb-health" key={item.interface}>
+                    <header><strong className="mono">{item.interface}</strong><Badge tone="neutral">只读配置</Badge></header>
+                    <dl>
+                      <div><dt>下一跳</dt><dd className="mono">{item.nexthop || '未配置'}</dd></div>
+                      <div><dt>失败阈值</dt><dd>{item.failureCount ?? '默认'}</dd></div>
+                      <div><dt>成功恢复阈值</dt><dd>{item.successCount ?? '默认'}</dd></div>
+                    </dl>
+                    {item.tests.length > 0 ? <ul>{item.tests.map((test) => <li key={test.id}>#{test.id} <strong>{test.type || '未指定类型'}</strong>{test.target ? <code>{test.target}</code> : null}{test.respTimeSeconds != null && <span>响应≤{test.respTimeSeconds}s</span>}{test.ttlLimit != null && <span>TTL≤{test.ttlLimit}</span>}{test.customScript && <span>自定义脚本已配置（不回显路径/内容）</span>}</li>)}</ul> : <span className="wan-lb-muted">未配置自定义 test，使用 VyOS 默认健康探测。</span>}
+                  </article>
+                ))}
+              </div>
+            )}
+            <div className="wan-lb-section-title">负载均衡与分流规则 <span>{lb.rules.length} 条</span></div>
+            {lb.rules.length === 0 ? <p className="wan-lb-note">未配置规则；该状态下不会有 Vantage 定义的流量均衡策略。</p> : <div className="wan-lb-rules">{lb.rules.map((rule) => <WanBalanceRuleCard key={rule.id} rule={rule} />)}</div>}
+          </>
+        )}
+        {lb.unsupported.length > 0 && <div className="wan-lb-unknown"><span>顶层未建模字段代码（仅名称）：</span>{lb.unsupported.map((code) => <code key={code}>{code}</code>)}</div>}
+        <p className="wan-lb-note"><Info size={13} aria-hidden="true" /><span>{lb.notice} 仅展示配置，不读取运行中线路权重/实时健康状态；实际拨号与内核出口见上方会话与概览。</span></p>
+      </div>
+    </section>
+  );
+}
+
 function WanRoadmap({ reason }: { reason?: string | null }) {
   return (
     <section className="card wan-roadmap" aria-label="多拨聚合路线只读说明">
@@ -281,6 +351,7 @@ function WanRoadmap({ reason }: { reason?: string | null }) {
               <li>每条线路的来源物理口、MTU、拨号模式、IPv6 与默认路由配置、认证是否已配置（仅布尔）。</li>
               <li>运行态动态地址、实时速率、累计流量、错误与丢包；无事实时明确标注未采集。</li>
               <li>内核 IPv4 / IPv6 默认出口与多 WAN 判定。</li>
+              <li>VyOS <code>load-balancing wan</code> 的只读投影：线路健康探测、权重/主备/排除规则、来源与目的匹配及未建模字段提示。</li>
             </ul>
           </div>
           <div className="wan-roadmap-col is-planned">
@@ -291,7 +362,7 @@ function WanRoadmap({ reason }: { reason?: string | null }) {
             </div>
             <ul className="wan-roadmap-list">
               <li><strong>多拨写入</strong>：通过 Web 新增、修改或删除 PPPoE 会话与认证配置。</li>
-              <li><strong>负载均衡</strong>：多线路带宽聚合、策略路由与流量分流。</li>
+              <li><strong>负载均衡写入</strong>：多线路带宽聚合、策略路由与流量分流的创建/修改及生效验证。</li>
               <li><strong>故障切换</strong>：链路探测、自动切换默认出口与故障恢复回切。</li>
             </ul>
           </div>
@@ -397,6 +468,7 @@ export function WanPage() {
                   {sessions.map((session) => <WanSessionCard key={session.name} session={session} />)}
                 </section>
               )}
+              {data.loadBalancing && <WanLoadBalancingPanel lb={data.loadBalancing} />}
               <WanRoadmap reason={data.capabilities?.reason} />
               <p className="wan-foot">
                 <Info size={13} aria-hidden="true" />

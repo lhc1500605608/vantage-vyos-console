@@ -1692,7 +1692,58 @@ export interface WanData {
   summary: WanSummary;
   sessions: WanSession[];
   capabilities: WanCapabilities;
+  loadBalancing?: WanLoadBalancing;
   notices: string[];
+}
+
+export interface WanHealthTest {
+  id: number;
+  type: string;
+  target?: string;
+  respTimeSeconds?: number | null;
+  ttlLimit?: number | null;
+  customScript: boolean;
+}
+
+export interface WanInterfaceHealth {
+  interface: string;
+  nexthop: string;
+  failureCount: number | null;
+  successCount: number | null;
+  tests: WanHealthTest[];
+}
+
+export interface WanBalanceMatcher {
+  addresses: string[];
+  ports: string[];
+  groups: string[];
+}
+
+export interface WanBalanceRule {
+  id: number;
+  description: string;
+  inboundInterface: string;
+  interfaces: { interface: string; weight: number | null }[];
+  protocol?: string;
+  failover: boolean;
+  exclude: boolean;
+  perPacketBalancing: boolean;
+  source: WanBalanceMatcher;
+  destination: WanBalanceMatcher;
+  limit?: { rate?: string; burst?: string; period?: string; threshold?: string } | null;
+  unsupported: string[];
+}
+
+export interface WanLoadBalancing {
+  readOnly: boolean;
+  configured: boolean;
+  disableSourceNat: boolean;
+  stickyConnectionsInbound: boolean;
+  flushConnections: boolean;
+  interfaceHealth: WanInterfaceHealth[];
+  rules: WanBalanceRule[];
+  unsupported: string[];
+  notice: string;
 }
 
 /** Admin-only encrypted backup management (GET /api/backups/status, POST /run, POST /verify, GET /download/{name}). */
