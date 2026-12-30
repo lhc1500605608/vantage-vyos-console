@@ -270,6 +270,8 @@ type MfaSetupResult struct {
 	Secret     string `json:"secret"`
 	OtpauthURI string `json:"otpauthUri"`
 	ExpiresAt  int64  `json:"expiresAt"`
+	// ServerNow lets browsers with a skewed local clock count the enrollment validity using server time.
+	ServerNow int64 `json:"serverNow"`
 }
 
 type MfaEnableResult struct {

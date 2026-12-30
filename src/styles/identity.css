@@ -1852,3 +1852,20 @@
     white-space: normal;
   }
 }
+
+/* MFA QR enrollment */
+.identity-totp-qr {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  max-width: 100%;
+  margin: 4px auto 14px;
+  padding: 12px;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+}
+.identity-totp-qr svg { display: block; max-width: 100%; height: auto; }
+.identity-totp-qr span { font-size: 11px; line-height: 1.5; color: #444; text-align: center; }

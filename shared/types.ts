@@ -94,6 +94,8 @@ export interface MfaSetupResult {
   secret: string;
   otpauthUri: string;
   expiresAt: number;
+  /** Server clock at enrollment creation; used to correct browser countdown skew. */
+  serverNow?: number;
 }
 
 export interface MfaEnableResult {

@@ -23,6 +23,7 @@ import { useApi } from '../hooks/useApi';
 import { useDocumentTitle } from '../components/AppShell';
 import { RecoveryCodesPanel } from '../components/RecoveryCodesPanel';
 import { PasskeyPanel } from '../components/PasskeyPanel';
+import { QRCodeSVG } from 'qrcode.react';
 import { formatCountdown, formatDateTime, initials, roleLabel } from '../lib/format';
 import type { IdentityMfaStatus } from '../lib/passkeys';
 import type { MfaDisableResult, MfaEnableResult, MfaSetupResult } from '../../shared/types';
@@ -46,6 +47,7 @@ export function AccountSecurityPage() {
   const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
   const [copied, setCopied] = useState<'secret' | 'uri' | null>(null);
   const [now, setNow] = useState(() => Date.now());
+  const clockOffsetRef = useRef(0);
 
   const [enableCode, setEnableCode] = useState('');
   const [enableBusy, setEnableBusy] = useState(false);
@@ -69,8 +71,9 @@ export function AccountSecurityPage() {
 
   useEffect(() => {
     if (!setup) return;
-    setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    const tick = () => setNow(Date.now() + clockOffsetRef.current);
+    tick();
+    const timer = window.setInterval(tick, 1000);
     return () => window.clearInterval(timer);
   }, [setup]);
 
@@ -119,16 +122,37 @@ export function AccountSecurityPage() {
   };
 
   const copyText = async (text: string, kind: 'secret' | 'uri') => {
+    let ok = false;
     try {
-      if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable');
-      await navigator.clipboard.writeText(text);
-      setCopied(kind);
-      if (copiedTimerRef.current) window.clearTimeout(copiedTimerRef.current);
-      copiedTimerRef.current = window.setTimeout(() => setCopied((current) => (current === kind ? null : current)), 2200);
-      toast.info(kind === 'secret' ? '绑定密钥已复制，请立即粘贴到身份验证器，勿留存于不安全位置。' : 'otpauth 链接已复制，请勿分享给他人。');
-    } catch {
-      toast.error('无法访问剪贴板，请手动选择并复制。', '复制失败');
+      if (window.isSecureContext && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        ok = true;
+      }
+    } catch { ok = false; }
+    if (!ok) {
+      // Chrome blocks navigator.clipboard on plain HTTP LAN origins; a selected textarea fallback works there.
+      const area = document.createElement('textarea');
+      area.value = text;
+      area.setAttribute('readonly', '');
+      area.style.position = 'fixed';
+      area.style.opacity = '0';
+      area.style.pointerEvents = 'none';
+      document.body.appendChild(area);
+      try {
+        area.focus();
+        area.select();
+        area.setSelectionRange(0, text.length);
+        ok = document.execCommand('copy');
+      } catch { ok = false; } finally { area.remove(); }
     }
+    if (!ok) {
+      toast.error('浏览器禁止自动复制，请长按/手动选择绑定密钥文本后复制。', '复制失败');
+      return;
+    }
+    setCopied(kind);
+    if (copiedTimerRef.current) window.clearTimeout(copiedTimerRef.current);
+    copiedTimerRef.current = window.setTimeout(() => setCopied((current) => (current === kind ? null : current)), 2200);
+    toast.info(kind === 'secret' ? '绑定密钥已复制，请立即粘贴到身份验证器，勿留存于不安全位置。' : 'otpauth 链接已复制，请勿分享给他人。');
   };
 
   const startSetup = async () => {
@@ -142,7 +166,8 @@ export function AccountSecurityPage() {
     setCopied(null);
     try {
       const result = await api<MfaSetupResult>('/auth/mfa/setup', { method: 'POST' });
-      setNow(Date.now());
+      clockOffsetRef.current = typeof result.serverNow === 'number' ? result.serverNow - Date.now() : 0;
+      setNow(Date.now() + clockOffsetRef.current);
       setSetup(result);
       window.setTimeout(() => enableInputRef.current?.focus(), 80);
     } catch (err) {
@@ -171,7 +196,7 @@ export function AccountSecurityPage() {
       setEnableError('请先生成绑定密钥。');
       return;
     }
-    if (Date.now() >= setup.expiresAt) {
+    if (Date.now() + clockOffsetRef.current >= setup.expiresAt) {
       setSetup(null);
       setEnableCode('');
       setEnableError(null);
@@ -559,7 +584,11 @@ export function AccountSecurityPage() {
                                 <Clock3 size={12} aria-hidden="true" /> 绑定密钥剩余有效时间 <code className="id-mono">{formatCountdown(setupRemaining)}</code>
                               </span>
                             </div>
-                            <p>在身份验证器中手动输入下方密钥，类型选择“基于时间（TOTP）”。密钥仅显示一次。</p>
+                            <p>用身份验证器扫描下方二维码；无法扫码时可手动输入密钥，类型选择“基于时间（TOTP）”。</p>
+                            <div className="identity-totp-qr" aria-label="MFA TOTP 二维码">
+                              <QRCodeSVG value={setup.otpauthUri} size={176} level="M" marginSize={2} />
+                              <span>二维码与密钥仅显示一次，请勿截图或分享</span>
+                            </div>
                             <div className="identity-secret-box">
                               <div className="identity-secret-label">
                                 <span>手动绑定密钥（Base32）</span>
@@ -595,7 +624,7 @@ export function AccountSecurityPage() {
                           <div className="identity-step-body">
                             <form id="mfa-enable-form" className="identity-totp-enable-form" onSubmit={(event) => void handleEnable(event)} noValidate>
                               <div className="identity-step-title"><strong>输入动态码完成验证</strong></div>
-                              <p>输入当前 6 位动态码；验证通过后立即生效，首次绑定将同时生成恢复码。</p>
+                              <p>输入当前 6 位动态码；验证通过后立即生效，首次绑定将同时生成恢复码。服务器接受相邻时间窗口（±30秒）；若因时钟偏差失败，请同步浏览器所在设备与手机的系统时间，或等待下一个30秒动态码。</p>
                               <label className="id-field" htmlFor="mfa-setup-code">
                                 <span className="id-field-label">6 位动态验证码 <em>*</em></span>
                                 <input

@@ -186,7 +186,7 @@ func (m *MFAService) Setup(userID int64, username string) (model.MfaSetupResult,
 	if n, _ := res.RowsAffected(); n != 1 {
 		return out, model.NewAppError(409, "MFA_ALREADY_ENABLED", "多因素认证已启用，如需更换请先停用。")
 	}
-	return model.MfaSetupResult{Secret: secret, OtpauthURI: TOTPURI(mfaIssuer, mfaIssuer+":"+username, secret), ExpiresAt: expiresAt}, nil
+	return model.MfaSetupResult{Secret: secret, OtpauthURI: TOTPURI(mfaIssuer, mfaIssuer+":"+username, secret), ExpiresAt: expiresAt, ServerNow: now}, nil
 }
 
 // Enable confirms a pending TOTP enrollment and returns one-time recovery codes when none existed.

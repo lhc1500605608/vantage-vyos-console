@@ -312,7 +312,7 @@ export function PasskeyPanel({ totpEnabled, passkeyCount, onRecoveryCodesIssued,
           {!supported && (
             <div className="identity-inline-alert is-warning" role="note">
               <AlertTriangle size={15} aria-hidden="true" />
-              <div>当前浏览器或访问环境不支持通行密钥，无法在本机添加或使用通行密钥。你仍可管理已注册的设备。</div>
+              <div>{typeof window !== 'undefined' && !window.isSecureContext ? '当前通过 HTTP/IP 明文访问；Chrome 的 WebAuthn/Passkey 只在 HTTPS 或 localhost 安全上下文可用。请改用 HTTPS（受信域名证书）或 localhost 访问，HTTP 局域网环境请使用密码+TOTP/恢复码。' : '当前浏览器或访问环境不支持通行密钥，无法在本机添加或使用通行密钥。你仍可管理已注册的设备。'}</div>
             </div>
           )}
 
