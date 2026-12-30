@@ -32,3 +32,11 @@
 5. 观察：guardd probation40s早于API confirmSeconds120；传输失败时会出现guard已回滚而API仍显示pending的窗口，直到过期或手动核对。后续可优化成API自动采样/缩短UI等待冲突并让客户端按变更ID核对；本次未改生产代码。
 
 该真实硬件验收证明Vantage live部署、真实传感器/接口观测、受控写入、guardd确认与自动回滚可工作，也暴露了错误响应下客户端/API状态核对的重要性。未测试真实PPPoE上游、容器rootless、恢复或重启持久化。
+
+## 后续真机深测与失联根因（同日）
+
+- 在测试机将 `CONFIRM_SECONDS=40` 与 guardd probation40s 对齐。真实硬件完成完整 Vault 生命周期：创建禁用 `pppoe9`→认证引用替换→成对 MTU/MRU1480→删除，四步真实 apply/confirm applied，WAN观测脱敏，Vault密钥清理；真实硬件加密备份 READY、创建2918字节、verify1/1、下载与磁盘一致。
+- 自动回滚测试期间测试机22/80短暂全部filtered，恢复后经 API/journal核实：测试应用的 `chg-98eea647-…` 最终 `reverted`、pending=None，guard状态ROLLED_BACK，eth0最终WAN/up。
+- **根因**：真实硬件管理口eth0使用DHCP。VyOS日志显示回滚/描述提交触发 `interfaces_ethernet_eth0`，10:46:34 `DHCPRELEASE 10.233.0.190`，停止/重启eth0 DHCP client，DISCOVER/REQUEST后10:46:39续租/恢复DNS。修改接口描述并非纯元数据，VyOS会重新应用接口脚本，导致管理LAN短暂中断。之前把 description change 作为 low risk 不准确。
+- **代码修正**：`interface.description.set` 对 ethernet/bridge/bonding 风险提升为 `high`，Summary明确“重新应用接口脚本…若为DHCP/管理口会释放并续租地址，SSH/HTTP可能短暂中断”；其它接口至少medium。Interfaces页描述编辑区增加显著警告：描述不是纯展示字段、DHCP/管理口可能断网、回滚也会重新应用接口。Go测试断言eth1 ethernet描述变更risk=high并含中断提示，前端typecheck/build通过。
+- 测试结论：实机失联是管理接口重配置的预期副作用，不是用户更改或简单UI无API；guardd回滚和API历史40秒窗口在恢复后核对一致。生产操作应避免从同一管理连接无备用通道修改管理eth0描述。

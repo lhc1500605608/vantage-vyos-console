@@ -426,9 +426,12 @@ func TestNatRoutesInterfaceChanges(t *testing.T) {
 	if iface.Operations[0].Op != "set" || strings.Join(iface.Operations[0].Path, " ") != "interfaces ethernet eth1 description" {
 		t.Fatalf("unexpected iface ops: %#v", iface.Operations)
 	}
+	if iface.Risk != "high" || !strings.Contains(iface.Summary, "释放并续租") || !strings.Contains(iface.Summary, "SSH/HTTP可能短暂中断") {
+		t.Fatalf("ethernet description change must expose high disruption risk: %+v", iface)
+	}
 	ctx.Interfaces[1].Description = "LAN · 办公核心"
 	clear := mustPrepare(t, ctx, `{"type":"interface.description.set","payload":{"name":"eth1","description":""}}`, 1000)
-	if clear.Operations[0].Op != "delete" || clear.Summary != "清空接口描述" {
+	if clear.Operations[0].Op != "delete" || !strings.HasPrefix(clear.Summary, "清空接口描述") || clear.Risk != "high" {
 		t.Fatalf("unexpected clear change: %#v %s", clear.Operations, clear.Summary)
 	}
 	_, err = PrepareChange(*ctx, []byte(`{"type":"interface.description.set","payload":{"name":"eth9","description":"x"}}`), 1000)

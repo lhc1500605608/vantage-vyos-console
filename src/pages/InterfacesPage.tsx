@@ -489,6 +489,11 @@ export function InterfacesPage() {
 
               <section className="detail-section">
                 <h4>接口描述</h4>
+                {canWrite(user?.role) && (
+                  <div className="warn-box" role="note">
+                    <strong>描述不是纯展示字段：</strong>提交后 VyOS 会重新应用该接口脚本。ethernet（尤其 DHCP）可能释放并重新获取地址，导致 SSH/HTTP/业务短暂中断；如果这是唯一管理口，请先准备本地控制台或备用访问。变更风险按接口类型提升为 medium/high，应用后需在 guardd 时限内确认，否则会自动回滚（回滚本身也会重新应用接口）。
+                  </div>
+                )}
                 {canWrite(user?.role) ? (
                   <>
                     <textarea

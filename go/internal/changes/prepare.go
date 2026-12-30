@@ -1633,7 +1633,17 @@ func prepareTypedChange(ctx *PrepareContext, typ string, payload json.RawMessage
 		if d.Description != "" {
 			summary = "更新为「" + d.Description + "」"
 		}
-		return finish(action, "修改接口 "+iface.Name+" 描述", summary, "low")
+		// VyOS re-applies the interface config script even for a description
+		// change. Ethernet/DHCP management links can release and renew their
+		// address, temporarily dropping SSH/HTTP; never label this low risk.
+		risk := "medium"
+		notice := "将重新应用接口配置，可能短暂中断该接口流量"
+		switch strings.ToLower(iface.Type) {
+		case "ethernet", "bridge", "bonding":
+			risk = "high"
+			notice = "将重新应用接口脚本；若为 DHCP/管理口会释放并续租地址，SSH/HTTP可能短暂中断，请保留备用访问"
+		}
+		return finish(action, "修改接口 "+iface.Name+" 描述", summary+" · "+notice, risk)
 
 	case ActClientBlock:
 		if ctx.Mode == ModeLive {
