@@ -86,6 +86,7 @@
 - 暂存动作/脱敏计划/差异只含 `${SECRET:name}`，旧凭据不读取/不显示；纯 `OperationsForAction` 拒绝未解析动作。只有 `OperationsForActionWithSecrets` 在 apply 前解析两项并生成 `set ... authentication username/password` 两个操作，不删除重建整段，不返回/记录值；guardd 已有认证 set 白名单。
 - 回归测试覆盖禁用会话成功脱敏替换、启用拒绝、缺失/同名/缺失引用/额外字段拒绝、resolver 明文只在内存操作、diff 仅引用。changes/vyos/router 定向测试与 vet 通过。
 - **管理员/已禁用会话前端入口已新增**：已禁用卡片显示“更换凭据”，弹窗只列出 Vault 密钥名称并选择两个不同引用，不读取/显示旧凭据、不接收明文；启用中不显示按钮并明确提示先独立禁用。提交动作仅 `name/usernameSecret/passwordSecret`。前端 typecheck/build 通过。
-- **尚未做真实 lab apply/confirm、浏览器契约或生产构建部署**；目前生产运行的是上一版包含创建/删除但**不含此替换后端/UI**的构建。
+- **真实隔离 lab 闭环通过**：用两组测试 Vault 引用创建禁用 `pppoe9` 并确认；暂存认证替换 `chg-7d17589b-70d8-4ffc-bdf6-94133e5f6fc4`（kind=pppoe.authentication.set、risk=medium、operationsCount=2、summary“仅已禁用会话 · Vault 引用轮换 · 应用时解析”，diff只含新 `${SECRET:...}` 引用），API changes状态无任何旧/新测试凭据明文。apply→confirm成功无警告；真实 VyOS authentication.username/password 精确变为第二组新值、旧值已移除，disable/说明/源接口等未变；`/api/wan`仍enabled=false、disabled、authRedacted=true且不泄值。清理测试配置与四项Vault密钥、临时脚本已删除。未做独立 UI 浏览器契约。
+- 新 API/guardd/ctl/前端已部署生产，四服务active、UI200/health live ok；生产未创建测试密钥或替换任何真实线路凭据。
 
 仍不含凭据替换 UI/真机验收、真实线路启用、生产 Vault 密钥创建或自动运维。
