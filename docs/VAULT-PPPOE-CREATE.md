@@ -48,4 +48,17 @@
 
 - 新增 changes 测试：暂存 action/计划操作/差异不含明文；纯 `OperationsForAction` 拒绝；带 resolver 精确生成 7 个创建操作（source/auth username/password/disable/description/mtu/mru）；缺密钥/Vault异常/同名密钥/缺源接口/PPPoe作源/重复接口/MRU>MTU/非法范围/额外 password/username/enabled/ipv6 草稿全部拒绝且不回显值；resolver 失败返回 SECRET_UNAVAILABLE。
 - guard 校验测试正反例更新，允许已解析的 auth/source/mru 与拒绝空/超长/删除认证/非法值；原有 guard/变更/路由测试全部通过。
-- 全量 Go 测试、`go vet`、`gofmt`、静态二进制构建通过。**尚未做真实 Vault+guardd+lab apply/rollback 或前端提交，不得当作已上线功能。**
+- 全量 Go 测试、`go vet`、`gofmt`、静态二进制构建通过。
+
+## 真实隔离 lab 验收（2026-12-30，更新后）
+
+部署 `9846bf6` 后端构建到隔离 lab API/guardd（旧二进制仅临时备份，验收后删除）。通过管理员 API 在 lab Vault 创建两个真实密钥，用户名/密码值仅存在脚本内存与加密 Vault；未输出。
+
+1. 暂存 `pppoe.session.create` 返回 `chg-96da1334-522f-4290-b116-0bbf8f452b52`：kind/risk=medium、summary“禁用状态 · Vault 凭据引用 · eth0”、operationsCount=7；diff 仅显示 `${SECRET:f1_mobile_user}`/`${SECRET:f1_mobile_pass}` 占位，不含凭据值。
+2. 在 apply 前扫描 `/config/vantage/data` 与 guardd 状态目录：除先前测试遗留快照的旧占位值外无新增明文。apply 返回 pending_confirm。
+3. 通过真实 Vault resolver 生成操作并经 guardd/VyOS 应用，confirm 成功。实际 running config 中 `pppoe9`：说明正确、MTU/MRU=1492、source=eth0、存在 `disable`、认证 username/password 两值均与 Vault 解析值逐字匹配（仅比较布尔，不输出）。
+4. 管理员 `/api/wan` 读取 `pppoe9`：enabled=false、health=disabled、mtu/mru=1492、source=eth0、hasUsername/hasPasswordConfigured=true、authRedacted=true；响应不含凭据值。
+5. **存储边界**：确认后扫描 API data（SQLite/WAL）、guardd journal 等非快照文件，新增明文命中为 0；但 guardd 的原生 LKG 快照 `lkg-...boot`、`.boot.commands`、`lkg.boot` 包含整份运行配置，因此必然包含会话凭据。这些文件为 root:root、目录0700、文件0600，属于既有完整配置备份信任边界，并非变更库/日志泄漏。operator/admin 无法通过 API 读取快照；但若 root 文件系统或 root 进程失陷，已有 PPPoE 凭据本来也可从 VyOS 配置读取，风险等级不高于现有配置保护。**若要求 guardd 快照也静态加密，应作为独立安全增强；在此之前不得宣称明文完全不存在于磁盘。**
+6. 清理：删除 lab `pppoe9` 配方并保存，核对 running `set interfaces pppoe` 行数为0；通过 API 删除两项测试 Vault 密钥；临时脚本和回滚二进制目录删除。guardd 历史 LKG 快照仍在隔离 lab root-only 目录中（仅测试值），未用于生产。
+
+该验收只证明后端创建/加密引用/解析/guardd 白名单/VyOS 实际落盘闭环；**仍未部署生产，不含 UI 创建表单、删除动作、凭据替换、真实线路启用或生产 Vault 密钥创建。**
