@@ -1,6 +1,6 @@
 # 第六波：现有 PPPoE 会话的受控窄写入
 
-日期：2026-12-30。范围：这是多拨写入的第一个安全切片，不是完整多拨编排；没有部署或写入生产。已在隔离 lab 用可丢弃的默认禁用测试会话验证真实暂存、应用、确认及超时自动回滚，详见第5节。
+日期：2026-12-30。范围：这是多拨写入的第一个安全切片，不是完整多拨编排；没有部署或写入生产。已在隔离 lab 用可丢弃的默认禁用测试会话验证真实暂存、应用、确认、超时自动回滚以及受控启用后禁用回原状态，详见第5节。
 
 ## 1. 已开放的写入范围
 
@@ -66,7 +66,7 @@ WAN 页页头与路线说明同步改为“态势只读 · 变更受控”：已
 - 全量 Go 测试、`go vet`、`gofmt` 通过；`npm run typecheck`、`npm run build` 与静态 Go 二进制构建通过。
 - 临时浏览器契约检查通过：管理员可见编辑、客户端范围/无改动拦截、精确脱敏暂存 payload、服务端拒绝显示、viewer 隐藏、旧后端隐藏、桌面与 390px 移动端无横向溢出；桌面/移动截图复核。该检查模拟 `/api/changes` 响应，未提交临时脚本或截图。
 - 原生 Go Playwright E2E **18/18、0 错误**。
-- **真实隔离 lab 已做启用状态不变的受控应用/确认/自动回滚验收**，见下一节。真实启用/禁用（会尝试拨号）及在线业务流量影响未测试，仍不应在未验证的 PPPoE 环境直接启用/禁用承载业务的线路。
+- **真实隔离 lab 已做受控应用/确认/自动回滚及启用→禁用回原状态的验收**，见 5.1/5.2。测试会话没有可用 PPPoE 对端，未验证成功拨号、默认出口切换或在线业务流量影响；仍不应在未验证的 PPPoE 环境直接启用/禁用承载业务的线路。
 
 ## 5.1 隔离 lab 真实应用证据（2026-12-30）
 
@@ -79,7 +79,19 @@ WAN 页页头与路线说明同步改为“态势只读 · 变更受控”：已
 5. **真实自动回滚**：随后暂存并应用第二个低风险探针（仅把说明改为 “rollback probe must disappear”，保持禁用、MTU1450），故意不调用 confirm。API 变更历史最终显示该记录 `status=reverted`、`confirmedAt=null`、`resolvedAt` 比 confirm deadline 晚约64ms，`note="超过确认时限，已自动回滚到应用前配置"`。运行配置说明回到已确认的受控验收标识、MTU1450，`disable`、认证存在布尔与源接口保持正常；首次已确认记录保持 `applied`。
 6. **清理**：通过 lab 本机 API 删除可丢弃的 `pppoe9` 整段并保存配置；核对 running config 中 `set interfaces pppoe` 行数为0、启动配置中 `pppoe9` 行数为0，guardd/API 仍 active。远端临时脚本、旧二进制回滚目录和本地临时脚本/日志均已删除。lab 的变更历史保留两条验收记录（仅元数据、无凭据），用于审计。
 
-该真实验收覆盖说明/MTU 变更的生成、guardd 新白名单、真实 VyOS 2026.11 命令接受、确认持久化和超时回滚；**没有启用测试会话，也没有把 `enabled` 切换为 true 或验证真实拨号/流量切换**。因此下一阶段开放完整启停/拨号参数前仍需专属维护窗口与线路回退预案。
+该真实验收覆盖说明/MTU 变更的生成、guardd 新白名单、真实 VyOS 2026.11 命令接受、确认持久化和超时回滚；这一阶段的测试会话保持禁用。随后另做了受控启用→禁用回原状态的真实验收，见 5.2；仍未验证成功拨号、默认出口切换或在线业务流量影响。下一阶段开放完整拨号参数前仍需专属维护窗口与线路回退预案。
+
+## 5.2 隔离 lab 受控启用与禁用回滚状态验收（2026-12-30）
+
+目的：验证 `enabled` 的高风险操作真正只切换 `disable` 标记，认证与其它字段不变，并且能够通过同一受控 API 恢复禁用；不是拨号或线路切换测试。
+
+1. 在 5.1 清理后的空 PPPoE 状态重新创建同一一次性禁用 `pppoe9`（running config only，未保存），确认 `/api/wan` 为 `enabled=false, health=disabled, mtu=1492, defaultEgress=false, authRedacted=true`，guardd/API active。
+2. 通过 `pppoe.session.edit` 提交保持说明/MTU、仅 `enabled=false→true` 的载荷。暂存 risk=`high`、operationsCount=1，diff 仅 `- delete interfaces pppoe pppoe9 disable`；真实 `apply` 进入 `pending_confirm`，`confirm` 返回 warnings=[]、终态 `applied`。
+3. 真实 running config 中 `disable` 已移除，说明/MTU1492/source eth0/认证两个节点存在布尔值均保持；再次请求 `/api/wan` 得 `enabled=true`、`defaultEgress=false`，`hasUsername/hasPasswordConfigured=true`、`authRedacted=true`、来源 eth0。此时 `health=unknown`（无可用 PPPoE 对端/新接口运行态尚未完成采集，不声称已连接或拨号成功）。未观察到测试会话成为默认出口。
+4. 随即通过同一 API 提交仅 `enabled=true→false` 的载荷：risk=`high`、operationsCount=1，diff 仅 `+ set interfaces pppoe pppoe9 disable`；`apply`→`confirm` 成功、终态 `applied`、warnings=[]。真实配置重新带 `disable`，API `/api/wan` 回到 `enabled=false, health=disabled, defaultEgress=false`，认证布尔与源接口/MTU/说明仍保持。
+5. 再次通过 lab 本机 API 删除整段 `pppoe9` 并保存配置。核对 running config 中 `set interfaces pppoe` 行数为0、启动配置 `pppoe9` 行数为0，API/guardd 仍 active；临时脚本和回滚副本已清除。
+
+结论：在无 PPPoE 服务端的隔离 VM 上，真实 guardd 白名单接受 `delete/set ... disable`，API/guardd 完成高风险 lifecycle 的暂存、确认、反向恢复与清理，认证节点未被改写。**没有验证成功完成 PPPoE 拨号、获取地址、默认出口切换、主备回切、在线流量中断或高可用恢复**；这些是后续多拨策略与专属维护窗口测试的范围。
 
 ## 6. 剩余范围
 
