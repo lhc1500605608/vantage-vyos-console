@@ -1129,7 +1129,8 @@ export type ChangeInput =
   | { type: 'pppoe.session.edit'; payload: WanSessionEditDraft }
   | { type: 'pppoe.session.create'; payload: WanSessionCreateDraft }
   | { type: 'pppoe.session.delete'; payload: { name: string } }
-  | { type: 'pppoe.authentication.set'; payload: { name: string; usernameSecret: string; passwordSecret: string } };
+  | { type: 'pppoe.authentication.set'; payload: { name: string; usernameSecret: string; passwordSecret: string } }
+  | { type: 'pppoe.mtu.set'; payload: { name: string; mtu: number; mru: number } };
 
 // ── System / audit trail ────────────────────────────────────────────────────
 

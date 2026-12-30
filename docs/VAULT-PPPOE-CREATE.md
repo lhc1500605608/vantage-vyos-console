@@ -96,6 +96,8 @@
 - 生成且仅生成两条操作 `set interfaces pppoe <name> mtu` 与 `mru`，risk=medium，仍需变更中心应用与 guardd 确认/回滚；不改认证/路由/其它字段。guardd 已允许 mtu/mru 范围值。
 - 定向 Go 测试覆盖启用拒绝、禁用成对精确操作/diff、MRU>MTU、无变化、多余字段拒绝；changes/vyos/router 测试与 vet 通过。
 - **真实隔离 lab 真机验收通过**：用本机 VyOS API 创建一次性禁用 `pppoe9`（1492/1492、说明 paired mtu lab、eth0、临时认证）；暂存 `pppoe.mtu.set` 得 `chg-ca9b8684-cdbc-48dd-8d54-4b1fd83d5681`，title“成对设置 PPPoE MTU/MRU pppoe9”、summary“仅已禁用会话 · MTU 1480 · MRU 1480”、risk=medium、operationsCount=2、diff仅 mtu1480/mru1480。apply→confirm成功无警告；实际配置 MTU=1480、MRU=1480、disable保持、说明/源接口/认证保持，`/api/wan` enabled=false、health=disabled、mtu/mru=1480。测试配置已删除，lab API/guardd active。
-- **尚未做前端入口、启用后的真实重新协商验证或生产部署**；该验证只证明禁用会话成对写入真实 VyOS 接受且不触发拨号。生产未改动。
+- **前端入口已补齐并部署生产**：已禁用会话卡片显示“MTU/MRU”专用按钮，弹窗两项必填、整数576–9000、MRU≤MTU、无变化拦截，提交仅 `pppoe.mtu.set`；普通编辑弹窗 MTU 改为只读并引导先禁用再用专用入口，防止在线/单独改动。管理员或操作员可用，启用中按钮不显示/后端仍拒绝。
+- 新前端 typecheck/build 通过；成对后端与前端已部署生产，API/guardd/nginx/vyos-client active、UI200/live ok。**未单独做该新弹窗浏览器交互测试**。生产两线均启用，因此没有实际点击成对修改、未验证启用后的真实重新协商或吞吐。
+- 真机验证只证明禁用会话成对写入真实 VyOS 接受且不触发拨号；生产两线未改动。
 
 仍不含凭据替换 UI/真机验收、真实线路启用、生产 Vault 密钥创建或自动运维。

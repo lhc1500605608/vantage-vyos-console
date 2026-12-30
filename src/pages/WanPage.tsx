@@ -13,6 +13,7 @@ import {
   RadioTower,
   RefreshCw,
   Route,
+  Ruler,
   Trash2,
 } from 'lucide-react';
 import { Badge, EmptyState, ErrorState, LoadingState, Modal, Notice, PageHeader, Spinner, Switch } from '../components/ui';
@@ -364,6 +365,39 @@ function WanSessionCreateModal({ open, onClose }: { open: boolean; onClose: () =
   );
 }
 
+function WanMtuMruModal({ session, onClose }: { session: WanSession | null; onClose: () => void }) {
+  const changes = useChanges(); const toast = useToast();
+  const [mtuText, setMtuText] = useState(''); const [mruText, setMruText] = useState(''); const [saving, setSaving] = useState(false); const [formError, setFormError] = useState<string | null>(null);
+  useEffect(() => { if (!session) return; setMtuText(session.mtu == null ? '' : String(session.mtu)); setMruText(session.mru == null ? '' : String(session.mru)); setFormError(null); }, [session]);
+  const handleSubmit = async (event: FormEvent) => {
+    event.preventDefault(); if (!session || saving) return;
+    if (session.enabled) { setFormError('启用中的会话不能调整 MTU/MRU，请先独立禁用并确认。'); return; }
+    if (!/^[0-9]+$/.test(mtuText.trim()) || !/^[0-9]+$/.test(mruText.trim())) { setFormError('MTU 与 MRU 都必须填写整数。'); return; }
+    const mtu = Number(mtuText.trim()); const mru = Number(mruText.trim());
+    if (mtu < 576 || mtu > 9000 || mru < 576 || mru > 9000) { setFormError('MTU 与 MRU 必须在 576–9000 之间。'); return; }
+    if (mru > mtu) { setFormError('MRU 不得大于 MTU。'); return; }
+    if (mtu === session.mtu && mru === session.mru) { setFormError('MTU/MRU 未发生变化。'); return; }
+    setSaving(true); setFormError(null);
+    try { const change = await changes.stage({ type: 'pppoe.mtu.set', payload: { name: session.name, mtu, mru } }); toast.info(`“${change.title}”已暂存；MTU/MRU 成对写入，仅在该会话重新启用/重拨时由 pppd 使用新值协商。`, '已加入变更队列'); onClose(); }
+    catch (err) { setFormError(errorMessage(err)); } finally { setSaving(false); }
+  };
+  return (
+    <Modal open={Boolean(session)} onClose={() => { if (!saving) onClose(); }} title={session ? `成对调整 MTU/MRU ${session.name}` : '成对调整 MTU/MRU'} subtitle="仅已禁用会话；同时写入 MTU 与 MRU，避免在线MTU/MRU不一致和断流。" icon={<Ruler size={20} />} closeDisabled={saving}
+      footer={<><button type="button" className="btn btn-secondary" onClick={onClose} disabled={saving}>取消</button><button type="submit" form="wan-mtu-mru-form" className="btn btn-primary" disabled={saving || Boolean(session?.enabled)}>{saving ? <Spinner size={15} /> : <Ruler size={15} />}{saving ? '正在暂存…' : '暂存成对变更'}</button></>}>
+      <form id="wan-mtu-mru-form" className="form-stack wan-edit-form" noValidate onSubmit={(event) => void handleSubmit(event)}>
+        <Notice tone="warning" compact title="仅维护窗口使用">生产 pppoe0 曾因只降低 MTU 或在线修改导致 VyOS 拒绝/流量异常。本操作只允许禁用会话，两条 set 同时写入 MTU/MRU；之后启用会重新拨号并按新值协商，可能中断该线路，需 guardd 确认或自动回滚。</Notice>
+        <div className="form-grid">
+          <label className="field"><span className="field-label">MTU <em>*</em></span><input className="input mono" type="number" min={576} max={9000} step={1} value={mtuText} onChange={(e) => setMtuText(e.target.value)} disabled={saving || Boolean(session?.enabled)} data-autofocus /></label>
+          <label className="field"><span className="field-label">MRU <em>*</em></span><input className="input mono" type="number" min={576} max={9000} step={1} value={mruText} onChange={(e) => setMruText(e.target.value)} disabled={saving || Boolean(session?.enabled)} /></label>
+        </div>
+        <div className="wan-edit-preserve"><LockKeyhole size={14} aria-hidden="true" /><span>只生成 set interfaces pppoe {session?.name} mtu 与 mru 两条操作；认证、说明、源接口、IPv6、路由与其它会话保持不变。生产当前两线均启用，因此本入口对它们不开放。</span></div>
+        {session?.enabled && <Notice tone="danger" compact>该会话已启用；请先在变更中心禁用并确认，之后才能成对调整。</Notice>}
+        {formError && <Notice tone="danger" compact>{formError}</Notice>}
+      </form>
+    </Modal>
+  );
+}
+
 function WanAuthReplaceModal({ session, onClose }: { session: WanSession | null; onClose: () => void }) {
   const changes = useChanges(); const toast = useToast();
   const secrets = useApi<SecretListResult>(session ? '/admin/secrets' : null);
@@ -522,8 +556,8 @@ function WanSessionEditModal({ session, onClose }: { session: WanSession | null;
         </label>
         <label className="field">
           <span className="field-label">MTU <em>可选</em></span>
-          <input className="input mono" type="number" inputMode="numeric" min={576} max={9000} step={1} value={mtuText} onChange={(event) => setMtuText(event.target.value)} placeholder="留空恢复 VyOS 默认（常见 PPPoE 值为 1492）" disabled={saving || Boolean(session?.enabled && enabled)} />
-          <span className="field-hint">{session?.enabled && enabled ? `当前会话已启用：禁止在线修改 MTU。VyOS 不会为 MTU 变更重启 pppd，可能造成 MTU/MRU 不一致与持续丢包；需先关闭启用开关（可在同一受控变更中禁用并改 MTU）。当前 MRU：${session?.mru ?? '未显式配置'} 仅只读展示。` : '仅禁用会话可调整 MTU，允许范围 576–9000；若会话显式配置了 MRU，MTU 不得低于该 MRU（当前 MRU：'}{session?.enabled && enabled ? '' : `${session?.mru ?? '未显式配置'}）。本表单不修改 MRU、物理口、VLAN、PPPoE 对端或防火墙 MSS 策略。`}</span>
+          <input className="input mono" type="number" inputMode="numeric" min={576} max={9000} step={1} value={mtuText} readOnly placeholder="使用 MTU/MRU 专用入口" disabled />
+          <span className="field-hint">本编辑表单不修改 MTU/MRU（当前 MTU {session?.mtu ?? '未配置'} / MRU {session?.mru ?? '未显式配置'}）。成对修改请先将会话禁用并确认，再使用卡片“MTU/MRU”专用入口；旧接口的单独 MTU 编辑仍被后端安全规则限制。</span>
         </label>
         <div className="wan-edit-switch-row">
           <div>
@@ -542,7 +576,7 @@ function WanSessionEditModal({ session, onClose }: { session: WanSession | null;
   );
 }
 
-function WanSessionCard({ session, onEdit, onDelete, onReplaceAuth }: { session: WanSession; onEdit?: (session: WanSession) => void; onDelete?: (session: WanSession) => void; onReplaceAuth?: (session: WanSession) => void }) {
+function WanSessionCard({ session, onEdit, onDelete, onReplaceAuth, onMtuMru }: { session: WanSession; onEdit?: (session: WanSession) => void; onDelete?: (session: WanSession) => void; onReplaceAuth?: (session: WanSession) => void; onMtuMru?: (session: WanSession) => void }) {
   const health = HEALTH_META[session.health] ?? UNKNOWN_HEALTH;
   const reasons = session.reasons ?? [];
   const configured = [...(session.configuredIPv4 ?? []), ...(session.configuredIPv6 ?? [])];
@@ -580,6 +614,9 @@ function WanSessionCard({ session, onEdit, onDelete, onReplaceAuth }: { session:
             >
               <Pencil size={13} aria-hidden="true" />编辑
             </button>
+          )}
+          {onMtuMru && !session.enabled && (
+            <button type="button" className="btn btn-secondary btn-sm wan-edit-btn" onClick={() => onMtuMru(session)} aria-label={`成对调整已禁用的 PPPoE 会话 ${session.name} 的 MTU/MRU`} title="仅已禁用会话可成对调整 MTU/MRU；重启用时重新协商"><Ruler size={13} aria-hidden="true" />MTU/MRU</button>
           )}
           {onReplaceAuth && !session.enabled && (
             <button type="button" className="btn btn-secondary btn-sm wan-edit-btn" onClick={() => onReplaceAuth(session)} aria-label={`更换已禁用的 PPPoE 会话 ${session.name} 的 Vault 认证引用`} title="仅已禁用会话可更换认证；只提交两项 Vault 引用"><KeyRound size={13} aria-hidden="true" />更换凭据</button>
@@ -816,6 +853,7 @@ export function WanPage() {
   const [editSession, setEditSession] = useState<WanSession | null>(null);
   const [deleteSession, setDeleteSession] = useState<WanSession | null>(null);
   const [authSession, setAuthSession] = useState<WanSession | null>(null);
+  const [mtuSession, setMtuSession] = useState<WanSession | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   // The Go API advertises meta.features and serves /api/wan; the legacy Node server has neither.
   // Gating on the capability avoids issuing a guaranteed 404 on every visit to this page.
@@ -916,6 +954,7 @@ export function WanPage() {
                       onEdit={Boolean(data.capabilities?.sessionSettings) && data.mode === 'live' && canWrite(user?.role) ? setEditSession : undefined}
                       onDelete={Boolean(data.capabilities?.sessionDelete) && data.mode === 'live' && canWrite(user?.role) ? setDeleteSession : undefined}
                       onReplaceAuth={Boolean(data.capabilities?.sessionSettings) && data.mode === 'live' && user?.role === 'admin' ? setAuthSession : undefined}
+                      onMtuMru={Boolean(data.capabilities?.sessionSettings) && data.mode === 'live' && canWrite(user?.role) ? setMtuSession : undefined}
                     />
                   ))}
                 </section>
@@ -931,6 +970,7 @@ export function WanPage() {
         </>
       )}
       <WanSessionCreateModal open={createOpen} onClose={() => setCreateOpen(false)} />
+      <WanMtuMruModal session={mtuSession} onClose={() => setMtuSession(null)} />
       <WanAuthReplaceModal session={authSession} onClose={() => setAuthSession(null)} />
       <WanSessionDeleteModal session={deleteSession} onClose={() => setDeleteSession(null)} />
       <WanSessionEditModal session={editSession} onClose={() => setEditSession(null)} />
