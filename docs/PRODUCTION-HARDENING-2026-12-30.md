@@ -39,6 +39,7 @@
 3. `GET /api/backups/download/<name>`：HTTP200、application/octet-stream、12759 字节、magic `VNGBKUP1`，下载副本与 guardd 原密文逐字节一致，SHA-256=`74f6f95f40678052d759090973e4187f10c68e419c10f2ad3a6a6377e84047c8`；响应未匹配任何 API/管理员/数据 key。
 4. 权限：备份目录0700 root:root；密文、manifest、口令文件均0600 root:root。
 5. 生产备份已保留为真实加密备份；**恢复会重载生产配置，本次没有执行生产 restore**。恢复仍仅 CLI 并需维护窗口。请管理员将口令文件离线安全备份到 root-only 介质；丢失口令将无法解密备份。
+6. **生产定时加密备份已启用**：安装 root-only `vantage-backup-schedule.service`（oneshot、UMask0077、`NoNewPrivileges`、`ProtectSystem=strict`、只读 guardd/env、仅备份目录可写、300s超时）调用 `vantage-ctl backup run --output-dir /config/vantage/backups --keep 14 --prune --passphrase-file /config/vantage/env/vantage-backup.pass`；口令仅以 root-only 文件路径传参，不出现在命令行值。`vantage-backup-schedule.timer` 每日03:30 UTC +最多10分钟随机延迟、Persistent=true、Accuracy1min。已手工触发 service 成功（Result=success，退出inactive oneshot为正常），生成第二份12759字节 `.vngbak`，manifest tracked=2/pruned0；timer active，下次2026-12-31 03:37:26 UTC。两unit已复制到 `/config/vantage/systemd` 并追加到 boot hook managed block（仅一次），`sh -n`通过；timer/guardd/API active。此为 root systemd 定时任务，不是可编辑的 Web 调度策略页面；自动运行待下一个计划点观察。
 
 ## 4. 持久化、watchdog 与审计
 
