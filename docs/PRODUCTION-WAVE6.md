@@ -1,6 +1,6 @@
 # 第六波：现有 PPPoE 会话的受控窄写入
 
-日期：2026-12-30。范围：这是多拨写入的第一个安全切片，不是完整多拨编排；没有部署或写入生产，也没有在真实 lab 执行 PPPoE 配置变更。
+日期：2026-12-30。范围：这是多拨写入的第一个安全切片，不是完整多拨编排；没有部署或写入生产。已在隔离 lab 用可丢弃的默认禁用测试会话验证真实暂存、应用、确认及超时自动回滚，详见第5节。
 
 ## 1. 已开放的写入范围
 
@@ -66,7 +66,20 @@ WAN 页页头与路线说明同步改为“态势只读 · 变更受控”：已
 - 全量 Go 测试、`go vet`、`gofmt` 通过；`npm run typecheck`、`npm run build` 与静态 Go 二进制构建通过。
 - 临时浏览器契约检查通过：管理员可见编辑、客户端范围/无改动拦截、精确脱敏暂存 payload、服务端拒绝显示、viewer 隐藏、旧后端隐藏、桌面与 390px 移动端无横向溢出；桌面/移动截图复核。该检查模拟 `/api/changes` 响应，未提交临时脚本或截图。
 - 原生 Go Playwright E2E **18/18、0 错误**。
-- **未做真实设备应用验收**：隔离 lab 当前没有已配置的 PPPoE 会话；为了不通过旁路制造业务配置或触发拨号，本次没有在 lab 执行 `pppoe.session.edit` 的 apply/confirm。新 API/guardd 二进制已构建但未为此切片重新部署 lab。真实会话的启用/禁用、MTU 生效及 guard 自动回滚仍需在受控维护窗口验证后再扩大写入范围。
+- **真实隔离 lab 已做启用状态不变的受控应用/确认/自动回滚验收**，见下一节。真实启用/禁用（会尝试拨号）及在线业务流量影响未测试，仍不应在未验证的 PPPoE 环境直接启用/禁用承载业务的线路。
+
+## 5.1 隔离 lab 真实应用证据（2026-12-30）
+
+对象仅为隔离 Hyper-V lab `vyos`，没有连接或修改生产。部署本次构建的静态 Linux API/guardd/ctl 并重启，二者 active；旧二进制只做临时回滚副本，验收后删除。
+
+1. **一次性夹具**：lab 原先没有任何 `interfaces pppoe` 配置。通过 lab 本机 VyOS API 仅在 running config 创建默认带 `disable` 的 `pppoe9`，`source-interface=eth0`、`mtu=1492`、说明标识为 disposable，并带一次性随机测试认证值；该会话未启用、未拨号，未直接保存到启动配置。脚本仅输出脱敏字段/布尔值，不打印或记录认证值。
+2. **真实 API 观测**：管理员登录成功；`GET /api/wan` 返回 `write=true, sessionSettings=true, sessionCreate/sessionDelete/credentials/loadBalancing=false`，观测到 `pppoe9` disabled、MTU1492、来源 eth0、有用户名/密码但 `authRedacted=true`，响应对配置凭据扫描无泄漏。
+3. **真实暂存/应用/确认**：通过 `POST /api/changes` 提交 `pppoe.session.edit`，只改说明为受控验收标识、MTU `1492→1450`，保持 `enabled=false`。暂存返回 HTTP201、risk=`medium`、operationsCount=2，diff 仅两条 `set ... description` 与 `set ... mtu 1450`，并标明认证不变。`apply` 返回 `pending_confirm`；在时限内 `confirm` 返回 HTTP200，记录转为 `applied`、`confirmedAt` 非空、warnings=[]。
+4. **真实配置核对**：lab running config 的实际 `pppoe9` 说明和 MTU1450 已更新；`disable`、`authentication` 两节点、`source-interface eth0` 均仍在。再次请求 `/api/wan` 观测到新说明、MTU1450、`enabled=false`、`health=disabled`、来源 eth0、用户名/密码仍为已配置布尔且 `authRedacted=true`；再次扫描响应未出现凭据。
+5. **真实自动回滚**：随后暂存并应用第二个低风险探针（仅把说明改为 “rollback probe must disappear”，保持禁用、MTU1450），故意不调用 confirm。API 变更历史最终显示该记录 `status=reverted`、`confirmedAt=null`、`resolvedAt` 比 confirm deadline 晚约64ms，`note="超过确认时限，已自动回滚到应用前配置"`。运行配置说明回到已确认的受控验收标识、MTU1450，`disable`、认证存在布尔与源接口保持正常；首次已确认记录保持 `applied`。
+6. **清理**：通过 lab 本机 API 删除可丢弃的 `pppoe9` 整段并保存配置；核对 running config 中 `set interfaces pppoe` 行数为0、启动配置中 `pppoe9` 行数为0，guardd/API 仍 active。远端临时脚本、旧二进制回滚目录和本地临时脚本/日志均已删除。lab 的变更历史保留两条验收记录（仅元数据、无凭据），用于审计。
+
+该真实验收覆盖说明/MTU 变更的生成、guardd 新白名单、真实 VyOS 2026.11 命令接受、确认持久化和超时回滚；**没有启用测试会话，也没有把 `enabled` 切换为 true 或验证真实拨号/流量切换**。因此下一阶段开放完整启停/拨号参数前仍需专属维护窗口与线路回退预案。
 
 ## 6. 剩余范围
 
