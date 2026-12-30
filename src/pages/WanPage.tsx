@@ -15,7 +15,7 @@ import { useApi } from '../hooks/useApi';
 import { useAuth } from '../context/AuthContext';
 import { useDocumentTitle } from '../components/AppShell';
 import { formatBits, formatBytes, formatCount, formatDateTime } from '../lib/format';
-import type { WanBalanceRule, WanData, WanLoadBalancing, WanRuntime, WanSession, WanSummary } from '../../shared/types';
+import type { WanBalanceRule, WanData, WanLoadBalancing, WanRuntime, WanSession, WanSummary, WanVersionProfile } from '../../shared/types';
 import '../styles/wan.css';
 
 const HEALTH_META: Record<string, { label: string; tone: string }> = {
@@ -258,6 +258,64 @@ function WanSessionCard({ session }: { session: WanSession }) {
   );
 }
 
+const ERA_LABELS: Record<string, string> = {
+  calendar_2026_11_plus: '2026.11 及之后的日历版本',
+  rolling_1x: '1.4+ / rolling 滚动版',
+  legacy_1x: '1.3 及更早版本',
+  unknown: '未知',
+};
+const DIALECT_LABELS: Record<string, string> = {
+  rolling: 'rolling 新语法',
+  legacy: '旧版语法',
+  mixed: '新旧字段混用',
+  not_configured: '未配置 PPPoE 会话',
+  unknown: '证据不足',
+};
+const VERSION_SOURCE_LABELS: Record<string, string> = {
+  vyos_info: 'VyOS API 版本信息',
+  config_only: '仅运行配置推断（无版本信息）',
+  unavailable: '不可用',
+};
+
+function WanVersionPanel({ profile }: { profile: WanVersionProfile }) {
+  const expected = DIALECT_LABELS[profile.expectedDialect] ?? profile.expectedDialect;
+  const configured = DIALECT_LABELS[profile.configDialect] ?? profile.configDialect;
+  const warnings = Array.isArray(profile.warnings) ? profile.warnings : [];
+  return (
+    <section className="card wan-version" aria-label="VyOS版本与拨号语法证据">
+      <div className="card-head">
+        <div>
+          <div className="card-title"><Info size={16} aria-hidden="true" />VyOS 版本与拨号语法证据</div>
+          <div className="card-sub">通用只读适配：对照版本预期与运行配置方言，提示兼容性风险；不据此推断可写或已实测</div>
+        </div>
+        <Badge tone={profile.dialectConflict ? 'warning' : profile.versionSource === 'vyos_info' ? 'info' : 'neutral'}>
+          {profile.dialectConflict ? '语法证据不一致' : profile.versionSource === 'vyos_info' ? '已取得版本' : '版本证据有限'}
+        </Badge>
+      </div>
+      <div className="card-body wan-version-body">
+        <dl className="wan-version-facts">
+          <div><dt>观测版本</dt><dd className="mono">{profile.observedVersion || '未取得'}</dd><small>{VERSION_SOURCE_LABELS[profile.versionSource] ?? profile.versionSource}</small></div>
+          <div><dt>版本代际</dt><dd>{ERA_LABELS[profile.era] ?? profile.era}</dd><small>仅依据版本文本分类</small></div>
+          <div><dt>版本预期方言</dt><dd>{expected}</dd><small>用于提示，不是命令白名单校验</small></div>
+          <div><dt>运行配置方言</dt><dd>{configured}</dd><small>仅检查已知字段名与层级，不读取字段值</small></div>
+        </dl>
+        {profile.dialectConflict && (
+          <div className="wan-version-alert" role="status">
+            <Info size={14} aria-hidden="true" />
+            <span>版本预期与运行配置方言不一致。保留原始配置只读展示，不自动迁移字段，也不开放写入。</span>
+          </div>
+        )}
+        {warnings.length > 0 && (
+          <ul className="wan-version-warnings">
+            {warnings.map((warning, index) => <li key={`${index}-${warning}`}>{warning}</li>)}
+          </ul>
+        )}
+        <p className="wan-version-note"><Info size={13} aria-hidden="true" /><span>{profile.notice} 负载均衡配置：{profile.loadBalancingObserved ? '已观测' : '未观测'}。</span></p>
+      </div>
+    </section>
+  );
+}
+
 function matcherText(matcher: { addresses: string[]; ports: string[]; groups: string[] }): string {
   const parts = [...matcher.addresses, ...matcher.ports.map((port) => `port ${port}`), ...matcher.groups.map((group) => `@${group}`)];
   return parts.length > 0 ? parts.join(' · ') : '任意';
@@ -347,6 +405,7 @@ function WanRoadmap({ reason }: { reason?: string | null }) {
               <Badge tone="success" dot>当前可用</Badge>
             </div>
             <ul className="wan-roadmap-list">
+              <li>通用版本与拨号语法证据：依据 VyOS 版本文本与配置中已知字段，提示预期方言、实际方言及不一致；未知版本不臆测，不执行迁移。</li>
               <li>PPPoE 会话清单、启用配置与健康判定（已连接 / 未连接 / 拨号中或未连通 / 已禁用 / 未知）。</li>
               <li>每条线路的来源物理口、MTU、拨号模式、IPv6 与默认路由配置、认证是否已配置（仅布尔）。</li>
               <li>运行态动态地址、实时速率、累计流量、错误与丢包；无事实时明确标注未采集。</li>
@@ -446,6 +505,7 @@ export function WanPage() {
                   ))}
                 </div>
               )}
+              {data.versionProfile && <WanVersionPanel profile={data.versionProfile} />}
               <WanOverview summary={data.summary} demoUnmodeled={demoUnmodeled} />
               {sessions.length === 0 ? (
                 <section className="card wan-empty-card">

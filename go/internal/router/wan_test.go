@@ -375,7 +375,7 @@ func TestWanHTTPJSONNeverLeaksSensitiveValues(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &payload); err != nil {
 		t.Fatalf("decode wan response: %v", err)
 	}
-	allowedTop := map[string]bool{"mode": true, "generatedAt": true, "summary": true, "sessions": true, "capabilities": true, "loadBalancing": true, "notices": true}
+	allowedTop := map[string]bool{"mode": true, "generatedAt": true, "summary": true, "sessions": true, "capabilities": true, "loadBalancing": true, "versionProfile": true, "notices": true}
 	for key := range payload {
 		if !allowedTop[key] {
 			t.Errorf("unexpected top-level key %q in WAN response", key)

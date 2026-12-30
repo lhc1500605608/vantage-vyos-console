@@ -100,13 +100,14 @@ type WanSession struct {
 
 // WanData is the response of GET /api/wan.
 type WanData struct {
-	Mode          string           `json:"mode"`
-	GeneratedAt   int64            `json:"generatedAt"`
-	Summary       WanSummary       `json:"summary"`
-	Sessions      []WanSession     `json:"sessions"`
-	Capabilities  WanCapabilities  `json:"capabilities"`
-	LoadBalancing WanLoadBalancing `json:"loadBalancing"`
-	Notices       []string         `json:"notices"`
+	Mode           string            `json:"mode"`
+	GeneratedAt    int64             `json:"generatedAt"`
+	Summary        WanSummary        `json:"summary"`
+	Sessions       []WanSession      `json:"sessions"`
+	Capabilities   WanCapabilities   `json:"capabilities"`
+	LoadBalancing  WanLoadBalancing  `json:"loadBalancing"`
+	VersionProfile WanVersionProfile `json:"versionProfile"`
+	Notices        []string          `json:"notices"`
 }
 
 func wanCapabilities() WanCapabilities {
@@ -722,6 +723,7 @@ func (s *LiveService) Wan(ctx context.Context) (*WanData, error) {
 	sessions := parsePppoeSessions(config)
 	data := buildWanData(changes.ModeLive, s.nowMs(), sessions, interfaces, kernelRoutes, routesAvailable, runtimeAvailable, routeErrors)
 	data.LoadBalancing = parseWanLoadBalancing(config)
+	data.VersionProfile = detectWanVersionProfile(s.client.Info(ctx).Version, config)
 	return data, nil
 }
 
@@ -735,9 +737,10 @@ func (s *DemoService) Wan(ctx context.Context) (*WanData, error) {
 			DefaultEgressInterfaces: []string{},
 			DefaultEgressV6:         []string{},
 		},
-		Sessions:      []WanSession{},
-		Capabilities:  wanCapabilities(),
-		LoadBalancing: WanLoadBalancing{ReadOnly: true, Configured: false, InterfaceHealth: []WanInterfaceHealth{}, Rules: []WanBalanceRule{}, Unsupported: []string{}, Notice: "演示模式未建模负载均衡策略。"},
+		Sessions:       []WanSession{},
+		Capabilities:   wanCapabilities(),
+		LoadBalancing:  WanLoadBalancing{ReadOnly: true, Configured: false, InterfaceHealth: []WanInterfaceHealth{}, Rules: []WanBalanceRule{}, Unsupported: []string{}, Notice: "演示模式未建模负载均衡策略。"},
+		VersionProfile: WanVersionProfile{ObservedVersion: "", VersionSource: "unavailable", Era: "unknown", ExpectedDialect: "unknown", ConfigDialect: "not_configured", Warnings: []string{}, Notice: "演示模式未探测 VyOS 版本或运行配置语法。"},
 		Notices: []string{
 			"演示模式未对多 WAN / PPPoE 会话建模：sessions 为空，summary 为零值，runtimeAvailable=false。",
 			"WAN 态势为只读：不提供 PPPoE 拨号/断开、配置写入或负载均衡。",

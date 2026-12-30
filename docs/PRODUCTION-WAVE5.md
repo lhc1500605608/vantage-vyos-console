@@ -22,6 +22,8 @@
 
 - **负载均衡只读投影**：`GET /api/wan` 增加 `loadBalancing`，解析官方 rolling 文档定义的 `load-balancing wan`：`interface-health`（nexthop、failure-count、success-count、ping/TTL/custom-script 探测类型与目标/阈值）、数字规则（描述、入接口、各出口权重、协议、主备 failover、排除 exclude、逐包 per-packet、来源/目的地址/端口/对象组、limit），以及 disable-source-nat、sticky-connections inbound、flush-connections 标记。自定义 hook/探测脚本仅返回“已配置”布尔/标记，**不回显脚本路径或内容**；未建模字段仅返回字段代码，不返回原值。页面自动将配置展示为只读，不产生写操作，也不推断 VyOS 运行中实际选路或线路健康；这些仍以会话运行态和内核默认出口为准。解析器测试覆盖官方形状、权重/主备/排除/来源目的与限速、脚本与未知值不泄漏、空配置。**当前仅在单元测试/fixtures 中验证解析；未在真实 VyOS 上确认 `load-balancing wan` 可配置或运行，也没有执行任何写入/切换。** `capabilities.loadBalancing=false` 仍表示不开放写入。
 
+- **通用版本与拨号语法证据**：`GET /api/wan` 增加 `versionProfile`，基于 VyOS API 版本文本与运行配置中已知字段（不读取字段值）输出：观测版本、证据来源（`vyos_info/config_only/unavailable`）、版本代际（2026.11+ 日历版本 / 1.4+ rolling / 1.3及更早 / 未知）、版本预期方言、实际配置方言（rolling/legacy/mixed/not_configured/unknown）、是否冲突、是否观测到负载均衡配置、警告与说明。无法识别版本或字段不足时明确为 unknown，不猜测可写能力；新旧字段混用或版本预期与配置方言不一致时仅在 WAN 页提示，不迁移、不修改配置。版本文本限长并清除控制字符，警告/证据永不包含凭据或未知字段值。单测覆盖日历/rolling/legacy/无版本/混合/冲突/非法版本文本，以及 Live WAN 完整响应无凭据泄漏与 `capabilities.write=false`。**这是只读兼容性证据，不是运行时命令探测，也不是写入验收。**
+
 **尚未实现写入**：多拨会话新建/编辑/启停、自动重拨配置、策略路由/多线负载写入、线路健康测试目标/阈值、主备切换、按域名/应用分流。本轮是安全观测底座，不把规划能力说成已经可用。
 
 ## 3. Web 加密备份管理后端
@@ -38,15 +40,35 @@
   - 错误：`BACKUP_BUSY 409`, `BACKUP_DISABLED/UNAVAILABLE 503`, `BACKUP_TIMEOUT 504`, `BACKUP_FILE_UNSAFE/INVALID_NAME`, `BACKUP_NOT_FOUND 404`, `BACKUP_TOO_MANY 422`, `BACKUP_DOWNLOAD_INTEGRITY 502`等；审计不记录secret。
 - 测试真实guardd受限IPC+真实API会话：status/run/verify/download完整字节一致（小块多次IPC与默认块）、未授权peer拒绝、无口令disabled不建目录、路径穿越/未跟踪文件/symlink/大小不符/坏magic/越界拒绝、并发busy、错误/审计无口令/明文/路径/指纹，restore等不存在。全量Go测试与vet通过。
 - 配置模板：[guardd.env.example](../deploy/go/guardd.env.example)、[api.env.example](../deploy/go/api.env.example)；详细契约 [ENCRYPTED-BACKUP.md](ENCRYPTED-BACKUP.md) 第8节。
-- **未在真实lab部署Web备份**：需要在lab root-only guardd.env提供真实随机口令文件并设置目录权限后，才能实际通过Web触发/下载；当前真实lab只验证了CLI对真实LKG的创建/校验/离机验证。没有Web restore、删除、单独prune或定时策略编辑。
+- **真实隔离 lab 已验证管理员 Web 备份链路**（详见第5节）：临时口令仅在 root-only 0600 文件与 root guardd drop-in 环境，验收后全部清除并恢复禁用。没有Web restore、删除、单独prune或定时策略编辑。
 
 ## 4. 前端
 
-- 新 `/wan` “WAN / 多拨”只读态势页面：紧凑KPI、IPv4/IPv6默认出口、每PPPoe会话健康/默认出口/来源口/MTU/默认路由distance与断线重拨holdoff/拨号模式/IPv6/认证布尔/动态地址/实时流量/错误丢包/reasons；新增“WAN 负载均衡与健康策略”只读面板展示已配置的线路探测、规则权重/主备/排除/匹配/限速及未建模字段提示；无facts显示未采集，空会话区分live与demo；只读锁说明与“多拨聚合路线”明确规划中能力未开放。无输入/拨号/切换控件，只手动刷新。
+- 新 `/wan` “WAN / 多拨”只读态势页面：紧凑KPI、IPv4/IPv6默认出口、每PPPoe会话健康/默认出口/来源口/MTU/默认路由distance与断线重拨holdoff/拨号模式/IPv6/认证布尔/动态地址/实时流量/错误丢包/reasons；新增“VyOS 版本与拨号语法证据”只读卡（版本/代际/预期方言/配置方言/冲突提示/警告，旧后端无该字段时隐藏）与“WAN 负载均衡与健康策略”只读面板展示已配置的线路探测、规则权重/主备/排除/匹配/限速及未建模字段提示；无facts显示未采集，空会话区分live与demo；只读锁说明与“多拨聚合路线”明确规划中能力未开放。无输入/拨号/切换控件，只手动刷新。
 - 新增侧栏入口后从19变20，1440×900侧栏无内部滚动；旧Node缺`meta.features`不自动请求/api/wan。
 - 管理员系统页新增“加密备份管理”面板，保留精简CLI说明：状态/禁用原因、保留数、条目表、最近run/verify结果、立即备份/校验全部/逐行下载密文；busy禁用与轮询；下载前校验同源credentials/headers/content-type/附件名/长度/magic，不把密文送第三方；无口令输入框、无Web恢复/删除。旧Node保留原CLI说明卡不探测管理员端点，非管理员不挂载/不请求。
 - 契约mock实测10项：WAN四状态/空/未采集/移动端只读；备份启用/禁用/旧后端、run/verify失败/busy/下载篡改拒绝/非管理员零请求。既有Node E2E与最终原生Go E2E均18/18、0 console/page/HTTP errors；typecheck/build通过。
 
-## 5. 下一波（未完成）
+## 5. 真实隔离 lab 验收（2026-12-30）
+
+对象仅为隔离 Hyper-V lab `vyos`（通过临时运行时地址 SSH），既不是生产机也没有部署到生产。部署本次构建的静态 Linux `vantage-api / vantage-guardd / vantage-ctl`，重启后两者 active；旧二进制仅保留为本次验收内的临时回滚副本，验收后删除。未执行生产或 lab 的任何 VyOS 配置提交、拨号、恢复或路由/防火墙写入。
+
+### 5.1 `/api/wan` 真实版本与只读能力
+
+- lab API 实际登录后请求 `/api/wan`：`mode=live`、`capabilities.write=false`、`loadBalancing=false`、只读原因清晰；`runtimeAvailable=true`，当前 lab 无 PPPoE 会话故 sessions=[]、total=0、loadBalancing.configured=false 且只读标记为 true。
+- **真实兼容性修正**：lab `VyOS API` 的版本字段实际是裸 `2026.11`，不带 `VyOS` 前缀；初版分类器把它误判为 unknown。已改为同时识别 `2026.11`、`2026.11-scutum`、`VyOS 2026.11`、裸/前缀 `1.4-rolling-*` 以及 legacy 文本，并新增裸版本回归测试。重新部署后真实响应为 `observedVersion=2026.11`、`versionSource=vyos_info`、`era=calendar_2026_11_plus`、`expectedDialect=rolling`、`configDialect=not_configured`、无冲突；并未推导负载均衡或写入能力。真实响应与配置中设置的管理/API凭据已核对未出现在响应。
+- 这只证明版本/语法证据适配与只读 API 在 lab 上可运行；没有真实 PPPoE 配置，所以未验证真实新/旧字段对话或负载均衡运行行为。
+
+### 5.2 Web 加密备份真实管理员链路
+
+1. 新 guardd/API 部署后先验证默认状态：管理员登录成功；`GET /api/backups/status` 返回 HTTP 200、reachable/supported=true、available/configured=false、code=`DISABLED_NOT_CONFIGURED`、restorePolicy=`cli-only`，未建备份目录。
+2. 仅在 lab 创建随机32字节(hex64)口令的 root-only 0600 文件，并通过 root guardd 的临时 systemd drop-in 指向同目录 root-only 0600 env（`VANTAGE_BACKUP_DIR=/config/vantage/backups-wave5-lab-20261230`、`KEEP=3`、`PASSPHRASE_FILE`），重启 guardd 后 API/guardd 仍 active。状态变为 available/configured=true、`READY`、retention=3；接口不返回口令/文件内容。
+3. 管理员真实 `POST /api/backups/run` 返回 HTTP 200：从真实原生 LKG快照生成3244字节密文 `.vngbak`，保留1/淘汰0；目录0700 root:root、密文0600 root:root。随后真实继续触发3次：依次 kept 2/pruned0、kept3/pruned0、kept3/pruned1；最终受管快照/密文恰为3份，manifest 0600 root:root，没有非受管文件被删除。
+4. 真实 `POST /api/backups/verify` 对最终三份密文认证解密：`ok=true,total=3,passed=3,failed=0`；各份3244字节。
+5. 真实 `GET /api/backups/download/<managed-name>` 经 guardd 分块IPC与API完整性校验返回 HTTP 200、`application/octet-stream`、安全 attachment 文件名、3244字节、magic=`VNGBKUP1`；下载副本 SHA-256 `b4e80b2e…548afc94` 与 guardd 目录内原密文完全一致。下载内容没有匹配配置中的管理/API凭据。
+6. 验收后删除临时下载副本、临时客户端脚本、drop-in、env、口令文件、实验备份目录及旧二进制回滚副本，执行 daemon-reload 并重启 guardd；确认 guardd/API active、临时文件均 removed、guardd EnvironmentFiles 为空；再次真实查询 `/api/backups/status` 已回到 `DISABLED_NOT_CONFIGURED`、available=false、configured=false、totalEntries=0。
+7. 此验收未执行 restore（恢复会重载真实配置）、未提供 Web 恢复/删除/定时能力；恢复演练、自动调度与多拨/IPv6/rootless 仍待后续。
+
+## 6. 下一波（未完成）
 
 P0多拨写入前置：先用隔离lab/参考iKuai完成线路配置无损模型、能力/版本语法验证、健康策略/主备状态机与回退演练，再开放新建/编辑/启停。后续IPv6防火墙写入、Web定时策略与恢复演练、rootless Podman生产适配仍未实施。

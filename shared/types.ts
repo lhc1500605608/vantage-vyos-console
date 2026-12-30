@@ -1693,7 +1693,21 @@ export interface WanData {
   sessions: WanSession[];
   capabilities: WanCapabilities;
   loadBalancing?: WanLoadBalancing;
+  versionProfile?: WanVersionProfile;
   notices: string[];
+}
+
+/** Advisory version/syntax evidence for the read-only WAN view; never proof of writable support. */
+export interface WanVersionProfile {
+  observedVersion: string;
+  versionSource: 'vyos_info' | 'config_only' | 'unavailable' | string;
+  era: 'calendar_2026_11_plus' | 'rolling_1x' | 'legacy_1x' | 'unknown' | string;
+  expectedDialect: 'rolling' | 'legacy' | 'unknown' | string;
+  configDialect: 'rolling' | 'legacy' | 'mixed' | 'not_configured' | 'unknown' | string;
+  dialectConflict: boolean;
+  loadBalancingObserved: boolean;
+  warnings: string[];
+  notice: string;
 }
 
 export interface WanHealthTest {
