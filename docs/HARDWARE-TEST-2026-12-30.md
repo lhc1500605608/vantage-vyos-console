@@ -48,3 +48,9 @@
 - 输出：snapshot `lkg-20261230T104503.768957347Z-88eef097.boot`、fingerprint `f31c6fa4…`、host created 10:45:27；`loaded and verified: yes (live capture matched the backup fingerprint)`、`confirmed: true`、`saved: true`、outcome `RESTORED`、service ExecMainStatus=0/Result=success。恢复生成了 old-config emergency snapshot；未修改 guardd LKG store/WAL。
 - 期间真实硬件管理 SSH/API 保持可达；恢复完成后重新启动 guardd，Vantage API/guardd active、health live/ok、eth0描述WAN/UP、地址10.233.0.190/16。此次未写入NVMe原始设备，仅使用live overlay/运行配置；重启后live变更仍易失。
 - Rootless Podman复检：真实硬件Podman5.8.8、newuidmap/newgidmap、fuse-overlayfs、runc存在，但pasta/slirp4netns/crun缺失；仅vyos有subuid/subgid，vantage-api无映射。因此保持容器管理禁用，不用host网络降级，rootless仍未完成。
+
+## 重启验证与恢复后安全预演（同日更新）
+
+- 此前按用户授权验证过 live 重启：确认重启后 `/config/vantage` 不存在、vantage-api/guardd inactive，live 临时部署、API key、备份口令与测试记录易失。用户强调 live 镜像本应易失，后续不再重复重启验证或以此打断测试。
+- 重新部署最新静态 Vantage/guardd/ctl/前端（含 CONFIRM_SECONDS=40、接口描述 high 风险提示），通过运行配置临时 API key、无 save；恢复 root-only 备份口令，API/guardd active，UI200/live ok，备份 READY/retention5，WAN runtimeAvailable=true、sessionCreate/sessionDelete=true，eth0 WAN/up/MTU1500。
+- 对 eth0 描述仅做 API 风险预演：暂存 `chg-14ad645b-c0db-4f11-b1f2-80e0ad5f4aaa`，返回 risk=high、summary 明示重新应用接口脚本/DHCP管理口释放续租/SSH-HTTP可能短暂中断；**未 apply，立即 discard**，状态 discarded，重新读取 eth0 仍 WAN/up，未触发接口重配。证明修复在真实硬件生效且安全预演不会中断管理。
