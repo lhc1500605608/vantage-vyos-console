@@ -40,3 +40,11 @@
 - **根因**：真实硬件管理口eth0使用DHCP。VyOS日志显示回滚/描述提交触发 `interfaces_ethernet_eth0`，10:46:34 `DHCPRELEASE 10.233.0.190`，停止/重启eth0 DHCP client，DISCOVER/REQUEST后10:46:39续租/恢复DNS。修改接口描述并非纯元数据，VyOS会重新应用接口脚本，导致管理LAN短暂中断。之前把 description change 作为 low risk 不准确。
 - **代码修正**：`interface.description.set` 对 ethernet/bridge/bonding 风险提升为 `high`，Summary明确“重新应用接口脚本…若为DHCP/管理口会释放并续租地址，SSH/HTTP可能短暂中断”；其它接口至少medium。Interfaces页描述编辑区增加显著警告：描述不是纯展示字段、DHCP/管理口可能断网、回滚也会重新应用接口。Go测试断言eth1 ethernet描述变更risk=high并含中断提示，前端typecheck/build通过。
 - 测试结论：实机失联是管理接口重配置的预期副作用，不是用户更改或简单UI无API；guardd回滚和API历史40秒窗口在恢复后核对一致。生产操作应避免从同一管理连接无备用通道修改管理eth0描述。
+
+## 真实硬件加密备份恢复演练（同日）
+
+- 先确认 guardd 已回滚终态且停止 guardd，API仍active；以 root 分离 systemd unit `hw-vantage-restore.service` 运行：
+  `vantage-ctl backup restore /config/vantage/backups/vantage-backup-20261230T104527Z-1f5bf32aadad.vngbak --yes --passphrase-file /config/vantage/env/vantage-backup.pass --state-dir /config/vantage/guardd`。
+- 输出：snapshot `lkg-20261230T104503.768957347Z-88eef097.boot`、fingerprint `f31c6fa4…`、host created 10:45:27；`loaded and verified: yes (live capture matched the backup fingerprint)`、`confirmed: true`、`saved: true`、outcome `RESTORED`、service ExecMainStatus=0/Result=success。恢复生成了 old-config emergency snapshot；未修改 guardd LKG store/WAL。
+- 期间真实硬件管理 SSH/API 保持可达；恢复完成后重新启动 guardd，Vantage API/guardd active、health live/ok、eth0描述WAN/UP、地址10.233.0.190/16。此次未写入NVMe原始设备，仅使用live overlay/运行配置；重启后live变更仍易失。
+- Rootless Podman复检：真实硬件Podman5.8.8、newuidmap/newgidmap、fuse-overlayfs、runc存在，但pasta/slirp4netns/crun缺失；仅vyos有subuid/subgid，vantage-api无映射。因此保持容器管理禁用，不用host网络降级，rootless仍未完成。
