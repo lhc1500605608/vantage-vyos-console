@@ -364,6 +364,43 @@ function WanSessionCreateModal({ open, onClose }: { open: boolean; onClose: () =
   );
 }
 
+function WanAuthReplaceModal({ session, onClose }: { session: WanSession | null; onClose: () => void }) {
+  const changes = useChanges(); const toast = useToast();
+  const secrets = useApi<SecretListResult>(session ? '/admin/secrets' : null);
+  const [userRef, setUserRef] = useState(''); const [passRef, setPassRef] = useState(''); const [saving, setSaving] = useState(false); const [formError, setFormError] = useState<string | null>(null);
+  useEffect(() => { setUserRef(''); setPassRef(''); setFormError(null); }, [session]);
+  const options = secrets.data?.secrets ?? []; const available = Boolean(secrets.data?.available);
+  const handleSubmit = async (event: FormEvent) => {
+    event.preventDefault(); if (!session || saving) return;
+    if (session.enabled) { setFormError('启用中的会话必须先禁用并确认，才能替换认证引用。'); return; }
+    const pattern = /^[a-z][a-z0-9_]{1,63}$/;
+    if (!pattern.test(userRef) || !pattern.test(passRef) || userRef === passRef) { setFormError('请选择两个不同的合法 Vault 密钥引用，分别用于用户名和密码。'); return; }
+    setSaving(true); setFormError(null);
+    try {
+      const change = await changes.stage({ type: 'pppoe.authentication.set', payload: { name: session.name, usernameSecret: userRef, passwordSecret: passRef } });
+      toast.info(`“${change.title}”已暂存；旧凭据不会被读取或显示，新引用仅在应用时解析。`, '已加入变更队列'); onClose();
+    } catch (err) { setFormError(errorMessage(err)); } finally { setSaving(false); }
+  };
+  return (
+    <Modal open={Boolean(session)} onClose={() => { if (!saving) onClose(); }} title={session ? `更换 PPPoE 认证引用 ${session.name}` : '更换 PPPoE 认证引用'} subtitle="仅对已禁用会话；只保存两项 Vault 密钥名称，不读取旧值、不接收明文。" icon={<KeyRound size={20} />} closeDisabled={saving}
+      footer={<><button type="button" className="btn btn-secondary" onClick={onClose} disabled={saving}>取消</button><button type="submit" form="wan-auth-replace-form" className="btn btn-primary" disabled={saving || !available || options.length < 2 || Boolean(session?.enabled)}>{saving ? <Spinner size={15} /> : <KeyRound size={15} />}{saving ? '正在暂存…' : '暂存引用替换'}</button></>}>
+      <form id="wan-auth-replace-form" className="form-stack wan-edit-form" noValidate onSubmit={(event) => void handleSubmit(event)}>
+        <Notice tone="warning" compact title="认证替换影响">替换认证会在之后启用/重连时使用新凭据；当前仅允许禁用会话，启用中请先独立禁用并确认。本表单不读取旧用户名/密码，只提交新的 Vault 引用；应用时由 guardd 内存解析，差异/DB/普通日志无明文。root-only guardd 快照仍可能保留新旧配置版本。</Notice>
+        {secrets.error && <Notice tone="danger" compact>读取 Vault 密钥失败：{secrets.error}</Notice>}
+        {!secrets.loading && !available && <Notice tone="warning" compact>Vault 当前不可用。</Notice>}
+        {!secrets.loading && available && options.length < 2 && <Notice tone="warning" compact>密钥库至少需要两项密钥供选择；如已有两项但想复用旧值，也可选择对应引用。</Notice>}
+        <div className="wan-edit-preserve"><LockKeyhole size={14} aria-hidden="true" /><span>旧认证配置保持到应用；替换动作仅对 authentication username/password 两条 set，不删除会话、不改 MTU/MRU/IPv6/路由。</span></div>
+        <div className="form-grid">
+          <label className="field"><span className="field-label"><KeyRound size={13} aria-hidden="true" /> 新用户名 Vault 密钥 <em>*</em></span><select className="select mono" value={userRef} onChange={(e) => setUserRef(e.target.value)} disabled={saving || !available || Boolean(session?.enabled)}><option value="">请选择密钥引用</option>{options.map((o) => <option key={o.name} value={o.name}>{o.name}</option>)}</select></label>
+          <label className="field"><span className="field-label"><KeyRound size={13} aria-hidden="true" /> 新密码 Vault 密钥 <em>*</em></span><select className="select mono" value={passRef} onChange={(e) => setPassRef(e.target.value)} disabled={saving || !available || Boolean(session?.enabled)}><option value="">请选择密钥引用</option>{options.map((o) => <option key={o.name} value={o.name}>{o.name}</option>)}</select></label>
+        </div>
+        {session?.enabled && <Notice tone="danger" compact>该会话当前已启用，无法更换认证；请先关闭启用并确认。</Notice>}
+        {formError && <Notice tone="danger" compact>{formError}</Notice>}
+      </form>
+    </Modal>
+  );
+}
+
 function WanSessionDeleteModal({ session, onClose }: { session: WanSession | null; onClose: () => void }) {
   const changes = useChanges();
   const toast = useToast();
@@ -505,7 +542,7 @@ function WanSessionEditModal({ session, onClose }: { session: WanSession | null;
   );
 }
 
-function WanSessionCard({ session, onEdit, onDelete }: { session: WanSession; onEdit?: (session: WanSession) => void; onDelete?: (session: WanSession) => void }) {
+function WanSessionCard({ session, onEdit, onDelete, onReplaceAuth }: { session: WanSession; onEdit?: (session: WanSession) => void; onDelete?: (session: WanSession) => void; onReplaceAuth?: (session: WanSession) => void }) {
   const health = HEALTH_META[session.health] ?? UNKNOWN_HEALTH;
   const reasons = session.reasons ?? [];
   const configured = [...(session.configuredIPv4 ?? []), ...(session.configuredIPv6 ?? [])];
@@ -543,6 +580,9 @@ function WanSessionCard({ session, onEdit, onDelete }: { session: WanSession; on
             >
               <Pencil size={13} aria-hidden="true" />编辑
             </button>
+          )}
+          {onReplaceAuth && !session.enabled && (
+            <button type="button" className="btn btn-secondary btn-sm wan-edit-btn" onClick={() => onReplaceAuth(session)} aria-label={`更换已禁用的 PPPoE 会话 ${session.name} 的 Vault 认证引用`} title="仅已禁用会话可更换认证；只提交两项 Vault 引用"><KeyRound size={13} aria-hidden="true" />更换凭据</button>
           )}
           {onDelete && !session.enabled && (
             <button type="button" className="btn btn-secondary btn-sm wan-edit-btn danger-hover" onClick={() => onDelete(session)} aria-label={`删除已禁用的 PPPoE 会话 ${session.name}`} title="仅已禁用会话可删除；经变更中心与 guardd 受控确认"><Trash2 size={13} aria-hidden="true" />删除</button>
@@ -775,6 +815,7 @@ export function WanPage() {
   const { meta, user } = useAuth();
   const [editSession, setEditSession] = useState<WanSession | null>(null);
   const [deleteSession, setDeleteSession] = useState<WanSession | null>(null);
+  const [authSession, setAuthSession] = useState<WanSession | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   // The Go API advertises meta.features and serves /api/wan; the legacy Node server has neither.
   // Gating on the capability avoids issuing a guaranteed 404 on every visit to this page.
@@ -874,6 +915,7 @@ export function WanPage() {
                       session={session}
                       onEdit={Boolean(data.capabilities?.sessionSettings) && data.mode === 'live' && canWrite(user?.role) ? setEditSession : undefined}
                       onDelete={Boolean(data.capabilities?.sessionDelete) && data.mode === 'live' && canWrite(user?.role) ? setDeleteSession : undefined}
+                      onReplaceAuth={Boolean(data.capabilities?.sessionSettings) && data.mode === 'live' && user?.role === 'admin' ? setAuthSession : undefined}
                     />
                   ))}
                 </section>
@@ -889,6 +931,7 @@ export function WanPage() {
         </>
       )}
       <WanSessionCreateModal open={createOpen} onClose={() => setCreateOpen(false)} />
+      <WanAuthReplaceModal session={authSession} onClose={() => setAuthSession(null)} />
       <WanSessionDeleteModal session={deleteSession} onClose={() => setDeleteSession(null)} />
       <WanSessionEditModal session={editSession} onClose={() => setEditSession(null)} />
     </div>
