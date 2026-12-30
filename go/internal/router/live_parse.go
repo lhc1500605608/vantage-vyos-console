@@ -467,7 +467,7 @@ func sliceHasString(list []string, needle string) bool {
 // express. Anything else marks the rule read-only instead of being dropped.
 var firewallRuleKnownLeaves = map[string]bool{
 	"action": true, "description": true, "protocol": true, "source": true, "destination": true,
-	"inbound-interface": true, "state": true, "limit": true, "icmp": true, "log": true, "disable": true,
+	"inbound-interface": true, "state": true, "limit": true, "icmp": true, "icmpv6": true, "log": true, "disable": true,
 }
 
 // parseFirewallEndpoint parses a source/destination node. Multiple addresses and
@@ -607,7 +607,10 @@ func parseFirewallRuleNode(family string, id int, raw any) changes.FirewallRule 
 		switch len(vals) {
 		case 1:
 			rule.Protocol = changes.Ptr(vals[0])
-			if !changes.IsWritableFirewallProtocol(vals[0]) {
+			// Current VyOS IPv6 rules use protocol ipv6-icmp and an icmpv6 node.
+			// Both are valid, modeled read-only IPv6 conditions; the write gate
+			// still refuses every IPv6 rule by family.
+			if !changes.IsWritableFirewallProtocol(vals[0]) && !(family == changes.FirewallFamilyIPv6 && vals[0] == "ipv6-icmp") {
 				add("protocol:" + vals[0])
 			}
 		case 0:
@@ -744,18 +747,32 @@ func parseFirewallRuleNode(family string, id int, raw any) changes.FirewallRule 
 		}
 	}
 
-	if rawIcmp, ok := node["icmp"]; ok {
+	icmpKey := "icmp"
+	rawIcmp, hasIcmp := node["icmp"]
+	if family == changes.FirewallFamilyIPv6 {
+		if _, hasModern := node["icmpv6"]; hasModern {
+			if hasIcmp {
+				add("icmp:ambiguous")
+			} else {
+				icmpKey, rawIcmp, hasIcmp = "icmpv6", node["icmpv6"], true
+			}
+		}
+	} else if _, hasModern := node["icmpv6"]; hasModern {
+		// IPv4 uses the icmp node; never silently absorb an IPv6-shaped condition.
+		add("leaf:icmpv6")
+	}
+	if hasIcmp {
 		icmpNode, isMap := rawIcmp.(map[string]any)
 		if !isMap {
-			add("icmp:malformed")
+			add(icmpKey + ":malformed")
 		} else {
 			for _, key := range sortedKeys(icmpNode) {
 				vals := scalarStrings(icmpNode[key])
 				if len(vals) != 1 {
 					if len(vals) > 1 {
-						add("icmp." + key + ":multiple")
+						add(icmpKey + "." + key + ":multiple")
 					} else {
-						add("icmp." + key + ":invalid")
+						add(icmpKey + "." + key + ":invalid")
 					}
 					continue
 				}
@@ -764,22 +781,22 @@ func parseFirewallRuleNode(family string, id int, raw any) changes.FirewallRule 
 					if changes.IsValidFirewallIcmpNumber(vals[0]) {
 						rule.IcmpType = changes.Ptr(vals[0])
 					} else {
-						add("icmp.type:" + truncateRunes(vals[0], 40))
+						add(icmpKey + ".type:" + truncateRunes(vals[0], 40))
 					}
 				case "code":
 					if changes.IsValidFirewallIcmpNumber(vals[0]) {
 						rule.IcmpCode = changes.Ptr(vals[0])
 					} else {
-						add("icmp.code:" + truncateRunes(vals[0], 40))
+						add(icmpKey + ".code:" + truncateRunes(vals[0], 40))
 					}
 				case "type-name":
 					if changes.IsValidFirewallIcmpTypeName(vals[0]) {
 						rule.IcmpTypeName = changes.Ptr(vals[0])
 					} else {
-						add("icmp.type-name:" + truncateRunes(vals[0], 40))
+						add(icmpKey + ".type-name:" + truncateRunes(vals[0], 40))
 					}
 				default:
-					add("icmp." + key)
+					add(icmpKey + "." + key)
 				}
 			}
 		}

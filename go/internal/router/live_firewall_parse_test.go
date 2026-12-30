@@ -214,7 +214,7 @@ func TestParseProductionIPv4AndIPv6Firewall(t *testing.T) {
 		t.Fatalf("ipv6 output mismatch: %+v", v6output)
 	}
 	v6r3010 := v6output.Rules[0]
-	if !v6r3010.ReadOnly || strVal(v6r3010.Protocol) != "ipv6-icmp" || strVal(v6r3010.IcmpTypeName) != "echo-request" || !containsStringList(v6r3010.Unsupported, "protocol:ipv6-icmp") {
+	if !v6r3010.ReadOnly || strVal(v6r3010.Protocol) != "ipv6-icmp" || strVal(v6r3010.IcmpTypeName) != "echo-request" || len(v6r3010.Unsupported) != 0 {
 		t.Errorf("ipv6 output rule 3010 mismatch: %+v", v6r3010)
 	}
 
