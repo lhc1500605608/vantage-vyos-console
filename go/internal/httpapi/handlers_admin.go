@@ -93,7 +93,7 @@ func (s *Server) adminUsersList(w http.ResponseWriter, r *http.Request) error {
 
 func (s *Server) adminUsersCreate(w http.ResponseWriter, r *http.Request) error {
 	var input auth.CreateUserInput
-	if err := DecodeJSON(r, &input); err != nil {
+	if err := decodeProfileJSON(r, &input); err != nil {
 		return err
 	}
 	user := UserFromRequest(r)
@@ -116,7 +116,7 @@ func (s *Server) adminUsersUpdatePermissions(w http.ResponseWriter, r *http.Requ
 		return err
 	}
 	var input auth.UpdateUserInput
-	if err := DecodeJSON(r, &input); err != nil {
+	if err := decodeProfileJSON(r, &input); err != nil {
 		return err
 	}
 	user := UserFromRequest(r)
@@ -129,6 +129,9 @@ func (s *Server) adminUsersUpdatePermissions(w http.ResponseWriter, r *http.Requ
 	}
 	if before.Role != updated.Role || !samePermissionSet(before.Permissions, updated.Permissions) {
 		s.Audit(r, "user.permissions.updated", updated.Username, truncateRunes("权限 "+permissionAuditDetail(updated.Role, updated.Permissions), 300))
+	}
+	if before.DisplayName != updated.DisplayName || before.Email != updated.Email || before.AvatarURL != updated.AvatarURL {
+		s.Audit(r, "user.profile.updated", updated.Username, profileChangeDetail(before.DisplayName != updated.DisplayName, before.Email != updated.Email, input.AvatarDataURL))
 	}
 	WriteJSON(w, http.StatusOK, updated)
 	return nil

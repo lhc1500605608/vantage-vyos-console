@@ -224,6 +224,7 @@ func demoInterface(legacy changes.InterfaceInfo) InterfaceInfo {
 	}
 	return InterfaceInfo{
 		InterfaceInfo:       legacy,
+		Configured:          true,
 		Origin:              "demo",
 		AddressesSource:     "config",
 		ConfiguredAddresses: addresses,
@@ -293,7 +294,7 @@ func (s *DemoService) decorateInterfacesLocked(now int64) []InterfaceInfo {
 		}
 		out = append(out, demoInterface(copied))
 	}
-	return out
+	return decorateInterfaceConfig(out, demoInterfaceGuard(s.state))
 }
 
 func (s *DemoService) blockedTotalLocked() int64 {
@@ -875,6 +876,7 @@ func (s *DemoService) PrepareChange(ctx context.Context, input json.RawMessage) 
 	prepareCtx := changes.PrepareContext{
 		Mode:            changes.ModeDemo,
 		Interfaces:      state.Interfaces,
+		InterfaceGuard:  demoInterfaceGuard(state),
 		Firewall:        state.Firewall,
 		FirewallAliases: state.FirewallAliases,
 		NatRules:        state.Nat.Rules,
@@ -1271,6 +1273,8 @@ func applyDemoAction(state *DemoState, action changes.Action) error {
 			return changes.NewAppError(409, "WIREGUARD_PEER_MISSING", "目标 WireGuard 对等端已不存在，配置可能已被其他管理员修改。")
 		}
 		iface.Peers = append(iface.Peers[:index], iface.Peers[index+1:]...)
+	case changes.ActInterfaceAdminSet, changes.ActInterfaceVirtualCreate, changes.ActInterfaceVirtualDelete, changes.ActInterfaceBridgeMemberSet:
+		return applyDemoInterfaceAction(state, action)
 	default:
 		return changes.Errorf(400, "UNSUPPORTED_CHANGE", "不支持的变更类型：%s", action.Type)
 	}

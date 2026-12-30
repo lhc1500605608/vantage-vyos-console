@@ -75,7 +75,7 @@ export function timeAgo(ts: number | null | undefined, now = Date.now()): string
 }
 
 export function formatUptime(seconds: number | null | undefined): string {
-  if (seconds === null || seconds === undefined) return '未采集';
+  if (seconds === null || seconds === undefined) return '未知';
   const days = Math.floor(seconds / 86_400);
   const hours = Math.floor((seconds % 86_400) / 3_600);
   const minutes = Math.floor((seconds % 3_600) / 60);

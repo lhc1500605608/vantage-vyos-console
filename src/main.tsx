@@ -14,7 +14,9 @@ import './styles/system.css';
 import './styles/features.css';
 import './styles/container.css';
 import './styles/vpn.css';
+import './styles/appearance.css';
 import App from './App';
+import { applyCachedAppearance } from './lib/appearance';
 
 try {
   const saved = localStorage.getItem('vantage-theme');
@@ -22,6 +24,7 @@ try {
 } catch {
   // Local storage may be unavailable in hardened browser profiles.
 }
+applyCachedAppearance();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

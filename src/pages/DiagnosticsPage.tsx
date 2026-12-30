@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { Activity, CheckCircle2, Clock, Globe2, Hash, Play, Power, Route, Server, ShieldCheck, XCircle } from 'lucide-react';
 import { Badge, Notice, PageHeader, Spinner } from '../components/ui';
+import { WolTargetsPanel } from '../components/WolTargetsPanel';
 import { api, errorMessage } from '../api';
 import { useAuth, canWrite } from '../context/AuthContext';
 import { useDocumentTitle } from '../components/AppShell';
@@ -50,6 +51,7 @@ export function DiagnosticsPage() {
     if (!allowed || wolRunning) return;
     setWolRunning(true);
     setWolError(null);
+    setWolResult(null);
     try {
       const response = await api<WolResult>('/tools/wol', { method: 'POST', body: { mac: wolMac.trim(), broadcast: wolBroadcast.trim() || undefined } });
       setWolResult(response);
@@ -178,7 +180,17 @@ export function DiagnosticsPage() {
       <section className="card diag-wol" aria-label="Wake-on-LAN 网络唤醒">
         <div className="diag-wol-head">
           <span className="diag-terminal-mark"><Power size={18} /></span>
-          <div><h2>Wake-on-LAN 网络唤醒</h2><p>向同一二层网络内的网卡发送 UDP 魔术包。</p></div>
+          <div><h2>Wake-on-LAN 网络唤醒</h2><p>保存并绑定局域网设备，一键发送 UDP 魔术包。</p></div>
+        </div>
+        <WolTargetsPanel
+          allowed={allowed}
+          onWoke={(next) => { setWolError(null); setWolResult(next); }}
+          onWakeError={(message) => { setWolResult(null); setWolError(message); }}
+        />
+        <div className="diag-wol-divider" role="presentation" />
+        <div className="diag-wol-subhead">
+          <h3>快速唤醒（不保存）</h3>
+          <span>临时向任意 MAC 发送一次魔术包，不写入设备列表。</span>
         </div>
         <form className="diag-wol-form" onSubmit={(event) => void sendWake(event)}>
           <label className="field">

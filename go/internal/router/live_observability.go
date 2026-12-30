@@ -487,6 +487,7 @@ func healthFromFacts(snap hostfacts.Snapshot, haveFacts bool) HealthData {
 	if health.Errors == nil {
 		health.Errors = []string{}
 	}
+	health.CPU = copyFloatPtr(facts.CPU)
 	if facts.CPUCores > 0 {
 		cores := facts.CPUCores
 		health.CPUCores = &cores
@@ -1242,10 +1243,10 @@ func dhcpServiceStatus(services []hostfacts.ServiceFact, servicesAvailable bool,
 		return "unknown", detail
 	}
 	if poolCount > 0 {
-		return "unknown", fmt.Sprintf("配置中有 %d 个地址池；未观测 Kea 服务运行状态", poolCount)
+		return "unknown", fmt.Sprintf("配置中有 %d 个地址池；Kea 服务状态未知", poolCount)
 	}
 	if leaseAvailable {
-		return "unknown", "检测到 Kea 租约数据；未观测 Kea 服务运行状态"
+		return "unknown", "检测到 Kea 租约数据；Kea 服务状态未知"
 	}
 	return "unknown", "运行配置中未发现 DHCP 地址池"
 }
@@ -1271,7 +1272,7 @@ func servicesFromFacts(snap hostfacts.Snapshot, haveFacts bool) ([]hostfacts.Ser
 func sshServiceStatus(snap hostfacts.Snapshot, haveFacts bool) (string, string) {
 	items, available := servicesFromFacts(snap, haveFacts)
 	if !available {
-		return "unknown", "未观测 systemd 状态"
+		return "unknown", "systemd 状态未知"
 	}
 	// VyOS normally runs sshd as ssh@default.service while the plain template is
 	// inactive. Prefer an observed active instance; otherwise report the first

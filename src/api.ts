@@ -69,27 +69,28 @@ export function buildQuery(params: Record<string, string | number | boolean | nu
   return text ? `?${text}` : '';
 }
 
-/** Strict `<prefix>-YYYYMMDDTHHMMSSZ-<12 hex>.vngbak` shape enforced by guardd for managed backups. */
-const MANAGED_BACKUP_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,47}-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}\.vngbak$/;
-/** Ciphertext header magic of the encrypted backup format ("VNGBKUP1"). */
+/** Strict `<prefix>-YYYYMMDDTHHMMSSZ-<12 hex>.tar.gz` (current) or `.vngbak` (legacy) shape enforced by guardd. */
+const MANAGED_BACKUP_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,47}-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}\.(?:vngbak|tar\.gz)$/;
+/** Ciphertext header magic of the legacy encrypted backup envelope ("VNGBKUP1"). */
 const BACKUP_FILE_MAGIC = 'VNGBKUP1';
 
 /**
- * Downloads one managed backup ciphertext with the session cookie.
+ * Downloads one managed backup (consolidated .tar.gz archive or legacy .vngbak ciphertext) with the session cookie.
  * The response is validated before a temporary object URL is clicked:
- * attachment filename, octet-stream content type, byte length, expected size and format magic.
+ * attachment filename, archive/octet-stream content type, byte length, expected size and container magic.
  * Nothing is sent anywhere else and no passphrase is involved.
  */
 export async function downloadBackupCiphertext(name: string, expectedSize?: number): Promise<{ name: string; size: number }> {
   if (typeof name !== 'string' || !MANAGED_BACKUP_NAME.test(name)) {
     throw new ApiRequestError(400, 'BACKUP_INVALID_NAME', '备份文件名无效。');
   }
+  const isArchive = name.endsWith('.tar.gz');
   let response: Response;
   try {
     response = await fetch(`/api/backups/download/${encodeURIComponent(name)}`, {
       method: 'GET',
       credentials: 'same-origin',
-      headers: { Accept: 'application/octet-stream, application/json', 'X-Vantage-Client': 'web' },
+      headers: { Accept: 'application/gzip, application/octet-stream, application/json', 'X-Vantage-Client': 'web' },
     });
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') throw error;
@@ -107,7 +108,8 @@ export async function downloadBackupCiphertext(name: string, expectedSize?: numb
     );
   }
   const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
-  if (!contentType.startsWith('application/octet-stream')) {
+  const expectedType = isArchive ? 'application/gzip' : 'application/octet-stream';
+  if (!contentType.startsWith(expectedType)) {
     throw new ApiRequestError(502, 'BACKUP_DOWNLOAD_INTEGRITY', '下载内容不是有效的加密备份，已取消保存。');
   }
   const disposition = (response.headers.get('content-disposition') ?? '').trim();
@@ -125,9 +127,11 @@ export async function downloadBackupCiphertext(name: string, expectedSize?: numb
   ) {
     throw new ApiRequestError(502, 'BACKUP_DOWNLOAD_INTEGRITY', '备份大小校验失败，已取消保存。');
   }
-  const head = new Uint8Array(await blob.slice(0, BACKUP_FILE_MAGIC.length).arrayBuffer());
-  const magicValid = head.length === BACKUP_FILE_MAGIC.length
-    && Array.from(head).every((byte, index) => byte === BACKUP_FILE_MAGIC.charCodeAt(index));
+  const head = new Uint8Array(await blob.slice(0, isArchive ? 2 : BACKUP_FILE_MAGIC.length).arrayBuffer());
+  const magicValid = isArchive
+    ? head.length === 2 && head[0] === 0x1f && head[1] === 0x8b
+    : head.length === BACKUP_FILE_MAGIC.length
+      && Array.from(head).every((byte, index) => byte === BACKUP_FILE_MAGIC.charCodeAt(index));
   if (!magicValid) {
     throw new ApiRequestError(502, 'BACKUP_DOWNLOAD_INTEGRITY', '备份文件格式无效，已取消保存。');
   }

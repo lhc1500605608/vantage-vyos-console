@@ -17,6 +17,7 @@ func loadGuardBackupService(store backup.SnapshotSource, env func(string) string
 	if env == nil {
 		env = func(string) string { return "" }
 	}
+	webdav := backup.LoadWebDAVSettings(env)
 	dir := strings.TrimSpace(env("VANTAGE_BACKUP_DIR"))
 	if dir == "" {
 		dir = defaultBackupDir
@@ -29,6 +30,7 @@ func loadGuardBackupService(store backup.SnapshotSource, env func(string) string
 				Dir: dir, Keep: 0, Source: store,
 				DisabledCode:   "DISABLED_INVALID_RETENTION",
 				DisabledNotice: "VANTAGE_BACKUP_KEEP must be an integer between 1 and 1000. Web backup management is disabled.",
+				WebDAV:         webdav,
 			})
 		}
 		keep = parsed
@@ -42,6 +44,7 @@ func loadGuardBackupService(store backup.SnapshotSource, env func(string) string
 			Dir: dir, Keep: keep, Source: store,
 			DisabledCode:   "DISABLED_AMBIGUOUS_PASSPHRASE",
 			DisabledNotice: "Both VANTAGE_BACKUP_PASSPHRASE and VANTAGE_BACKUP_PASSPHRASE_FILE are set; configure exactly one. Web backup management is disabled.",
+			WebDAV:         webdav,
 		})
 	case passFile != "":
 		read, err := backup.ReadPassphraseFile(passFile)
@@ -50,6 +53,7 @@ func loadGuardBackupService(store backup.SnapshotSource, env func(string) string
 				Dir: dir, Keep: keep, Source: store,
 				DisabledCode:   "DISABLED_PASSPHRASE_FILE",
 				DisabledNotice: "The configured backup passphrase file is unusable: it must be an owner-only 0600 regular file readable by guardd containing a valid passphrase (at least 12 characters). Web backup management is disabled.",
+				WebDAV:         webdav,
 			})
 		}
 		passphrase = read
@@ -58,13 +62,14 @@ func loadGuardBackupService(store backup.SnapshotSource, env func(string) string
 	default:
 		// No passphrase configured: NewService returns a disabled service that
 		// still reports retention, the directory state and manifest metadata.
-		return backup.NewService(backup.ServiceOptions{Dir: dir, Keep: keep, Source: store})
+		return backup.NewService(backup.ServiceOptions{Dir: dir, Keep: keep, Source: store, WebDAV: webdav})
 	}
 	svc := backup.NewService(backup.ServiceOptions{
 		Dir:        dir,
 		Keep:       keep,
 		Passphrase: passphrase,
 		Source:     store,
+		WebDAV:     webdav,
 	})
 	for i := range passphrase {
 		passphrase[i] = 0

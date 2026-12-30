@@ -300,7 +300,7 @@ function WireGuardInterfaceCard({
       <div className="vpn-peers-head">
         <div className="vpn-peers-title">
           <h3><Users size={15} aria-hidden="true" />对等端<span className="table-count">{iface.peers.length}</span></h3>
-          <span className="vpn-peers-note">{telemetry ? '活跃：3 分钟内有握手' : '运行状态未采集。'}</span>
+          <span className="vpn-peers-note">{telemetry ? '活跃：3 分钟内有握手' : '运行状态未知。'}</span>
         </div>
       </div>
 
@@ -379,7 +379,7 @@ function WireGuardInterfaceCard({
                         </span>
                       </div>
                     </td>
-                    <td data-label="最近握手"><TimeStack ts={peer.latestHandshakeAt} now={now} emptyLabel={telemetry ? '尚无握手' : '未采集'} /></td>
+                    <td data-label="最近握手"><TimeStack ts={peer.latestHandshakeAt} now={now} emptyLabel={telemetry ? '尚无握手' : '未知'} /></td>
                     <td data-label="收 / 发流量"><TrafficLines rx={peer.rxBytes} tx={peer.txBytes} /></td>
                     <td className="vpn-cell-actions" data-label="操作">
                       <div className="row-actions">

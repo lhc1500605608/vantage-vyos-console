@@ -1,0 +1,512 @@
+/* ── Customizable appearance: wallpapers, backdrop effects and admin editor ── */
+
+.appearance-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  background: var(--bg);
+}
+
+.appearance-backdrop-image {
+  position: absolute;
+  inset: -48px;
+  width: calc(100% + 96px);
+  height: calc(100% + 96px);
+  max-width: none;
+  object-fit: cover;
+  object-position: center;
+  filter: blur(var(--appearance-blur, 0px));
+  transform: translate3d(
+    calc(var(--appearance-pan-x, 0) * -14px),
+    calc(var(--appearance-pan-y, 0) * -10px),
+    0
+  );
+  will-change: transform;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+/* Readability tint: dark on the login cover, theme background color in the app. */
+.appearance-backdrop::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: #0b0f0d;
+  opacity: var(--appearance-overlay-alpha, 0.4);
+}
+
+.appearance-backdrop.is-app::after {
+  background: var(--bg);
+}
+
+/* ── Application background layering ──────────────────────────────────── */
+
+html[data-app-bg='true'] .app-shell {
+  position: relative;
+  isolation: isolate;
+  background: transparent;
+}
+
+html[data-app-bg='true'] .main {
+  position: relative;
+  z-index: 1;
+  background: transparent;
+}
+
+html[data-app-bg='true'] .sidebar {
+  background: color-mix(in srgb, var(--sidebar) 86%, transparent);
+  -webkit-backdrop-filter: blur(16px) saturate(1.06);
+  backdrop-filter: blur(16px) saturate(1.06);
+}
+
+html[data-app-bg='true'] .topbar {
+  background: color-mix(in srgb, var(--topbar-bg) 80%, transparent);
+  -webkit-backdrop-filter: blur(16px) saturate(1.06);
+  backdrop-filter: blur(16px) saturate(1.06);
+}
+
+/* Page headings stay readable over any image, even with the overlay at 0%. */
+html[data-app-bg='true'] .app-shell .page-head {
+  padding: 10px 14px;
+  margin: 0 -14px 14px;
+  border-radius: var(--radius-card);
+  background: color-mix(in srgb, var(--bg) 78%, transparent);
+  border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+}
+
+/* ── Login wallpaper layering ─────────────────────────────────────────── */
+
+html[data-login-bg='true'] .login-page.identity-login {
+  background: transparent;
+}
+
+html[data-login-bg='true'] .login-page.identity-login .identity-login-main {
+  position: relative;
+  z-index: 1;
+}
+
+html[data-login-bg='true'] .login-page.identity-login .login-box.identity-auth-card {
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.22);
+}
+
+/* ── Appearance dialog ────────────────────────────────────────────────── */
+
+.appearance-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 140;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 5vh 16px 24px;
+  overflow-y: auto;
+  background: var(--backdrop);
+  animation: fade-in 0.16s ease both;
+}
+
+.appearance-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(580px, 100%);
+  max-height: min(88vh, 860px);
+  margin: auto 0;
+  overflow: hidden;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-card);
+  animation: rise-in 0.2s ease both;
+}
+
+.appearance-dialog-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 16px 20px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.appearance-dialog-icon {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  border-radius: var(--radius-control);
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+}
+
+.appearance-dialog-head h2 {
+  flex: 1;
+  min-width: 0;
+  color: var(--ink);
+  font-size: 16px;
+  font-weight: 720;
+  letter-spacing: -0.015em;
+  line-height: 1.4;
+}
+
+.appearance-dialog-close {
+  flex-shrink: 0;
+}
+
+.appearance-dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-height: 0;
+  padding: 16px 20px 20px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.appearance-dialog-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 12px 20px;
+  background: var(--surface-soft);
+  border-top: 1px solid var(--line);
+}
+
+.appearance-foot-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex: 1 1 220px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
+.appearance-save-error {
+  flex: 1 1 160px;
+  min-width: 0;
+  color: var(--tone-danger-fg);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.appearance-readonly-note {
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--surface-soft);
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.appearance-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.appearance-section + .appearance-section {
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+
+.appearance-section-title {
+  color: var(--ink-soft);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1.4;
+}
+
+.appearance-label {
+  color: var(--ink-soft);
+  font-size: 12.5px;
+  font-weight: 650;
+  line-height: 1.45;
+}
+
+.appearance-hint {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.appearance-error {
+  color: var(--tone-danger-fg);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* ── Primary color controls ───────────────────────────────────────────── */
+
+.appearance-color-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.appearance-swatches {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.appearance-swatch {
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  border: 1px solid color-mix(in srgb, var(--ink) 16%, transparent);
+  border-radius: 50%;
+  transition: transform 0.14s ease, box-shadow 0.14s ease;
+}
+
+.appearance-swatch:hover:not(:disabled) {
+  transform: scale(1.08);
+}
+
+.appearance-swatch.is-active {
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent);
+}
+
+.appearance-swatch:disabled {
+  opacity: 0.5;
+}
+
+.appearance-color-picker {
+  width: 34px;
+  height: 34px;
+  padding: 2px;
+  flex-shrink: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  cursor: pointer;
+}
+
+.appearance-color-picker::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+
+.appearance-color-picker::-webkit-color-swatch {
+  border: 0;
+  border-radius: 3px;
+}
+
+.appearance-color-picker::-moz-color-swatch {
+  border: 0;
+  border-radius: 3px;
+}
+
+.appearance-color-picker:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.appearance-hex-input {
+  width: 104px;
+  height: 34px;
+  padding: 0 9px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.appearance-color-reset {
+  margin-left: auto;
+  color: var(--muted);
+}
+
+/* ── Wallpaper fields ─────────────────────────────────────────────────── */
+
+.appearance-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.appearance-field + .appearance-field {
+  margin-top: 6px;
+}
+
+.appearance-preview {
+  position: relative;
+  width: 100%;
+  height: 108px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--surface-tint);
+}
+
+.appearance-preview img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.appearance-preview-failed {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  padding: 0 12px;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
+}
+
+.appearance-preview-tag {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  padding: 2px 7px;
+  border-radius: var(--radius-badge);
+  background: color-mix(in srgb, #0b0f0d 68%, transparent);
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 650;
+  line-height: 1.5;
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+}
+
+.appearance-url-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.appearance-url-input {
+  flex: 1 1 220px;
+  min-width: 0;
+  height: 34px;
+  font-size: 12.5px;
+}
+
+.appearance-upload-button,
+.appearance-clear-button {
+  height: 34px;
+  flex-shrink: 0;
+}
+
+/* ── Background effects ───────────────────────────────────────────────── */
+
+.appearance-range-row {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr) 46px;
+  align-items: center;
+  gap: 10px;
+}
+
+.appearance-range {
+  width: 100%;
+  min-width: 0;
+  height: 20px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.appearance-range:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.appearance-range-value {
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.appearance-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--surface-soft);
+}
+
+.appearance-toggle-copy {
+  min-width: 0;
+}
+
+.appearance-toggle-copy .appearance-hint {
+  margin-top: 2px;
+}
+
+/* ── Responsive ───────────────────────────────────────────────────────── */
+
+@media (max-width: 760px) {
+  .appearance-modal-backdrop {
+    padding: 12px 10px 16px;
+  }
+
+  .appearance-dialog {
+    max-height: calc(100dvh - 24px);
+  }
+}
+
+@media (max-width: 520px) {
+  .appearance-dialog-head {
+    padding: 14px 16px 12px;
+  }
+
+  .appearance-dialog-body {
+    padding: 14px 16px 16px;
+  }
+
+  .appearance-dialog-foot {
+    padding: 12px 16px;
+  }
+
+  .appearance-color-reset {
+    margin-left: 0;
+  }
+
+  .appearance-range-row {
+    grid-template-columns: 64px minmax(0, 1fr) 42px;
+    gap: 8px;
+  }
+
+  .appearance-url-input {
+    flex-basis: 100%;
+  }
+}
+
+/* The extra appearance action needs room on narrow phones; the mode is shown on login. */
+@media (max-width: 430px) {
+  .topbar .mode-pill {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .appearance-backdrop-image {
+    transform: none !important;
+    will-change: auto;
+  }
+
+  .appearance-dialog,
+  .appearance-modal-backdrop {
+    animation: none;
+  }
+
+  .appearance-swatch {
+    transition: none;
+  }
+}

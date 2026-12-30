@@ -35,7 +35,7 @@ import { useChanges } from '../context/ChangesContext';
 import { useToast } from '../context/ToastContext';
 import { useDocumentTitle } from '../components/AppShell';
 import { cx, formatCount, formatDateTime, formatTime, formatUptime, roleLabel } from '../lib/format';
-import { HostHealthDetails, formatBytePair } from '../components/hostHealth';
+import { HostHealthDetails, UNKNOWN_TEXT, formatBytePair } from '../components/hostHealth';
 import { AlertsOpsPanel } from '../components/AlertsOpsPanel';
 import { BackupCliCard } from '../components/BackupCliCard';
 import { BackupManagerPanel } from '../components/BackupManagerPanel';
@@ -81,7 +81,7 @@ const SERVICE_STATUS: Record<SystemData['services'][number]['status'], { label: 
   running: { label: '运行中', tone: 'success' },
   stopped: { label: '已停止', tone: 'neutral' },
   degraded: { label: '降级', tone: 'warning' },
-  unknown: { label: '未知（未观测）', tone: 'info' },
+  unknown: { label: '未知（未知）', tone: 'info' },
 };
 
 function actionTone(action: string, result: AuditLogEntry['result']): string {
@@ -145,7 +145,7 @@ export function SystemPage() {
 
   const data = system.data;
 
-  // Resource bars derived from real host facts. Unknown stays "未采集"/"未启用", never a fabricated 0.
+  // Resource bars derived from real host facts. Unknown stays "未知"/"未启用", never a fabricated 0.
   const resourceRows: { label: string; value: number | null; unit: string; tone: string; detail?: string; display?: string }[] = [];
   if (data) {
     const health = data.health;
@@ -162,7 +162,7 @@ export function SystemPage() {
       value: health.memory ?? null,
       unit: '%',
       tone: 'blue',
-      detail: memoryPair !== '未采集' ? memoryPair : undefined,
+      detail: memoryPair !== UNKNOWN_TEXT ? memoryPair : undefined,
     });
     const swapTotal = health.swapTotalBytes;
     if (swapTotal === 0) {
@@ -174,7 +174,7 @@ export function SystemPage() {
         value: health.swapPercent ?? null,
         unit: '%',
         tone: 'blue',
-        detail: swapPair !== '未采集' ? swapPair : undefined,
+        detail: swapPair !== UNKNOWN_TEXT ? swapPair : undefined,
       });
     }
     const disks = Array.isArray(health.disks) ? health.disks : [];
@@ -186,7 +186,7 @@ export function SystemPage() {
           value: disk.usedPercent ?? null,
           unit: '%',
           tone: 'amber',
-          detail: pair !== '未采集' ? pair : undefined,
+          detail: pair !== UNKNOWN_TEXT ? pair : undefined,
         });
       });
     } else {
@@ -249,7 +249,7 @@ export function SystemPage() {
                     <span className="device-health-time">
                       {data.health.collectedAt !== null && data.health.collectedAt !== undefined
                         ? `采集于 ${formatTime(data.health.collectedAt, true)}`
-                        : data.mode === 'live' ? '未采集主机数据' : '演示数据'}
+                        : data.mode === 'live' ? '未知主机数据' : '演示数据'}
                     </span>
                   </div>
                   {resourceRows.map((metric) => (
@@ -259,7 +259,7 @@ export function SystemPage() {
                         {metric.detail && <em className="device-health-detail">{metric.detail}</em>}
                       </span>
                       <div className="device-health-track"><span className={`tone-${metric.tone}`} style={{ width: `${metric.value === null ? 0 : Math.min(100, Math.max(2, metric.value))}%` }} /></div>
-                      <strong>{metric.display ?? (metric.value === null ? '未采集' : `${metric.value.toFixed(metric.unit === '°C' ? 1 : 0)}${metric.unit}`)}</strong>
+                      <strong>{metric.display ?? (metric.value === null ? '未知' : `${metric.value.toFixed(metric.unit === '°C' ? 1 : 0)}${metric.unit}`)}</strong>
                     </div>
                   ))}
                   {Array.isArray(data.health.errors) && data.health.errors.length > 0 && (

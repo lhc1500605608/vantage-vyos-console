@@ -2,24 +2,45 @@ import type { ReactNode } from 'react';
 import type { EdacHealth, HealthData } from '../../shared/types';
 import { cx, formatBytes, formatCount, formatDateTime, formatNumber } from '../lib/format';
 
-/** Percent text where null/undefined always reads "未采集" — never a fabricated 0. */
+/** User-facing text for a value the collector did not obtain. Never a fabricated zero. */
+export const UNKNOWN_TEXT = '未知';
+
+interface BytePairText {
+  used: string;
+  total: string;
+}
+
+function bytePairText(
+  used: number | null | undefined,
+  total: number | null | undefined,
+  digits = 1,
+): BytePairText | null {
+  if (used === null || used === undefined || total === null || total === undefined) return null;
+  if (!Number.isFinite(used) || !Number.isFinite(total)) return null;
+  return { used: formatBytes(used, digits), total: formatBytes(total, digits) };
+}
+
+/** Percent text where null/undefined always reads "未知" — never a fabricated 0. */
 export function formatPercent(value: number | null | undefined, digits = 0): string {
-  if (value === null || value === undefined || !Number.isFinite(value)) return '未采集';
+  if (value === null || value === undefined || !Number.isFinite(value)) return UNKNOWN_TEXT;
   return `${value.toFixed(digits)}%`;
 }
 
-/** "used / total" byte pair; either side unknown → "未采集". */
+/** "used / total" byte pair; either side unknown → "未知". */
 export function formatBytePair(used: number | null | undefined, total: number | null | undefined, digits = 1): string {
-  if (used === null || used === undefined || total === null || total === undefined) return '未采集';
-  if (!Number.isFinite(used) || !Number.isFinite(total)) return '未采集';
-  return `${formatBytes(used, digits)} / ${formatBytes(total, digits)}`;
+  const pair = bytePairText(used, total, digits);
+  return pair ? `${pair.used} / ${pair.total}` : UNKNOWN_TEXT;
 }
 
-/** EDAC summary; null overall report → "未采集" (hardware without EDAC is not "zero errors"). */
+/** EDAC summary; null overall report → "未知" (hardware without EDAC is not "zero errors"). */
 export function edacSummary(edac: EdacHealth | null | undefined): string {
-  if (!edac) return '未采集';
-  const correctable = edac.correctableErrors === null || edac.correctableErrors === undefined ? '未采集' : formatNumber(edac.correctableErrors);
-  const uncorrectable = edac.uncorrectableErrors === null || edac.uncorrectableErrors === undefined ? '未采集' : formatNumber(edac.uncorrectableErrors);
+  if (!edac) return UNKNOWN_TEXT;
+  const correctable = edac.correctableErrors === null || edac.correctableErrors === undefined
+    ? UNKNOWN_TEXT
+    : formatNumber(edac.correctableErrors);
+  const uncorrectable = edac.uncorrectableErrors === null || edac.uncorrectableErrors === undefined
+    ? UNKNOWN_TEXT
+    : formatNumber(edac.uncorrectableErrors);
   return `可纠正 ${correctable} · 不可纠正 ${uncorrectable}`;
 }
 
@@ -27,64 +48,80 @@ export function edacControllerSummary(edac: EdacHealth | null | undefined): stri
   if (!edac || !Array.isArray(edac.controllers) || edac.controllers.length === 0) return '';
   return edac.controllers
     .map((controller) => {
-      const c = controller.correctableErrors === null || controller.correctableErrors === undefined ? '未采集' : formatCount(controller.correctableErrors);
-      const u = controller.uncorrectableErrors === null || controller.uncorrectableErrors === undefined ? '未采集' : formatCount(controller.uncorrectableErrors);
+      const c = controller.correctableErrors === null || controller.correctableErrors === undefined
+        ? UNKNOWN_TEXT
+        : formatCount(controller.correctableErrors);
+      const u = controller.uncorrectableErrors === null || controller.uncorrectableErrors === undefined
+        ? UNKNOWN_TEXT
+        : formatCount(controller.uncorrectableErrors);
       return `${controller.name || '控制器'} 可纠正 ${c} / 不可纠正 ${u}`;
     })
     .join(' · ');
 }
 
-/** Swap usage text: missing total → "未采集", zero total → "未启用", otherwise used/total (+ %). */
+/** Swap usage text: missing total → "未知", zero total → "未启用", otherwise used/total (+ %). */
 export function swapSummary(health: HealthData): string {
   const total = health.swapTotalBytes;
-  if (total === null || total === undefined) return '未采集';
-  if (!Number.isFinite(total)) return '未采集';
+  if (total === null || total === undefined || !Number.isFinite(total)) return UNKNOWN_TEXT;
   if (total <= 0) return '未启用';
-  const used = health.swapUsedBytes;
-  const pair = formatBytePair(used, total);
-  const percent = health.swapPercent === null || health.swapPercent === undefined ? null : `${health.swapPercent.toFixed(1)}%`;
-  if (pair === '未采集') return percent ? `已用量未采集 · ${percent}` : '已用量未采集';
-  return percent ? `${pair} · ${percent}` : pair;
+  const pair = bytePairText(health.swapUsedBytes, total);
+  const percent = typeof health.swapPercent === 'number' && Number.isFinite(health.swapPercent)
+    ? `${health.swapPercent.toFixed(1)}%`
+    : null;
+  if (!pair) return percent ? `已用量${UNKNOWN_TEXT} · ${percent}` : `已用量${UNKNOWN_TEXT}`;
+  return percent ? `${pair.used} / ${pair.total} · ${percent}` : `${pair.used} / ${pair.total}`;
 }
 
 /** "used / total (pct)" for one disk entry, null-safe. */
 export function diskSummary(disk: { usedBytes?: number | null; totalBytes?: number | null; usedPercent?: number | null }): string {
-  const pair = formatBytePair(disk.usedBytes, disk.totalBytes);
-  const percent = disk.usedPercent === null || disk.usedPercent === undefined ? null : `${disk.usedPercent.toFixed(1)}%`;
-  if (pair === '未采集') return percent ? `用量未采集 · ${percent}` : '未采集';
-  return percent ? `${pair}（${percent}）` : pair;
+  const pair = bytePairText(disk.usedBytes, disk.totalBytes);
+  const percent = typeof disk.usedPercent === 'number' && Number.isFinite(disk.usedPercent)
+    ? `${disk.usedPercent.toFixed(1)}%`
+    : null;
+  if (!pair) return percent ? `用量${UNKNOWN_TEXT} · ${percent}` : UNKNOWN_TEXT;
+  return percent ? `${pair.used} / ${pair.total}（${percent}）` : `${pair.used} / ${pair.total}`;
 }
 
 interface FactRow {
   label: string;
   value: ReactNode;
   mono?: boolean;
+  /** Shown in the compact (overview) variant where headline metrics live in the gauges. */
+  compact?: boolean;
 }
 
 /**
  * Real host facts collected read-only from the kernel (/proc, sysfs, statfs, EDAC).
- * Every unknown value is rendered as "未采集" so missing hardware data never looks like zero.
- * Legacy/demo payloads without the live fields degrade to "未采集" rather than inventing values.
+ * Every unknown value is rendered as "未知" so missing hardware data never looks like zero.
+ * Legacy/demo payloads without the live fields degrade to "未知" rather than inventing values.
  */
 export function HostHealthDetails({ health, compact = false }: { health: HealthData; compact?: boolean }) {
   const rows: FactRow[] = [];
 
   rows.push({
     label: 'CPU 核心',
-    value: health.cpuCores === null || health.cpuCores === undefined ? '未采集' : `${health.cpuCores} 核`,
+    value: health.cpuCores === null || health.cpuCores === undefined ? UNKNOWN_TEXT : `${health.cpuCores} 核`,
     mono: health.cpuCores !== null && health.cpuCores !== undefined,
   });
 
-  const memoryUsed = formatBytePair(health.memoryUsedBytes, health.memoryTotalBytes);
+  const memoryPair = bytePairText(health.memoryUsedBytes, health.memoryTotalBytes);
+  const memoryPercent = health.memory;
   rows.push({
     label: '内存用量',
-    value: memoryUsed === '未采集'
-      ? '未采集'
-      : `${memoryUsed}${health.memory !== null && health.memory !== undefined ? `（${health.memory.toFixed(0)}%）` : ''}`,
-    mono: memoryUsed !== '未采集',
+    value: memoryPair
+      ? `${memoryPair.used} / ${memoryPair.total}${
+        typeof memoryPercent === 'number' && Number.isFinite(memoryPercent) ? `（${memoryPercent.toFixed(0)}%）` : ''
+      }`
+      : UNKNOWN_TEXT,
+    mono: Boolean(memoryPair),
   });
 
-  rows.push({ label: '交换分区', value: swapSummary(health), mono: health.swapTotalBytes !== null && health.swapTotalBytes !== undefined });
+  rows.push({
+    label: '交换分区',
+    value: swapSummary(health),
+    mono: health.swapTotalBytes !== null && health.swapTotalBytes !== undefined,
+    compact: true,
+  });
 
   const disks = Array.isArray(health.disks) ? health.disks : [];
   if (disks.length > 0) {
@@ -93,12 +130,17 @@ export function HostHealthDetails({ health, compact = false }: { health: HealthD
         label: `磁盘 ${disk.path || '分区'}`,
         value: diskSummary(disk),
         mono: true,
+        compact: true,
       });
     });
   } else {
+    const legacyDisk = health.disk;
     rows.push({
       label: '磁盘',
-      value: health.disk === null || health.disk === undefined ? '未采集' : `根分区使用率 ${health.disk.toFixed(0)}%（分区明细未采集）`,
+      value: typeof legacyDisk === 'number' && Number.isFinite(legacyDisk)
+        ? `根分区使用率 ${legacyDisk.toFixed(0)}%（分区明细${UNKNOWN_TEXT}）`
+        : UNKNOWN_TEXT,
+      compact: true,
     });
   }
 
@@ -112,48 +154,52 @@ export function HostHealthDetails({ health, compact = false }: { health: HealthD
     rows.push({
       label: '温度传感器',
       value: `${text}${sorted.length > shown.length ? ` · 另 ${sorted.length - shown.length} 个` : ''}`,
+      compact: true,
     });
   } else {
+    const legacyTemperature = health.temperature;
     rows.push({
       label: '温度传感器',
-      value: health.temperature === null || health.temperature === undefined ? '未采集' : `${health.temperature.toFixed(1)} °C`,
+      value: typeof legacyTemperature === 'number' && Number.isFinite(legacyTemperature)
+        ? `${legacyTemperature.toFixed(1)} °C`
+        : UNKNOWN_TEXT,
+      compact: true,
     });
   }
 
+  const loadValues = Array.isArray(health.load) ? health.load.slice(0, 3) : null;
+  const loadKnown = loadValues !== null
+    && loadValues.length === 3
+    && loadValues.every((value) => Number.isFinite(value));
   rows.push({
     label: '系统负载',
-    value: health.load && health.load.length >= 3
-      ? health.load.slice(0, 3).map((value) => value.toFixed(2)).join(' / ')
-      : '未采集',
-    mono: Boolean(health.load && health.load.length >= 3),
+    value: loadKnown && loadValues ? loadValues.map((value) => value.toFixed(2)).join(' / ') : UNKNOWN_TEXT,
+    mono: loadKnown,
   });
 
-  const edac = edacSummary(health.edac);
-  rows.push({
-    label: '内存纠错（EDAC）',
-    value: edac,
-    mono: edac !== '未采集',
-  });
+  // Unavailable EDAC is expected on hardware without a controller: keep the
+  // full (system page) row as "未知", but do not add a noise row to the compact overview.
+  const edacKnown = health.edac !== null && health.edac !== undefined;
+  if (!compact || edacKnown) {
+    rows.push({
+      label: '内存纠错（EDAC）',
+      value: edacSummary(health.edac),
+      mono: edacKnown,
+      compact: true,
+    });
+  }
   const edacControllers = edacControllerSummary(health.edac);
   if (edacControllers) {
-    rows.push({ label: 'EDAC 控制器', value: edacControllers, mono: true });
+    rows.push({ label: 'EDAC 控制器', value: edacControllers, mono: true, compact: true });
   }
 
   rows.push({
     label: '采集时间',
-    value: health.collectedAt === null || health.collectedAt === undefined ? '未采集' : formatDateTime(health.collectedAt, true),
+    value: health.collectedAt === null || health.collectedAt === undefined ? UNKNOWN_TEXT : formatDateTime(health.collectedAt, true),
     mono: health.collectedAt !== null && health.collectedAt !== undefined,
   });
 
-  // Compact (overview) variant: CPU cores, memory, load and collection time are already
-  // shown around the gauges, so only the extra hardware detail rows are repeated here.
-  const visibleRows = compact
-    ? rows.filter((row) => row.label === '交换分区'
-      || row.label.startsWith('磁盘')
-      || row.label === '温度传感器'
-      || row.label === '内存纠错（EDAC）'
-      || row.label === 'EDAC 控制器')
-    : rows;
+  const visibleRows = compact ? rows.filter((row) => row.compact) : rows;
 
   return (
     <dl className={cx('host-facts', compact && 'host-facts-compact')}>

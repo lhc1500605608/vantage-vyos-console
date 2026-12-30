@@ -138,6 +138,36 @@ func TestRenderOfflineAndErrorAndPrompts(t *testing.T) {
 	}
 }
 
+func TestRenderImportHintAndSecretPrompt(t *testing.T) {
+	st := baseScreen(1)
+	st.DiffFor = ""
+	st.DiffLines = nil
+	all := joined(assertFrame(t, RenderScreen(st)))
+	for _, want := range []string{"Press i to import a backup", "i Import", "Keys: Up/Down Select | d Diff | r Restore | i Import | a Adopt | q Quit"} {
+		if !strings.Contains(all, want) {
+			t.Fatalf("Snapshots view missing import hint %q:\n%s", want, all)
+		}
+	}
+	st.Prompt = PromptSecret
+	st.PromptLabel = "Backup passphrase"
+	st.SecretMask = 5
+	all = joined(assertFrame(t, RenderScreen(st)))
+	for _, want := range []string{"PASSPHRASE (hidden): *****_", "Type passphrase (hidden)", "Keys: Enter Submit | Esc Cancel | Backspace Delete | hidden input"} {
+		if !strings.Contains(all, want) {
+			t.Fatalf("secret prompt missing %q:\n%s", want, all)
+		}
+	}
+	if strings.Contains(all, "CONFIRM:") {
+		t.Fatalf("secret prompt must not render a confirm prompt:\n%s", all)
+	}
+	// Very long hidden input is capped to keep the 80-column frame intact.
+	st.SecretMask = 500
+	all = joined(assertFrame(t, RenderScreen(st)))
+	if !strings.Contains(all, "PASSPHRASE (hidden): "+strings.Repeat("*", 40)+"_") {
+		t.Fatalf("secret mask was not capped:\n%s", all)
+	}
+}
+
 func TestRenderSanitizesNonASCIIAndLongValues(t *testing.T) {
 	st := baseScreen(0)
 	st.Host.Hostname = "路由器-very-long-hostname"

@@ -43,35 +43,39 @@ func (a Action) Decode(v any) error {
 }
 
 const (
-	ActFirewallRuleAdd     = "firewall.rule.add"
-	ActFirewallRuleEdit    = "firewall.rule.edit"
-	ActFirewallRuleToggle  = "firewall.rule.toggle"
-	ActFirewallRuleDelete  = "firewall.rule.delete"
-	ActFirewallDefaultSet  = "firewall.chain.default.set"
-	ActFirewallAliasAdd    = "firewall.alias.add"
-	ActFirewallAliasUpdate = "firewall.alias.update"
-	ActFirewallAliasDelete = "firewall.alias.delete"
-	ActNatRuleAdd          = "nat.rule.add"
-	ActNatRuleToggle       = "nat.rule.toggle"
-	ActNatRuleDelete       = "nat.rule.delete"
-	ActRouteAdd            = "route.add"
-	ActRouteToggle         = "route.toggle"
-	ActRouteDelete         = "route.delete"
-	ActInterfaceDescSet    = "interface.description.set"
-	ActClientBlock         = "client.block"
-	ActClientUnblock       = "client.unblock"
-	ActSecurityBlockSource = "security.block_source"
-	ActSecurityUnblock     = "security.unblock_source"
-	ActDhcpReservationAdd  = "dhcp.reservation.add"
-	ActDhcpReservationDel  = "dhcp.reservation.delete"
-	ActWireGuardPeerAdd    = "wireguard.peer.add"
-	ActWireGuardPeerEdit   = "wireguard.peer.edit"
-	ActWireGuardPeerDelete = "wireguard.peer.delete"
-	ActPPPoeSessionEdit    = "pppoe.session.edit"
-	ActPPPoeSessionCreate  = "pppoe.session.create"
-	ActPPPoeSessionDelete  = "pppoe.session.delete"
-	ActPPPoeAuthSet        = "pppoe.authentication.set"
-	ActPPPoeMTUSet         = "pppoe.mtu.set"
+	ActFirewallRuleAdd          = "firewall.rule.add"
+	ActFirewallRuleEdit         = "firewall.rule.edit"
+	ActFirewallRuleToggle       = "firewall.rule.toggle"
+	ActFirewallRuleDelete       = "firewall.rule.delete"
+	ActFirewallDefaultSet       = "firewall.chain.default.set"
+	ActFirewallAliasAdd         = "firewall.alias.add"
+	ActFirewallAliasUpdate      = "firewall.alias.update"
+	ActFirewallAliasDelete      = "firewall.alias.delete"
+	ActNatRuleAdd               = "nat.rule.add"
+	ActNatRuleToggle            = "nat.rule.toggle"
+	ActNatRuleDelete            = "nat.rule.delete"
+	ActRouteAdd                 = "route.add"
+	ActRouteToggle              = "route.toggle"
+	ActRouteDelete              = "route.delete"
+	ActInterfaceDescSet         = "interface.description.set"
+	ActInterfaceAdminSet        = "interface.admin.set"
+	ActInterfaceVirtualCreate   = "interface.virtual.create"
+	ActInterfaceVirtualDelete   = "interface.virtual.delete"
+	ActInterfaceBridgeMemberSet = "interface.bridge.member.set"
+	ActClientBlock              = "client.block"
+	ActClientUnblock            = "client.unblock"
+	ActSecurityBlockSource      = "security.block_source"
+	ActSecurityUnblock          = "security.unblock_source"
+	ActDhcpReservationAdd       = "dhcp.reservation.add"
+	ActDhcpReservationDel       = "dhcp.reservation.delete"
+	ActWireGuardPeerAdd         = "wireguard.peer.add"
+	ActWireGuardPeerEdit        = "wireguard.peer.edit"
+	ActWireGuardPeerDelete      = "wireguard.peer.delete"
+	ActPPPoeSessionEdit         = "pppoe.session.edit"
+	ActPPPoeSessionCreate       = "pppoe.session.create"
+	ActPPPoeSessionDelete       = "pppoe.session.delete"
+	ActPPPoeAuthSet             = "pppoe.authentication.set"
+	ActPPPoeMTUSet              = "pppoe.mtu.set"
 )
 
 type PPPoeMTUSetPayload struct {
@@ -163,6 +167,34 @@ type InterfaceDescriptionPayload struct {
 	Name        string `json:"name"`
 	Type        string `json:"type"`
 	Description string `json:"description"`
+}
+
+type InterfaceAdminSetPayload struct {
+	Name    string `json:"name"`
+	Type    string `json:"type"`
+	Enabled bool   `json:"enabled"`
+}
+
+// InterfaceVirtualCreatePayload creates a dummy or bridge interface. Members
+// are Ethernet interfaces only; VyOS does not accept dummy as a bridge member.
+type InterfaceVirtualCreatePayload struct {
+	Type        string   `json:"type"`
+	Name        string   `json:"name"`
+	Address     string   `json:"address,omitempty"`
+	Description string   `json:"description,omitempty"`
+	Members     []string `json:"members,omitempty"`
+	Enabled     *bool    `json:"enabled,omitempty"`
+}
+
+type InterfaceVirtualDeletePayload struct {
+	Type string `json:"type"`
+	Name string `json:"name"`
+}
+
+type InterfaceBridgeMemberSetPayload struct {
+	Bridge   string `json:"bridge"`
+	Member   string `json:"member"`
+	Attached bool   `json:"attached"`
 }
 
 type ClientBlockPayload struct {

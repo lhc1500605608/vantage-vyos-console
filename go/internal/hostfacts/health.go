@@ -20,6 +20,7 @@ func (c *Collector) Health(ctx context.Context) Health {
 		Temperatures: []TemperatureReading{},
 		Errors:       []string{},
 	}
+	health.CPU = c.readCPUUsage(&health.Errors)
 	health.Load = c.readLoadAverage(&health.Errors)
 	health.Memory = c.readMemoryInfo(&health.Errors)
 	health.UptimeSeconds = c.readUptime(&health.Errors)
@@ -29,6 +30,151 @@ func (c *Collector) Health(ctx context.Context) Health {
 	health.EDAC = c.readEDAC()
 	health.Services = c.Services(ctx)
 	return health
+}
+
+type cpuSample struct {
+	busy  uint64
+	total uint64
+	cpus  int
+}
+
+// parseProcStat reads the aggregate "cpu" line of /proc/stat and counts the
+// per-CPU lines. Busy time is user+nice+system+irq+softirq+steal; idle and
+// iowait count as non-busy. guest/guest_nice are already included in user and
+// nice by the kernel, so they are not added again.
+func parseProcStat(data string) (cpuSample, bool) {
+	var sample cpuSample
+	haveAggregate := false
+	for _, line := range strings.Split(data, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 || !strings.HasPrefix(fields[0], "cpu") {
+			continue
+		}
+		if name := fields[0]; name != "cpu" {
+			if suffix := strings.TrimPrefix(name, "cpu"); suffix != "" && allDigits(suffix) {
+				sample.cpus++
+			}
+			continue
+		}
+		if len(fields) < 5 {
+			return cpuSample{}, false
+		}
+		var busy uint64
+		for _, index := range [...]int{1, 2, 3, 6, 7, 8} {
+			value, ok := procStatField(fields, index)
+			if !ok || busy > math.MaxUint64-value {
+				return cpuSample{}, false
+			}
+			busy += value
+		}
+		idle, ok := procStatField(fields, 4)
+		if !ok {
+			return cpuSample{}, false
+		}
+		iowait, ok := procStatField(fields, 5)
+		if !ok {
+			return cpuSample{}, false
+		}
+		total := busy
+		for _, value := range [...]uint64{idle, iowait} {
+			if total > math.MaxUint64-value {
+				return cpuSample{}, false
+			}
+			total += value
+		}
+		sample.busy = busy
+		sample.total = total
+		haveAggregate = true
+	}
+	if !haveAggregate {
+		return cpuSample{}, false
+	}
+	return sample, true
+}
+
+func procStatField(fields []string, index int) (uint64, bool) {
+	if index >= len(fields) {
+		return 0, true
+	}
+	value, err := strconv.ParseUint(fields[index], 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return value, true
+}
+
+func allDigits(value string) bool {
+	if value == "" {
+		return false
+	}
+	for _, r := range value {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// readCPUUsage returns overall CPU utilisation from the delta of two
+// /proc/stat samples. The first sample establishes a baseline and returns nil;
+// counter resets, CPU hotplug and malformed counters also return nil instead of
+// a fabricated value. With no jiffy progress the last computed value is reused.
+func (c *Collector) readCPUUsage(errs *[]string) *float64 {
+	data, _, err := readFileLimited(c.fsys, "proc/stat", MaxProcFileBytes)
+	if err != nil {
+		*errs = appendError(*errs, "proc/stat: "+fsErrorText(err))
+		return nil
+	}
+	sample, ok := parseProcStat(string(data))
+	if !ok {
+		*errs = appendError(*errs, "proc/stat: malformed cpu counters")
+		return nil
+	}
+
+	c.cpuMu.Lock()
+	defer c.cpuMu.Unlock()
+	prev := c.cpuPrev
+	if prev == nil {
+		c.cpuPrev = &sample
+		c.cpuLast = nil
+		return nil
+	}
+	// A changed online CPU count (hotplug) or a counter moving backwards
+	// (reset) makes the delta meaningless until a new baseline exists.
+	if sample.cpus != prev.cpus || sample.total < prev.total || sample.busy < prev.busy {
+		c.cpuPrev = &sample
+		c.cpuLast = nil
+		return nil
+	}
+	deltaTotal := sample.total - prev.total
+	deltaBusy := sample.busy - prev.busy
+	if deltaBusy > deltaTotal {
+		// idle/iowait moved backwards; restart the baseline.
+		c.cpuPrev = &sample
+		c.cpuLast = nil
+		return nil
+	}
+	c.cpuPrev = &sample
+	if deltaTotal == 0 {
+		return cloneFloatPtr(c.cpuLast)
+	}
+	percent := float64(deltaBusy) / float64(deltaTotal) * 100
+	if percent < 0 {
+		percent = 0
+	}
+	if percent > 100 {
+		percent = 100
+	}
+	c.cpuLast = &percent
+	return cloneFloatPtr(c.cpuLast)
+}
+
+func cloneFloatPtr(value *float64) *float64 {
+	if value == nil {
+		return nil
+	}
+	cloned := *value
+	return &cloned
 }
 
 func (c *Collector) readLoadAverage(errs *[]string) *LoadAverage {

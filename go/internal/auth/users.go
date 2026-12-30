@@ -16,16 +16,21 @@ var usernameRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{2,31}$`)
 
 // CreateUserInput is POST /api/admin/users. Nil pointer fields were omitted from the JSON body.
 type CreateUserInput struct {
-	Username    string    `json:"username"`
-	DisplayName *string   `json:"displayName"`
-	Password    string    `json:"password"`
-	Role        *string   `json:"role"`
-	Permissions *[]string `json:"permissions"`
+	Username      string    `json:"username"`
+	DisplayName   *string   `json:"displayName"`
+	Email         *string   `json:"email"`
+	AvatarDataURL *string   `json:"avatarDataUrl"`
+	Password      string    `json:"password"`
+	Role          *string   `json:"role"`
+	Permissions   *[]string `json:"permissions"`
 }
 
 type UpdateUserInput struct {
-	Role        *string   `json:"role"`
-	Permissions *[]string `json:"permissions"`
+	DisplayName   *string   `json:"displayName"`
+	Email         *string   `json:"email"`
+	AvatarDataURL *string   `json:"avatarDataUrl"`
+	Role          *string   `json:"role"`
+	Permissions   *[]string `json:"permissions"`
 }
 
 type ResetPasswordInput struct {
@@ -46,15 +51,17 @@ func NewUserService(st *store.Store) *UserService {
 }
 
 type userRow struct {
-	ID           int64
-	Username     string
-	PasswordHash string
-	DisplayName  string
-	Role         model.Role
-	CreatedAt    int64
-	UpdatedAt    sql.NullInt64
-	Enabled      int
-	TotpEnabled  int
+	ID              int64
+	Username        string
+	PasswordHash    string
+	DisplayName     string
+	Email           string
+	AvatarUpdatedAt sql.NullInt64
+	Role            model.Role
+	CreatedAt       int64
+	UpdatedAt       sql.NullInt64
+	Enabled         int
+	TotpEnabled     int
 }
 
 func validateUsername(v string) error {
@@ -120,8 +127,10 @@ func normalizeRequestedPermissions(role model.Role, requested []string) ([]model
 func requireUserRow(q store.TxCapable, id int64) (*userRow, error) {
 	var r userRow
 	var role string
-	err := q.QueryRow("SELECT id, username, password_hash, display_name, role, created_at, updated_at, enabled, totp_enabled FROM users WHERE id = ?", id).
-		Scan(&r.ID, &r.Username, &r.PasswordHash, &r.DisplayName, &role, &r.CreatedAt, &r.UpdatedAt, &r.Enabled, &r.TotpEnabled)
+	err := q.QueryRow(
+		`SELECT u.id, u.username, u.password_hash, u.display_name, u.email, a.updated_at, u.role, u.created_at, u.updated_at, u.enabled, u.totp_enabled
+		 FROM users u LEFT JOIN user_avatars a ON a.user_id = u.id WHERE u.id = ?`, id).
+		Scan(&r.ID, &r.Username, &r.PasswordHash, &r.DisplayName, &r.Email, &r.AvatarUpdatedAt, &role, &r.CreatedAt, &r.UpdatedAt, &r.Enabled, &r.TotpEnabled)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, model.NewAppError(404, "USER_NOT_FOUND", "用户不存在。")
 	}
@@ -178,6 +187,8 @@ func (s *UserService) toManagedUser(row *userRow, now int64) (model.ManagedUser,
 		ID:                     row.ID,
 		Username:               row.Username,
 		DisplayName:            row.DisplayName,
+		Email:                  row.Email,
+		AvatarURL:              avatarURLFor(row.ID, row.AvatarUpdatedAt),
 		Role:                   row.Role,
 		Enabled:                row.Enabled == 1,
 		Permissions:            permissions,
@@ -197,7 +208,9 @@ func (s *UserService) toManagedUser(row *userRow, now int64) (model.ManagedUser,
 
 func (s *UserService) List() ([]model.ManagedUser, error) {
 	now := time.Now().UnixMilli()
-	rows, err := s.DB.Query("SELECT id, username, password_hash, display_name, role, created_at, updated_at, enabled, totp_enabled FROM users ORDER BY id")
+	rows, err := s.DB.Query(
+		`SELECT u.id, u.username, u.password_hash, u.display_name, u.email, a.updated_at, u.role, u.created_at, u.updated_at, u.enabled, u.totp_enabled
+		 FROM users u LEFT JOIN user_avatars a ON a.user_id = u.id ORDER BY u.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -205,7 +218,7 @@ func (s *UserService) List() ([]model.ManagedUser, error) {
 	for rows.Next() {
 		var r userRow
 		var role string
-		if err := rows.Scan(&r.ID, &r.Username, &r.PasswordHash, &r.DisplayName, &role, &r.CreatedAt, &r.UpdatedAt, &r.Enabled, &r.TotpEnabled); err != nil {
+		if err := rows.Scan(&r.ID, &r.Username, &r.PasswordHash, &r.DisplayName, &r.Email, &r.AvatarUpdatedAt, &role, &r.CreatedAt, &r.UpdatedAt, &r.Enabled, &r.TotpEnabled); err != nil {
 			_ = rows.Close()
 			return nil, err
 		}
@@ -248,6 +261,22 @@ func (s *UserService) Create(input CreateUserInput, actor *model.SessionUser) (m
 		}
 		displayName = v
 	}
+	email := ""
+	if input.Email != nil {
+		v, err := validateEmail(*input.Email)
+		if err != nil {
+			return model.ManagedUser{}, err
+		}
+		email = v
+	}
+	var avatar *AvatarImage
+	if input.AvatarDataURL != nil && *input.AvatarDataURL != "" {
+		parsed, err := ParseAvatarDataURL(*input.AvatarDataURL)
+		if err != nil {
+			return model.ManagedUser{}, err
+		}
+		avatar = parsed
+	}
 	if err := validatePassword(input.Password); err != nil {
 		return model.ManagedUser{}, err
 	}
@@ -284,16 +313,22 @@ func (s *UserService) Create(input CreateUserInput, actor *model.SessionUser) (m
 			return err
 		}
 		res, err := tx.Exec(
-			`INSERT INTO users(username, password_hash, display_name, role, created_at, updated_at, enabled)
-			 VALUES(?, ?, ?, ?, ?, ?, 1)`,
-			input.Username, passwordHash, displayName, string(role), now, now,
+			`INSERT INTO users(username, password_hash, display_name, email, role, created_at, updated_at, enabled)
+			 VALUES(?, ?, ?, ?, ?, ?, ?, 1)`,
+			input.Username, passwordHash, displayName, email, string(role), now, now,
 		)
 		if err != nil {
 			return err
 		}
 		userID, _ = res.LastInsertId()
 		grantedBy := actor.ID
-		return writePermissions(tx, userID, effective, &grantedBy, now)
+		if err := writePermissions(tx, userID, effective, &grantedBy, now); err != nil {
+			return err
+		}
+		if avatar != nil {
+			return writeAvatar(tx, userID, avatar, now)
+		}
+		return nil
 	})
 	if err != nil {
 		var appErr *model.AppError
@@ -309,72 +344,98 @@ func (s *UserService) Create(input CreateUserInput, actor *model.SessionUser) (m
 }
 
 func (s *UserService) Update(id int64, input UpdateUserInput, actor *model.SessionUser) (model.ManagedUser, error) {
-	if input.Role == nil && input.Permissions == nil {
-		return model.ManagedUser{}, model.NewAppError(400, "VALIDATION_ERROR", "至少需要提供 role 或 permissions。")
+	roleOrPerms := input.Role != nil || input.Permissions != nil
+	if !roleOrPerms && input.DisplayName == nil && input.Email == nil && input.AvatarDataURL == nil {
+		return model.ManagedUser{}, model.NewAppError(400, "VALIDATION_ERROR", "至少需要提供一个要修改的字段。")
 	}
 	if input.Role != nil && !model.IsRole(*input.Role) {
 		return model.ManagedUser{}, model.NewAppError(400, "VALIDATION_ERROR", "请求参数无效。")
 	}
+	cleanName, cleanEmail, avatar, avatarSet, err := validateProfileFields(input.DisplayName, input.Email, input.AvatarDataURL)
+	if err != nil {
+		return model.ManagedUser{}, err
+	}
 	now := time.Now().UnixMilli()
-	err := store.Tx(s.DB, func(tx *sql.Tx) error {
+	err = store.Tx(s.DB, func(tx *sql.Tx) error {
 		row, err := requireUserRow(tx, id)
 		if err != nil {
 			return err
 		}
 		newRole := row.Role
-		if input.Role != nil {
-			newRole = model.Role(*input.Role)
+		roleChanged := false
+		if roleOrPerms {
+			if input.Role != nil {
+				newRole = model.Role(*input.Role)
+			}
+			roleChanged = newRole != row.Role
+			if roleChanged && row.Role == model.RoleAdmin {
+				if row.Enabled == 1 {
+					n, err := countEnabledAdmins(tx)
+					if err != nil {
+						return err
+					}
+					if n <= 1 {
+						return model.NewAppError(409, "LAST_ADMIN", "不能降级最后一个启用的管理员账号。")
+					}
+				}
+				if id == actor.ID {
+					return model.NewAppError(409, "CANNOT_DEMOTE_SELF", "不能降级当前登录的管理员账号。")
+				}
+			}
 		}
-		roleChanged := newRole != row.Role
-		if roleChanged && row.Role == model.RoleAdmin {
-			if row.Enabled == 1 {
-				n, err := countEnabledAdmins(tx)
+		displayName := row.DisplayName
+		if cleanName != nil {
+			displayName = *cleanName
+		}
+		email := row.Email
+		if cleanEmail != nil {
+			email = *cleanEmail
+		}
+		if _, err := tx.Exec(
+			"UPDATE users SET role = ?, display_name = ?, email = ?, updated_at = ? WHERE id = ?",
+			string(newRole), displayName, email, now, row.ID,
+		); err != nil {
+			return err
+		}
+		if roleOrPerms {
+			var stored []model.Permission
+			if newRole == model.RoleAdmin {
+				if input.Permissions != nil {
+					if _, err := normalizeRequestedPermissions(newRole, *input.Permissions); err != nil {
+						return err
+					}
+				}
+				stored = []model.Permission{}
+			} else if input.Permissions != nil {
+				stored, err = normalizeRequestedPermissions(newRole, *input.Permissions)
 				if err != nil {
 					return err
 				}
-				if n <= 1 {
-					return model.NewAppError(409, "LAST_ADMIN", "不能降级最后一个启用的管理员账号。")
+			} else if roleChanged {
+				defaults := model.DefaultPermissionsForRole(newRole)
+				raw := make([]string, 0, len(defaults))
+				for _, p := range defaults {
+					raw = append(raw, string(p))
 				}
-			}
-			if id == actor.ID {
-				return model.NewAppError(409, "CANNOT_DEMOTE_SELF", "不能降级当前登录的管理员账号。")
-			}
-		}
-		var stored []model.Permission
-		if newRole == model.RoleAdmin {
-			if input.Permissions != nil {
-				if _, err := normalizeRequestedPermissions(newRole, *input.Permissions); err != nil {
+				stored, err = normalizeRequestedPermissions(newRole, raw)
+				if err != nil {
+					return err
+				}
+			} else {
+				stored, err = LoadUserPermissions(tx, row.ID, newRole)
+				if err != nil {
 					return err
 				}
 			}
-			stored = []model.Permission{}
-		} else if input.Permissions != nil {
-			stored, err = normalizeRequestedPermissions(newRole, *input.Permissions)
-			if err != nil {
-				return err
-			}
-		} else if roleChanged {
-			defaults := model.DefaultPermissionsForRole(newRole)
-			raw := make([]string, 0, len(defaults))
-			for _, p := range defaults {
-				raw = append(raw, string(p))
-			}
-			stored, err = normalizeRequestedPermissions(newRole, raw)
-			if err != nil {
-				return err
-			}
-		} else {
-			stored, err = LoadUserPermissions(tx, row.ID, newRole)
-			if err != nil {
+			grantedBy := actor.ID
+			if err := writePermissions(tx, row.ID, stored, &grantedBy, now); err != nil {
 				return err
 			}
 		}
-		if _, err := tx.Exec("UPDATE users SET role = ?, updated_at = ? WHERE id = ?", string(newRole), now, row.ID); err != nil {
-			return err
-		}
-		grantedBy := actor.ID
-		if err := writePermissions(tx, row.ID, stored, &grantedBy, now); err != nil {
-			return err
+		if avatarSet {
+			if err := writeAvatar(tx, row.ID, avatar, now); err != nil {
+				return err
+			}
 		}
 		if roleChanged {
 			return RevokeUserSessions(tx, row.ID)

@@ -231,7 +231,7 @@ func vngbakFiles(t *testing.T, dir string) []string {
 	}
 	names := []string{}
 	for _, entry := range entries {
-		if strings.HasSuffix(entry.Name(), backup.BackupExtension) {
+		if backup.IsManagedBackupName(entry.Name()) {
 			names = append(names, entry.Name())
 		}
 	}
@@ -341,7 +341,7 @@ func TestBackupWebEndToEnd(t *testing.T) {
 	}
 	if !st.Reachable || !st.Supported || !st.Available || !st.Configured || st.Code != "READY" || st.Notice == "" ||
 		st.Retention != 2 || st.RestorePolicy != "cli-only" || st.Limits.DownloadChunkBytes != backup.MaxDownloadChunkBytes ||
-		st.Limits.MaxDownloadBytes != int64(backup.MaxBackupBytes) || st.Entries == nil || len(st.Entries) != 0 || st.LastOperation != nil {
+		st.Limits.MaxDownloadBytes != int64(backup.MaxManagedBackupBytes) || st.Entries == nil || len(st.Entries) != 0 || st.LastOperation != nil || st.WebDAV.Configured || st.WebDAV.Code != backup.WebDAVCodeDisabled {
 		t.Fatalf("initial status: %+v", st)
 	}
 
@@ -444,8 +444,8 @@ func TestBackupWebEndToEnd(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("download 1: %d %s", status, body)
 	}
-	if got := headers.Get("Content-Type"); got != "application/octet-stream" {
-		t.Fatalf("download Content-Type = %q", got)
+	if got := headers.Get("Content-Type"); got != "application/gzip" || !backup.IsArchiveManagedName(run3.Name) {
+		t.Fatalf("download Content-Type = %q for %s, want application/gzip archive", got, run3.Name)
 	}
 	if got := headers.Get("Content-Disposition"); got != `attachment; filename="`+run3.Name+`"` {
 		t.Fatalf("download Content-Disposition = %q", got)
@@ -456,8 +456,8 @@ func TestBackupWebEndToEnd(t *testing.T) {
 	if !bytes.Equal(body, expected3) || len(body) != int(run3.Size) {
 		t.Fatalf("chunked download bytes differ from ciphertext on disk: got %d want %d", len(body), len(expected3))
 	}
-	if !bytes.HasPrefix(body, []byte(backup.FileMagic)) {
-		t.Fatal("download is not a backup envelope")
+	if len(body) < 2 || body[0] != 0x1f || body[1] != 0x8b {
+		t.Fatal("download is not a gzip backup archive")
 	}
 	if bytes.Contains(body, []byte(webTestCanary)) || bytes.Contains(body, []byte(webTestPassphrase)) {
 		t.Fatal("download contains plaintext or passphrase")
@@ -512,7 +512,7 @@ func TestBackupWebEndToEnd(t *testing.T) {
 		if status != tc.wantStatus || errorCode(t, raw) != tc.wantCode {
 			t.Fatalf("GET %s: %d %s", tc.path, status, raw)
 		}
-		if bytes.Contains(raw, []byte(backup.FileMagic)) || bytes.Contains(raw, expected3) {
+		if bytes.Contains(raw, expected3) {
 			t.Fatalf("rejected download %s returned file bytes", tc.path)
 		}
 	}
@@ -523,7 +523,7 @@ func TestBackupWebEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	status, _, raw = app.doResp(t, admin, http.MethodGet, "/api/backups/download/"+foreignName, "", nil)
-	if status != http.StatusNotFound || errorCode(t, raw) != "BACKUP_NOT_FOUND" || bytes.Contains(raw, []byte(backup.FileMagic)) {
+	if status != http.StatusNotFound || errorCode(t, raw) != "BACKUP_NOT_FOUND" || bytes.Contains(raw, expected3) {
 		t.Fatalf("foreign managed-name file: %d %s", status, raw)
 	}
 	_ = os.Remove(filepath.Join(dir, foreignName))
@@ -571,7 +571,7 @@ func TestBackupWebEndToEnd(t *testing.T) {
 		if err := os.Rename(tracked, moved); err == nil {
 			if err := os.Symlink(moved, tracked); err == nil {
 				status, _, raw := app.doResp(t, admin, http.MethodGet, "/api/backups/download/"+run2.Name, "", nil)
-				if status != http.StatusConflict || errorCode(t, raw) != "BACKUP_FILE_UNSAFE" || bytes.Contains(raw, []byte(backup.FileMagic)) {
+				if status != http.StatusConflict || errorCode(t, raw) != "BACKUP_FILE_UNSAFE" || bytes.Contains(raw, expected3) {
 					t.Fatalf("symlinked backup download: %d %s", status, raw)
 				}
 				_ = os.Remove(tracked)
@@ -945,6 +945,160 @@ func TestGuardIPCRestrictedRequests(t *testing.T) {
 		t.Fatalf("rejected IPC requests must not create the backup dir: %v", err)
 	}
 }
+
+func TestBackupWebWebDAVStatusAndUploadFailure(t *testing.T) {
+	store := newGuardStore(t)
+	dir := filepath.Join(t.TempDir(), "backups")
+	const (
+		davUser = "webdav-user-canary"
+		davPass = "webdav-pass-canary"
+		davPath = "/secret-dav-path/files/"
+	)
+	serverStatus := http.StatusCreated
+	var uploaded int
+	var uploadedPath string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		uploaded++
+		uploadedPath = r.URL.Path
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.WriteHeader(serverStatus)
+	}))
+	defer server.Close()
+	settings := backup.LoadWebDAVSettings(func(key string) string {
+		switch key {
+		case backup.EnvWebDAVURL:
+			return server.URL + davPath
+		case backup.EnvWebDAVUsername:
+			return davUser
+		case backup.EnvWebDAVPassword:
+			return davPass
+		}
+		return ""
+	})
+	if !settings.Ready || settings.Config == nil {
+		t.Fatalf("WebDAV settings not ready: %+v", settings)
+	}
+	svc := backup.NewService(backup.ServiceOptions{
+		Dir: dir, Keep: 2, Passphrase: []byte(webTestPassphrase), Source: store, KDF: webTestKDF(), WebDAV: settings,
+	})
+	t.Cleanup(svc.Close)
+	app := startBackupApp(t, startBackupGuardd(t, svc))
+	admin := app.login(t, "admin", "admin")
+
+	assertNoWebDAVLeak := func(t *testing.T, label string, raw []byte) {
+		t.Helper()
+		for _, secret := range []string{davUser, davPass, "secret-dav-path"} {
+			if strings.Contains(string(raw), secret) {
+				t.Fatalf("%s leaked %q: %s", label, secret, raw)
+			}
+		}
+	}
+
+	// Successful run uploads the archive and reports the redacted destination.
+	status, raw := app.doJSON(t, admin, http.MethodPost, "/api/backups/run", "")
+	if status != http.StatusOK {
+		t.Fatalf("run with WebDAV: %d %s", status, raw)
+	}
+	assertNoWebDAVLeak(t, "run summary", raw)
+	var summary backup.RunSummary
+	if err := json.Unmarshal(raw, &summary); err != nil {
+		t.Fatalf("decode run summary: %v", err)
+	}
+	if summary.Container != backup.ContainerArchive || summary.UploadStatus != "ok" || summary.UploadCode != "" || summary.UploadTarget != server.URL || summary.UploadedAt == nil {
+		t.Fatalf("run summary WebDAV fields: %+v", summary)
+	}
+	if uploaded != 1 || uploadedPath != davPath+summary.Name {
+		t.Fatalf("WebDAV upload: count=%d path=%q want %q", uploaded, uploadedPath, davPath+summary.Name)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, summary.Name)); err != nil {
+		t.Fatalf("local archive missing: %v", err)
+	}
+
+	status, raw = app.doRaw(t, admin, http.MethodGet, "/api/backups/status", "", nil)
+	if status != http.StatusOK {
+		t.Fatalf("status with WebDAV: %d %s", status, raw)
+	}
+	assertNoWebDAVLeak(t, "status", raw)
+	var st StatusResponse
+	if err := json.Unmarshal(raw, &st); err != nil {
+		t.Fatalf("decode status: %v", err)
+	}
+	if !st.WebDAV.Configured || st.WebDAV.Target != server.URL || st.WebDAV.Code != backup.WebDAVCodeReady ||
+		st.LastUpload == nil || st.LastUpload.Status != "ok" || st.LastUpload.Name != summary.Name || st.LastUpload.Target != server.URL ||
+		len(st.Entries) != 1 || st.Entries[0].Container != backup.ContainerArchive || st.Entries[0].UploadStatus != "ok" || st.Entries[0].UploadedAt == nil {
+		t.Fatalf("status WebDAV fields: webdav=%+v lastUpload=%+v entries=%+v", st.WebDAV, st.LastUpload, st.Entries)
+	}
+	if st.LastOperation == nil || !st.LastOperation.OK || st.LastOperation.UploadStatus != "ok" || st.LastOperation.Code != "OK" {
+		t.Fatalf("lastOperation with WebDAV: %+v", st.LastOperation)
+	}
+
+	// A failing WebDAV upload still returns the local run summary (HTTP 200),
+	// marks the upload/operation failed and keeps the local archive verifiable.
+	serverStatus = http.StatusUnauthorized
+	status, raw = app.doJSON(t, admin, http.MethodPost, "/api/backups/run", "")
+	if status != http.StatusOK {
+		t.Fatalf("run with failing WebDAV should still return the local summary: %d %s", status, raw)
+	}
+	assertNoWebDAVLeak(t, "failed-upload run summary", raw)
+	var failedSummary backup.RunSummary
+	if err := json.Unmarshal(raw, &failedSummary); err != nil {
+		t.Fatalf("decode failed run summary: %v", err)
+	}
+	if failedSummary.UploadStatus != "failed" || failedSummary.UploadCode != backup.UploadCodeAuth || failedSummary.UploadTarget != server.URL {
+		t.Fatalf("failed-upload run summary: %+v", failedSummary)
+	}
+	localPath := filepath.Join(dir, failedSummary.Name)
+	if _, err := os.Lstat(localPath); err != nil {
+		t.Fatalf("local archive removed after upload failure: %v", err)
+	}
+	if _, err := backup.VerifyFile(localPath, []byte(webTestPassphrase)); err != nil {
+		t.Fatalf("local archive after upload failure does not verify: %v", err)
+	}
+	status, raw = app.doRaw(t, admin, http.MethodGet, "/api/backups/status", "", nil)
+	if status != http.StatusOK {
+		t.Fatalf("status after failed upload: %d %s", status, raw)
+	}
+	assertNoWebDAVLeak(t, "status after failed upload", raw)
+	st = StatusResponse{}
+	if err := json.Unmarshal(raw, &st); err != nil {
+		t.Fatalf("decode status after failed upload: %v", err)
+	}
+	if st.LastOperation == nil || st.LastOperation.OK || st.LastOperation.Code != "UPLOAD_FAILED" || st.LastOperation.UploadCode != backup.UploadCodeAuth {
+		t.Fatalf("lastOperation after failed upload: %+v", st.LastOperation)
+	}
+	if st.LastUpload == nil || st.LastUpload.Status != "failed" || st.LastUpload.Code != backup.UploadCodeAuth || st.LastUpload.Name != failedSummary.Name {
+		t.Fatalf("lastUpload after failed upload: %+v", st.LastUpload)
+	}
+
+	// The run audit marks the failed upload while keeping local backup details.
+	page, err := app.server.AuditTrail().List(1, 200)
+	if err != nil {
+		t.Fatalf("audit list: %v", err)
+	}
+	foundFailedAudit := false
+	for _, item := range page.Items {
+		if item.Action != "backups.run" {
+			continue
+		}
+		detail := ""
+		if item.Detail != nil {
+			detail = *item.Detail
+		}
+		for _, secret := range []string{davUser, davPass, "secret-dav-path", webTestPassphrase, webTestCanary, baseDirForTest(dir)} {
+			if strings.Contains(item.Target, secret) || strings.Contains(detail, secret) {
+				t.Fatalf("run audit leaked %q: target=%q detail=%q", secret, item.Target, detail)
+			}
+		}
+		if item.Result == "failure" && strings.Contains(detail, "WEBDAV_AUTH") && strings.Contains(detail, "本地归档已保留") {
+			foundFailedAudit = true
+		}
+	}
+	if !foundFailedAudit {
+		t.Fatalf("failed WebDAV upload was not audited as failure: %+v", page.Items)
+	}
+}
+
+func baseDirForTest(dir string) string { return filepath.Dir(dir) }
 
 func TestClientDownloadDetectsTampering(t *testing.T) {
 	data := append([]byte(backup.FileMagic), bytes.Repeat([]byte("A"), 40)...)

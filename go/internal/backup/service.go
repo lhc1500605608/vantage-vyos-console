@@ -56,28 +56,53 @@ func (e *DisabledError) Unwrap() error { return ErrServiceDisabled }
 // ManifestEntryView is the non-secret part of one manifest entry shown by the
 // status view. Server paths and fingerprints are deliberately excluded.
 type ManifestEntryView struct {
-	Name          string    `json:"name"`
-	Size          int64     `json:"size"`
-	CreatedAt     time.Time `json:"createdAt"`
-	Snapshot      string    `json:"snapshot"`
-	Hostname      string    `json:"hostname"`
-	FormatVersion int       `json:"formatVersion"`
+	Name          string     `json:"name"`
+	Size          int64      `json:"size"`
+	CreatedAt     time.Time  `json:"createdAt"`
+	Snapshot      string     `json:"snapshot"`
+	Hostname      string     `json:"hostname"`
+	FormatVersion int        `json:"formatVersion"`
+	Container     string     `json:"container"`
+	UploadStatus  string     `json:"uploadStatus,omitempty"`
+	UploadCode    string     `json:"uploadCode,omitempty"`
+	UploadedAt    *time.Time `json:"uploadedAt,omitempty"`
+}
+
+// WebDAVStatus is the redacted WebDAV destination state. It never contains the
+// URL path, username, password or password file path; Target is only
+// scheme://host.
+type WebDAVStatus struct {
+	Configured bool   `json:"configured"`
+	Target     string `json:"target,omitempty"`
+	Code       string `json:"code"`
+	Notice     string `json:"notice,omitempty"`
+}
+
+// UploadView is the most recent recorded WebDAV upload status.
+type UploadView struct {
+	Name   string    `json:"name"`
+	Status string    `json:"status"`
+	Code   string    `json:"code,omitempty"`
+	At     time.Time `json:"at"`
+	Target string    `json:"target,omitempty"`
 }
 
 // OperationView summarizes the most recent run or verify performed by this
 // guardd process. It contains counters and generated names only.
 type OperationView struct {
-	Kind       string    `json:"kind"`
-	StartedAt  time.Time `json:"startedAt"`
-	FinishedAt time.Time `json:"finishedAt"`
-	OK         bool      `json:"ok"`
-	Code       string    `json:"code,omitempty"`
-	Name       string    `json:"name,omitempty"`
-	Size       int64     `json:"size,omitempty"`
-	Kept       int       `json:"kept,omitempty"`
-	Pruned     int       `json:"pruned,omitempty"`
-	Verified   int       `json:"verified,omitempty"`
-	Failed     int       `json:"failed,omitempty"`
+	Kind         string    `json:"kind"`
+	StartedAt    time.Time `json:"startedAt"`
+	FinishedAt   time.Time `json:"finishedAt"`
+	OK           bool      `json:"ok"`
+	Code         string    `json:"code,omitempty"`
+	Name         string    `json:"name,omitempty"`
+	Size         int64     `json:"size,omitempty"`
+	Kept         int       `json:"kept,omitempty"`
+	Pruned       int       `json:"pruned,omitempty"`
+	Verified     int       `json:"verified,omitempty"`
+	Failed       int       `json:"failed,omitempty"`
+	UploadStatus string    `json:"uploadStatus,omitempty"`
+	UploadCode   string    `json:"uploadCode,omitempty"`
 }
 
 // LimitsView publishes the fixed safety bounds the web download path obeys.
@@ -102,19 +127,26 @@ type Status struct {
 	Busy          bool                `json:"busy"`
 	RestorePolicy string              `json:"restorePolicy"`
 	Limits        LimitsView          `json:"limits"`
+	WebDAV        WebDAVStatus        `json:"webdav"`
+	LastUpload    *UploadView         `json:"lastUpload,omitempty"`
 }
 
 // RunSummary is the safe result of one web-triggered backup run. File paths
 // from RunResult are intentionally not exposed.
 type RunSummary struct {
-	Name      string    `json:"name"`
-	Size      int64     `json:"size"`
-	CreatedAt time.Time `json:"createdAt"`
-	Snapshot  string    `json:"snapshot"`
-	Kept      int       `json:"kept"`
-	Pruned    int       `json:"pruned"`
-	Skipped   int       `json:"skipped"`
-	Retention int       `json:"retention"`
+	Name         string     `json:"name"`
+	Size         int64      `json:"size"`
+	CreatedAt    time.Time  `json:"createdAt"`
+	Snapshot     string     `json:"snapshot"`
+	Kept         int        `json:"kept"`
+	Pruned       int        `json:"pruned"`
+	Skipped      int        `json:"skipped"`
+	Retention    int        `json:"retention"`
+	Container    string     `json:"container"`
+	UploadStatus string     `json:"uploadStatus,omitempty"`
+	UploadCode   string     `json:"uploadCode,omitempty"`
+	UploadTarget string     `json:"uploadTarget,omitempty"`
+	UploadedAt   *time.Time `json:"uploadedAt,omitempty"`
 }
 
 // VerifyEntry is one verification outcome. Reason is a static code.
@@ -163,6 +195,11 @@ type ServiceOptions struct {
 	// readable manifest metadata; every operation is refused.
 	DisabledCode   string
 	DisabledNotice string
+	// WebDAV is the parsed root-only WebDAV destination. Zero value disables
+	// uploads. A configured but invalid destination never disables local
+	// backups; it is reported through Status.WebDAV and recorded as a failed
+	// upload on each successful local run.
+	WebDAV WebDAVSettings
 }
 
 // Service is the single entry point for encrypted backup operations performed
@@ -185,6 +222,7 @@ type Service struct {
 	disabledCode string
 	notice       string
 	dirUsable    bool
+	webdav       WebDAVSettings
 
 	opMu    sync.RWMutex
 	stateMu sync.Mutex
@@ -200,6 +238,13 @@ func NewService(opts ServiceOptions) *Service {
 		now:        opts.Now,
 		kdf:        opts.KDF,
 		jobTimeout: opts.JobTimeout,
+		webdav:     opts.WebDAV,
+	}
+	if s.webdav.Code == "" {
+		s.webdav.Code = WebDAVCodeDisabled
+		if s.webdav.Notice == "" {
+			s.webdav.Notice = "未配置 WebDAV。"
+		}
 	}
 	if s.now == nil {
 		s.now = time.Now
@@ -257,7 +302,7 @@ func NewService(opts ServiceOptions) *Service {
 	s.source = opts.Source
 	s.passphrase = append([]byte(nil), opts.Passphrase...)
 	s.disabledCode = ""
-	s.notice = "Encrypted backups are enabled. Backups are created and verified by guardd and downloaded as ciphertext only; restore is available only from the CLI (vantage-ctl backup restore)."
+	s.notice = "加密备份已启用：每次生成单个 .tar.gz，内含加密路由配置，不含 Vantage 数据库。恢复仅限主机 CLI 或离线 TUI（Snapshots → i）。"
 	return s
 }
 
@@ -284,6 +329,7 @@ func (s *Service) Close() {
 	defer s.opMu.Unlock()
 	zeroBytes(s.passphrase)
 	s.passphrase = nil
+	s.webdav.Clear()
 }
 
 func (s *Service) disabledError() error {
@@ -374,10 +420,19 @@ func (s *Service) Status() (Status, error) {
 		RestorePolicy: "cli-only",
 		Busy:          s.isBusy(),
 		Limits: LimitsView{
-			MaxDownloadBytes:   int64(MaxBackupBytes),
+			MaxDownloadBytes:   int64(MaxManagedBackupBytes),
 			DownloadChunkBytes: MaxDownloadChunkBytes,
 			JobTimeoutSeconds:  int(s.jobTimeout / time.Second),
 		},
+		WebDAV: WebDAVStatus{
+			Configured: s.webdav.Configured,
+			Target:     s.webdav.Target,
+			Code:       s.webdav.Code,
+			Notice:     s.webdav.Notice,
+		},
+	}
+	if st.WebDAV.Code == "" {
+		st.WebDAV.Code = WebDAVCodeDisabled
 	}
 	if s.dirUsable {
 		if err := s.requireSafeDir(false); err != nil {
@@ -398,18 +453,37 @@ func (s *Service) Status() (Status, error) {
 				}
 				return entries[i].CreatedAt.After(entries[j].CreatedAt)
 			})
+			latestUploadAt := time.Time{}
 			for i, entry := range entries {
-				if i >= maxStatusEntries {
-					break
+				if entry.UploadStatus != "" && entry.UploadedAt != nil && entry.UploadedAt.After(latestUploadAt) {
+					latestUploadAt = *entry.UploadedAt
+					st.LastUpload = &UploadView{
+						Name:   entry.Name,
+						Status: entry.UploadStatus,
+						Code:   entry.UploadCode,
+						At:     entry.UploadedAt.UTC(),
+						Target: s.webdav.Target,
+					}
 				}
-				st.Entries = append(st.Entries, ManifestEntryView{
+				if i >= maxStatusEntries {
+					continue
+				}
+				view := ManifestEntryView{
 					Name:          entry.Name,
 					Size:          entry.Size,
 					CreatedAt:     entry.CreatedAt.UTC(),
 					Snapshot:      entry.Snapshot,
 					Hostname:      entry.Hostname,
 					FormatVersion: entry.FormatVersion,
-				})
+					Container:     containerFromManagedName(entry.Name),
+					UploadStatus:  entry.UploadStatus,
+					UploadCode:    entry.UploadCode,
+				}
+				if entry.UploadedAt != nil {
+					uploaded := entry.UploadedAt.UTC()
+					view.UploadedAt = &uploaded
+				}
+				st.Entries = append(st.Entries, view)
 			}
 		}
 	}
@@ -455,6 +529,11 @@ func (s *Service) Run(ctx context.Context) (RunSummary, error) {
 	op := OperationView{
 		Kind: "run", StartedAt: started, FinishedAt: s.now().UTC(), OK: true, Code: "OK",
 		Name: result.Name, Size: result.Size, Kept: result.Kept, Pruned: result.Pruned,
+		UploadStatus: result.UploadStatus, UploadCode: result.UploadCode,
+	}
+	if result.UploadStatus == "failed" {
+		op.OK = false
+		op.Code = "UPLOAD_FAILED"
 	}
 	s.recordOperation(op)
 	return result, nil
@@ -464,7 +543,7 @@ func (s *Service) runLocked(ctx context.Context) (RunSummary, error) {
 	if err := s.requireSafeDir(false); err != nil {
 		return RunSummary{}, err
 	}
-	result, err := Run(ctx, RunOptions{
+	runOpts := RunOptions{
 		Store:      s.source,
 		OutputDir:  s.dir,
 		Keep:       s.keep,
@@ -472,7 +551,16 @@ func (s *Service) runLocked(ctx context.Context) (RunSummary, error) {
 		Prune:      true,
 		Now:        s.now,
 		KDF:        s.kdf,
-	})
+	}
+	if s.webdav.Ready && s.webdav.Config != nil {
+		runOpts.WebDAV = s.webdav.Config
+	} else if s.webdav.Configured {
+		runOpts.WebDAVCode = s.webdav.Code
+		if runOpts.WebDAVCode == "" {
+			runOpts.WebDAVCode = UploadCodeConfig
+		}
+	}
+	result, err := Run(ctx, runOpts)
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrRunLocked):
@@ -485,7 +573,7 @@ func (s *Service) runLocked(ctx context.Context) (RunSummary, error) {
 			return RunSummary{}, fmt.Errorf("create encrypted backup: %w", err)
 		}
 	}
-	return RunSummary{
+	summary := RunSummary{
 		Name:      result.Name,
 		Size:      int64(result.Backup.FileBytes),
 		CreatedAt: result.Backup.CreatedAt.UTC(),
@@ -494,7 +582,16 @@ func (s *Service) runLocked(ctx context.Context) (RunSummary, error) {
 		Pruned:    len(result.Pruned),
 		Skipped:   len(result.Skipped),
 		Retention: s.keep,
-	}, nil
+		Container: result.Container,
+	}
+	if result.Upload != nil {
+		summary.UploadStatus = result.Upload.Status
+		summary.UploadCode = result.Upload.Code
+		summary.UploadTarget = result.Upload.Target
+		at := result.Upload.At.UTC()
+		summary.UploadedAt = &at
+	}
+	return summary, nil
 }
 
 func isTimeout(ctx context.Context, err error) bool {
@@ -581,7 +678,7 @@ func (s *Service) verifyLocked(ctx context.Context) (VerifySummary, error) {
 			view.Reason = "not_regular"
 		case info.Size() != entry.Size:
 			view.Reason = "size_mismatch"
-		case info.Size() > int64(MaxBackupBytes):
+		case info.Size() > int64(MaxManagedBackupBytes):
 			view.Reason = "too_large"
 		default:
 			if _, verifyErr := VerifyFile(path, s.passphrase); verifyErr != nil {
@@ -645,7 +742,7 @@ func (s *Service) DownloadChunk(name string, offset int64, length int) (Chunk, e
 	if entry == nil {
 		return Chunk{}, ErrUnknownBackup
 	}
-	if entry.Size <= 0 || entry.Size > int64(MaxBackupBytes) {
+	if entry.Size <= 0 || entry.Size > int64(MaxManagedBackupBytes) {
 		return Chunk{}, ErrUnsafeBackupFile
 	}
 	path := filepath.Join(s.dir, name)
@@ -675,12 +772,19 @@ func (s *Service) DownloadChunk(name string, offset int64, length int) (Chunk, e
 		return Chunk{}, ErrUnsafeBackupFile
 	}
 	size := after.Size()
-	if size <= 0 || size != entry.Size || size > int64(MaxBackupBytes) {
+	if size <= 0 || size != entry.Size || size > int64(MaxManagedBackupBytes) {
 		return Chunk{}, ErrUnsafeBackupFile
 	}
-	magic := make([]byte, len(FileMagic))
-	if _, err := io.ReadFull(io.NewSectionReader(f, 0, int64(len(magic))), magic); err != nil || string(magic) != FileMagic {
-		return Chunk{}, ErrUnsafeBackupFile
+	if containerFromManagedName(name) == ContainerArchive {
+		head := make([]byte, 2)
+		if _, err := io.ReadFull(io.NewSectionReader(f, 0, 2), head); err != nil || head[0] != 0x1f || head[1] != 0x8b {
+			return Chunk{}, ErrUnsafeBackupFile
+		}
+	} else {
+		magic := make([]byte, len(FileMagic))
+		if _, err := io.ReadFull(io.NewSectionReader(f, 0, int64(len(magic))), magic); err != nil || string(magic) != FileMagic {
+			return Chunk{}, ErrUnsafeBackupFile
+		}
 	}
 	if offset >= size {
 		return Chunk{}, ErrInvalidRange

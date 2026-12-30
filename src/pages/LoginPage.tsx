@@ -18,7 +18,9 @@ import {
   UserRound,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useAppearance } from '../context/AppearanceContext';
 import { useToast } from '../context/ToastContext';
+import { AppearanceBackdrop } from '../components/AppearanceBackdrop';
 import { api, ApiRequestError, errorMessage } from '../api';
 import { formatCountdown, roleLabel } from '../lib/format';
 import {
@@ -69,6 +71,7 @@ export function LoginPage() {
     reload,
   } = useAuth();
   const toast = useToast();
+  const { config: appearance } = useAppearance();
   const location = useLocation();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -362,6 +365,7 @@ export function LoginPage() {
 
   return (
     <div className="login-page identity-login">
+      <AppearanceBackdrop image={appearance.loginWallpaper} layer="login" />
       <button type="button" className="identity-theme-toggle" onClick={toggleTheme} aria-label="切换外观主题" title="切换外观主题">
         {theme === 'dark' ? <Sun size={17} aria-hidden="true" /> : <Moon size={17} aria-hidden="true" />}
       </button>

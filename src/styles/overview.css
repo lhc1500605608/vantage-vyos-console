@@ -695,6 +695,28 @@
   font-size: 11px;
 }
 
+.health-fact-note {
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.health-note {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 5px;
+  border-radius: var(--radius-badge);
+  font-family: var(--font-sans);
+  font-size: 9.5px;
+  font-weight: 650;
+  letter-spacing: 0;
+  line-height: 1.5;
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+  vertical-align: 1px;
+}
+
 .health-mini-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -728,6 +750,18 @@
   color: var(--muted);
 }
 
+.health-mini-note {
+  max-width: 100%;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-style: normal;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--muted);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
 .dash-bottom-grid {
   display: grid;
   grid-template-columns: 1.12fr 1fr 1fr;
@@ -745,6 +779,46 @@
   flex-direction: column;
   gap: 1px;
   padding: 10px 12px 12px;
+}
+
+.iface-traffic {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 2px 4px 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--surface-soft);
+}
+
+.iface-traffic-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.iface-traffic-item em {
+  font-style: normal;
+  font-size: 10px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.iface-traffic-item strong {
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.iface-traffic-note {
+  margin-left: auto;
+  font-size: 10px;
+  color: var(--muted);
+  white-space: nowrap;
 }
 
 .iface-compact-row {
@@ -1232,6 +1306,11 @@
 
   .iface-detail-fields {
     gap: 2px 12px;
+  }
+
+  .iface-traffic-note {
+    margin-left: 0;
+    width: 100%;
   }
 
   .policy-chain {

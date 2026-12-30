@@ -167,7 +167,7 @@ func TestBackupRotationCLIEndToEnd(t *testing.T) {
 	backupCount := 0
 	for _, entry := range entries {
 		name := entry.Name()
-		if strings.HasSuffix(name, ".vngbak") {
+		if strings.HasSuffix(name, ".tar.gz") {
 			backupCount++
 		}
 		if name == ".vantage-backup.lock" {
@@ -175,7 +175,7 @@ func TestBackupRotationCLIEndToEnd(t *testing.T) {
 		}
 	}
 	if backupCount != 2 {
-		t.Fatalf("expected 2 retained backups with --keep 2 --prune, got %d (%v)", backupCount, entries)
+		t.Fatalf("expected 2 retained .tar.gz archives with --keep 2 --prune, got %d (%v)", backupCount, entries)
 	}
 	if _, err := os.Stat(filepath.Join(dir, ".vantage-backup-manifest.json")); err != nil {
 		t.Fatalf("manifest missing: %v", err)
@@ -237,7 +237,7 @@ func TestBackupRotationCLIEndToEnd(t *testing.T) {
 	var tamperedPath string
 	entries, _ = os.ReadDir(dir)
 	for _, entry := range entries {
-		if strings.HasSuffix(entry.Name(), ".vngbak") {
+		if strings.HasSuffix(entry.Name(), ".tar.gz") {
 			tamperedPath = filepath.Join(dir, entry.Name())
 			break
 		}
@@ -246,6 +246,7 @@ func TestBackupRotationCLIEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	originalData := append([]byte(nil), data...)
 	data[len(data)-1] ^= 0x01
 	if err := os.WriteFile(tamperedPath, data, 0o600); err != nil {
 		t.Fatal(err)
@@ -255,8 +256,16 @@ func TestBackupRotationCLIEndToEnd(t *testing.T) {
 	if code := run(ctx, []string{"backup", "verify-all", "--output-dir", dir, "--passphrase-file", passFile}, &out, &errOut); code != 1 {
 		t.Fatalf("verify-all tampered exit=%d, want 1", code)
 	}
-	if !strings.Contains(out.String(), "verify-all: ok=1 failed=1 skipped=0") || !strings.Contains(out.String(), "FAILED ") || !strings.Contains(out.String(), "decryption failed") {
+	if !strings.Contains(out.String(), "verify-all: ok=1 failed=1 skipped=0") || !strings.Contains(out.String(), "FAILED ") {
 		t.Fatalf("tampered verify-all output unexpected: %s", out.String())
+	}
+	if strings.Contains(out.String(), cliPassphrase) || strings.Contains(out.String(), cliNativeCanary) || strings.Contains(out.String(), cliNative()) {
+		t.Fatalf("tampered verify-all output leaked secrets: %s", out.String())
+	}
+	// Restore the archive so the following list/verify-all counts stay focused
+	// on the intentionally added candidates.
+	if err := os.WriteFile(tamperedPath, originalData, 0o600); err != nil {
+		t.Fatal(err)
 	}
 
 	// A managed-name garbage file is INVALID for list (exit 1) and FAILED for
@@ -278,7 +287,7 @@ func TestBackupRotationCLIEndToEnd(t *testing.T) {
 	if code := run(ctx, []string{"backup", "verify-all", "--output-dir", dir, "--passphrase-file", passFile}, &out, &errOut); code != 1 {
 		t.Fatalf("verify-all with garbage exit=%d, want 1", code)
 	}
-	if !strings.Contains(out.String(), "verify-all: ok=1 failed=2 skipped=0") {
+	if !strings.Contains(out.String(), "verify-all: ok=2 failed=1 skipped=0") {
 		t.Fatalf("verify-all with garbage unexpected: %s", out.String())
 	}
 	if err := os.Remove(garbagePath); err != nil {
@@ -303,7 +312,7 @@ func TestBackupRotationCLIEndToEnd(t *testing.T) {
 	remaining := 0
 	entries, _ = os.ReadDir(dir)
 	for _, entry := range entries {
-		if strings.HasSuffix(entry.Name(), ".vngbak") {
+		if strings.HasSuffix(entry.Name(), ".tar.gz") {
 			remaining++
 		}
 	}
@@ -358,7 +367,7 @@ func TestBackupRotationCLIEndToEnd(t *testing.T) {
 	entries, _ = os.ReadDir(unprunedDir)
 	count := 0
 	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), "daily-") && strings.HasSuffix(entry.Name(), ".vngbak") {
+		if strings.HasPrefix(entry.Name(), "daily-") && strings.HasSuffix(entry.Name(), ".tar.gz") {
 			count++
 		}
 	}

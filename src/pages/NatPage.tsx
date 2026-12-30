@@ -231,7 +231,7 @@ export function NatPage() {
             </span>
             <span className="sec-stat">
               <span>入站命中</span>
-              <strong>{stats.hits === null ? '未采集' : formatCount(stats.hits)}</strong>
+              <strong>{stats.hits === null ? '未知' : formatCount(stats.hits)}</strong>
             </span>
             {showSourceNat ? (
               <span className="sec-stat">
@@ -330,7 +330,7 @@ export function NatPage() {
                         <td>
                           <div className="hit-cell">
                             <strong>{rule.hits === null ? '—' : formatCount(rule.hits)}</strong>
-                            <span>{rule.bytes === null ? '未采集' : formatBytes(rule.bytes)}</span>
+                            <span>{rule.bytes === null ? '未知' : formatBytes(rule.bytes)}</span>
                           </div>
                         </td>
                         <td><span className="cell-muted">{rule.createdAt ? formatDateTime(rule.createdAt) : '来自运行配置'}</span></td>

@@ -63,6 +63,43 @@ type WolResult struct {
 	Warning    string  `json:"warning"`
 }
 
+// WolTarget mirrors shared/types.ts WolTarget: a persisted, named Wake-on-LAN device.
+type WolTarget struct {
+	ID                int64   `json:"id"`
+	Name              string  `json:"name"`
+	MAC               string  `json:"mac"`
+	Host              *string `json:"host"`
+	Broadcast         *string `json:"broadcast"`
+	Interface         *string `json:"interface"`
+	Note              *string `json:"note"`
+	ClientID          *string `json:"clientId"`
+	ClientName        *string `json:"clientName"`
+	Enabled           bool    `json:"enabled"`
+	LastWakeAt        *int64  `json:"lastWakeAt"`
+	LastWakeOK        *bool   `json:"lastWakeOk"`
+	LastWakeSimulated *bool   `json:"lastWakeSimulated"`
+	LastWakeBytes     *int    `json:"lastWakeBytes"`
+	LastWakeSummary   *string `json:"lastWakeSummary"`
+	CreatedAt         int64   `json:"createdAt"`
+	UpdatedAt         int64   `json:"updatedAt"`
+}
+
+// WolTargetList mirrors shared/types.ts WolTargetList.
+type WolTargetList struct {
+	Targets []WolTarget `json:"targets"`
+}
+
+// WolTargetResponse mirrors shared/types.ts WolTargetResponse.
+type WolTargetResponse struct {
+	Target WolTarget `json:"target"`
+}
+
+// WolTargetWakeResult mirrors shared/types.ts WolTargetWakeResult.
+type WolTargetWakeResult struct {
+	Target WolTarget `json:"target"`
+	Result WolResult `json:"result"`
+}
+
 type TailscaleBackendState string
 
 const (

@@ -128,11 +128,11 @@ function ClientCard({
       <div className="client-ident">
         <div>
           <span>IP 地址</span>
-          <strong className="mono">{client.ip || '未观测'}</strong>
+          <strong className="mono">{client.ip || '未知'}</strong>
         </div>
         <div>
           <span>MAC 地址</span>
-          <strong className="mono">{client.mac || '未观测'}</strong>
+          <strong className="mono">{client.mac || '未知'}</strong>
         </div>
       </div>
 
@@ -470,9 +470,9 @@ export function ClientsPage() {
                   <section className="detail-section">
                     <h4>网络身份</h4>
                     <dl className="detail-list">
-                      <div><dt>主 IP 地址</dt><dd className="mono">{selected.ip || '未观测'}</dd></div>
+                      <div><dt>主 IP 地址</dt><dd className="mono">{selected.ip || '未知'}</dd></div>
                       {selectedIps.length > 1 && <div><dt>全部 IP</dt><dd className="mono">{selectedIps.join(', ')}</dd></div>}
-                      <div><dt>MAC 地址</dt><dd className="mono">{selected.mac || '未观测'}</dd></div>
+                      <div><dt>MAC 地址</dt><dd className="mono">{selected.mac || '未知'}</dd></div>
                       <div><dt>主机名</dt><dd className="mono">{hostnameLabel(selected)}</dd></div>
                       <div><dt>厂商识别</dt><dd>{selected.vendor && selected.vendor.trim() ? selected.vendor : '未识别'}</dd></div>
                       <div><dt>来源</dt><dd>{selectedSources.length > 0 ? selectedSources.map(sourceLabel).join(' + ') : '未提供'}</dd></div>
@@ -564,7 +564,7 @@ export function ClientsPage() {
                 <span>
                   <Activity size={13} /> {liveInventory ? '流量画像来自已采集的流记录，终端身份来自租约与邻居表。' : '流量画像来自已采集的流记录。'}
                 </span>
-                <span><Clock3 size={13} /> 最近观测 {selected.lastSeen > 0 ? `${formatDuration(Date.now() - selected.lastSeen)}前` : '未采集'}</span>
+                <span><Clock3 size={13} /> 最近观测 {selected.lastSeen > 0 ? `${formatDuration(Date.now() - selected.lastSeen)}前` : '未知'}</span>
               </div>
             </div>
           );

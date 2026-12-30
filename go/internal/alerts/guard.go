@@ -338,7 +338,7 @@ func (s *Service) checkGuardStatusLocked(ctx context.Context) error {
 	}
 	eventID := "guard:" + txPart + ":" + observed.State
 	event := s.buildEvent(now, eventID, eventType, severity, title, message, metadata)
-	eligible := s.cfg.Configured() && severityAtLeast(severity, s.cfg.MinSeverity)
+	eligible := s.deliveryAvailable(ctx) && severityAtLeast(severity, s.cfg.MinSeverity)
 	inserted, err := s.enqueueLocked(ctx, event, false)
 	if err != nil {
 		return err

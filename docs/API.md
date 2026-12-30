@@ -13,7 +13,7 @@ Vantage 的 Web 界面本身完全通过本机同源的 `/api` REST 接口工作
 3. 后续请求在 `Cookie` 头携带该会话。浏览器自动携带；脚本需保存 Cookie。
 4. `POST /api/auth/logout` 立即在服务端撤销当前会话。
 
-错误统一为 `{"error":{"code":"…","message":"…","details":…}}`。常见状态：`400 VALIDATION_ERROR`、`401 UNAUTHENTICATED / INVALID_CREDENTIALS`、`403 FORBIDDEN / CSRF_FAILED`、`409` 状态或并发冲突、`413 PAYLOAD_TOO_LARGE`、`415 UNSUPPORTED_MEDIA_TYPE`、`429 LOGIN_THROTTLED / LOGIN_RATE_LIMITED`。
+错误统一为 `{"error":{"code":"…","message":"…","details":…}}`。常见状态：`400 VALIDATION_ERROR`、`401 UNAUTHENTICATED / INVALID_CREDENTIALS / API_KEY_INVALID`、`403 FORBIDDEN / CSRF_FAILED / API_KEY_FORBIDDEN`、`409` 状态或并发冲突、`413 PAYLOAD_TOO_LARGE`、`415 UNSUPPORTED_MEDIA_TYPE`、`429 LOGIN_THROTTLED / LOGIN_RATE_LIMITED / API_KEY_RATE_LIMITED`。机器调用也可使用管理员签发的 API 密钥，见 1.3。
 
 所有 `/api` 响应带 `Cache-Control: no-store`。写操作必须使用 `Content-Type: application/json`（可带 `charset=utf-8`）；带 `Origin` 时必须与当前服务同源。**所有非机器 Bearer 写请求（POST/PUT/DELETE，包括不带 Origin 的脚本）默认必须附加 `X-Vantage-Client: web`**，否则 `403 CSRF_FAILED`；仅显式 `CSRF_REQUIRE_HEADER=false` 可恢复旧 Origin-only 模式。`POST /api/ingest/flows` 在 CSRF 中间件之前以 Bearer 独立鉴权，不需要该头。
 登录后非管理员权限以 `SessionUser.permissions` 返回并每请求从数据库重新加载。`admin` 隐式全部；默认 `operator` 仅 `containers.managed.operate`；`viewer` 默认无附加权限。权限 ID：`containers.managed.operate`、`containers.unmanaged.read`、`containers.unmanaged.logs`、`containers.unmanaged.operate`、`containers.unmanaged.admin`、`compose.yaml.read`、`compose.deploy`、`changes.apply`。角色仍是登录/基础路由边界，不能被权限绕过。
@@ -117,6 +117,37 @@ const state = await (await fetch('/api/changes', { credentials: 'same-origin' })
 - WebAuthn 环境配置：`WEBAUTHN_ENABLED=true`、`WEBAUTHN_RP_NAME=Vantage`、`WEBAUTHN_RP_ID=localhost`、`WEBAUTHN_ORIGINS=http://localhost:8787,...`、`WEBAUTHN_TIMEOUT_MS=60000`。RP ID须匹配浏览器访问主机，本机Passkey请用 `http://localhost:8787`。
 - 主密钥来源环境：`VANTAGE_KEY_PROVIDER=env|file|vault-kv`、`VANTAGE_KEY_FILE` 或 `VAULT_ADDR/VAULT_TOKEN/VAULT_KV_MOUNT/VAULT_KV_PATH/VAULT_KV_FIELD/VAULT_NAMESPACE/VAULT_CA_CERT_FILE/VAULT_TIMEOUT_MS/VAULT_ALLOW_HTTP`。密钥轮换是停服离线CLI，非HTTP接口。
 
+### 1.3 API 密钥（机器调用）
+
+面向脚本、采集器和自动化流程。管理员在「账户安全 → API 密钥」创建和撤销（仅管理员浏览器会话可用）；浏览器 WebUI 仍使用 Cookie 会话。
+
+| 方法与路径 | 权限 | 说明 |
+| --- | --- | --- |
+| `GET /api/auth/api-keys` | 仅管理员浏览器会话 | 返回 `{apiKeys:[{id,name,prefix,role,permissions,createdBy,createdAt,lastUsedAt,expiresAt,revokedAt,status}],maxActive:50}`；`status` 为 `active\|revoked\|expired`；包含已撤销/已过期记录，永不返回明文或哈希 |
+| `POST /api/auth/api-keys` | 仅管理员浏览器会话 | 严格 JSON `{name,role?,permissions?,expiresAt?}`：`name` trim 后 1–40 字符且与有效密钥不重名；`role` 默认 `viewer`，可为 `viewer\|operator\|admin`；`permissions` 省略时使用角色默认权限（viewer 无附加、operator 仅 `containers.managed.operate`、admin 隐式全部），显式提供时按角色可授予矩阵校验并快照保存；`expiresAt` 为毫秒时间戳，须晚于当前且不超过 10 年。201 返回 `{apiKey, token}`，`token` 为 `vnt_` + 43 位 base64url（256 位随机熵），只在此响应中出现一次 |
+| `DELETE /api/auth/api-keys/:id` | 仅管理员浏览器会话 | 立即撤销并返回 `{ok:true,apiKey}`；重复撤销幂等；不存在或非法 ID 返回 404 `API_KEY_NOT_FOUND`；审计 `apikey.revoked` |
+
+**机器请求：** 对 `/api/*` 受保护接口发送 `Authorization: Bearer <token>` 或 `X-API-Key: <token>`（两者同时出现时必须一致，否则 `401 API_KEY_INVALID`）。密钥只拥有创建时快照的角色与权限，`RequireRole` / `RequirePermission` 的角色边界与权限判断与登录用户完全一致：`viewer` 默认只读，`operator` 默认仅托管容器操作，`admin` 可调用管理员接口（下节限制除外）。审计与变更记录的操作人显示为 `API 密钥「名称」`，`actor_id` 记为创建该密钥的管理员；禁用创建者或将其降级为非管理员会立即让其签发的密钥失效，创建者恢复为启用状态的管理员后，未被撤销或过期的密钥恢复有效。
+
+**安全边界：**
+
+- **禁止范围：** `/api/auth/*` 中仅开放 `GET /api/auth/me`（返回 `{user:{username:"api-key:<prefix>",displayName,role,permissions,mfaEnabled:false,mfaEnrollmentRequired:false}}`）；其余账号安全接口（MFA、通行密钥、资料修改等）、`/api/admin/users*` 与 `/api/auth/api-keys*` 对任何角色的 API 密钥都返回 `403 API_KEY_FORBIDDEN`。即使管理员密钥也不能创建/撤销密钥或管理用户；这些操作必须使用管理员浏览器会话。
+- **只按密钥认证：** 带密钥头的受保护 API 请求不会读取或回退到 Cookie 会话。无效、已撤销、已过期或格式错误的密钥直接返回 `401 API_KEY_INVALID`（统一文案，不区分原因、不回显令牌/前缀/哈希，附 `WWW-Authenticate: Bearer error="invalid_token"`）；同一来源 IP 每分钟 20 次失败后返回 `429 API_KEY_RATE_LIMITED` 与 `Retry-After`。
+- **CSRF：** 验证通过的密钥请求无需 `X-Vantage-Client: web`，也不要求 `Content-Type: application/json`（这两项针对 Cookie 会话）；仍拒绝跨站 `Origin`（`403 CSRF_FAILED`），不带 `Origin` 的脚本请求可正常 POST/PUT/DELETE。对 `/api/auth/login*` 携带密钥头不会以密钥登录，登录仍按公开端点的正常密码/MFA 流程处理。
+- **MFA：** API 密钥不适用交互式 MFA 注册策略（`mfaEnrollmentRequired:false`）。用密钥调用 `/api/changes/:id/apply` 时不需要 `totpCode` / `passkeyToken`；`changes.apply` 等高风险权限只应授予可信自动化。
+- **存储与审计：** 明文令牌只存在创建响应与前端面板内存中；SQLite `api_keys` 表只保存 `prefix`（`vnt_` + 8 位随机字符）与 SHA-256 摘要（`token_hash`），无任何列保存明文；审计只记录名称、前缀、角色、权限与有效期，不记录令牌或哈希。`lastUsedAt` 每密钥最多每分钟写一次。有效密钥上限 50 个；含已撤销/已过期记录最多保留 200 行，超出时清理最旧的失效记录（审计历史另行保留）。
+- **公开端点不受影响：** `/api/health`、`/api/meta`、`/api/auth/login*`、`/api/auth/oidc/*`、`/api/ingest/flows` 等公开端点不会解析密钥头；`POST /api/ingest/flows` 的 `Authorization: Bearer <INGEST_TOKEN>` 不会被误当作 Vantage API 密钥。
+
+```powershell
+# 管理员浏览器会话中创建（先按第 1 节登录；写请求需带 X-Vantage-Client）
+$created = Invoke-RestMethod -Uri "$base/api/auth/api-keys" -Method Post -ContentType 'application/json' `
+  -Headers @{ 'X-Vantage-Client' = 'web' } -Body (@{ name = '监控采集'; role = 'viewer' } | ConvertTo-Json) -WebSession $session
+$key = $created.token   # 仅此一次显示，请立即保存
+# 机器调用：无需 Cookie、X-Vantage-Client 或 Content-Type
+Invoke-RestMethod -Uri "$base/api/overview" -Headers @{ Authorization = "Bearer $key" }
+Invoke-RestMethod -Uri "$base/api/interfaces" -Headers @{ 'X-API-Key' = $key }
+```
+
 ## 3. 流量审计、导出与接入
 
 | 方法与路径 | 权限 | 说明 |
@@ -148,6 +179,10 @@ const state = await (await fetch('/api/changes', { credentials: 'same-origin' })
 - `nat.rule.add` / `nat.rule.toggle` / `nat.rule.delete`
 - `route.add` / `route.toggle` / `route.delete`
 - `interface.description.set`
+- `interface.admin.set`：`{"name":"eth1","enabled":true}`（仅 ethernet/dummy/bridge 的启停，写/删 `disable` 叶子）
+- `interface.virtual.create`：`{"type":"dummy|bridge","name":"dum0|br0","address?":"10.10.30.1/24","description?":"…","members?":["eth1"],"enabled?":true}`
+- `interface.virtual.delete`：`{"type":"dummy|bridge","name":"dum0"}`
+- `interface.bridge.member.set`：`{"bridge":"br0","member":"eth1","attached":true}`
 - `security.block_source` / `security.unblock_source`
 - `dhcp.reservation.add` / `dhcp.reservation.delete`
 - `client.block` / `client.unblock`（仅 demo 终端）
@@ -161,6 +196,14 @@ Invoke-RestMethod -Uri "$base/api/changes/$($staged.change.id)/confirm" -Method 
 ```
 
 演示实例可安全试用以上流程；不要对真实生产路由器直接执行未经核对的脚本。`confirmSeconds` 在实时模式向上取整为 VyOS 整数分钟（最低 60 秒）；超时后控制台最多等待 120 秒核对路由器恢复。
+
+### 接口受控配置
+
+- `interface.admin.set` 只接受已存在的 `ethernet`、`dummy`、`bridge` 接口；`enabled:true` 删除 `disable` 叶子（风险 medium，摘要提示会重新执行接口脚本、链路可能抖动），`enabled:false` 写入无值 `disable` 叶子（风险 high，摘要提示流量中断与 guard 自动回滚）。启用已禁用的管理接口允许；禁用管理接口返回 `409 MANAGEMENT_INTERFACE`。
+- 管理路径识别：`VYOS_API_URL` 主机为字面 IP 时，用配置/运行时地址映射到接口，并把管理网桥/聚合的成员一并保护；也可用 `VANTAGE_MANAGEMENT_IPS` / `VANTAGE_MANAGEMENT_INTERFACES` 显式补充（若 API 进程可见，`VANTAGE_GUARD_*` 同名变量亦可）。无法确认管理接口时，`eth0`、所有带配置/运行地址的接口及其网桥/聚合成员按保守策略受保护（`409 INTERFACE_PROTECTED`）；禁用且无地址的接口仍可启用或加入网桥，虚拟接口仍可创建。
+- `interface.virtual.create` 仅支持 `dummy`（`dum0`…`dum9999`）与网桥（`br0`…`br9999`）。可选 IPv4 CIDR（前缀 1–32；拒绝网络/广播/环回/组播/保留首字节地址、管理地址与已占用 IP）和最多 80 字符描述；不提供创建后的在线改址。至少须填写 IPv4 地址、描述或（网桥）成员之一；`enabled:false` 可同时携带这些字段以禁用状态创建。创建虚拟接口风险 medium；带网桥成员时风险 high。
+- 网桥成员仅接受已禁用、无地址、未被用作其他接口源接口（如 PPPoE）、不在其他网桥/聚合中、且无 VLAN 子接口/VRF 的 `ethernet` 接口。VyOS 官方网桥成员类型不包含 dummy，因此 dummy 不能加入网桥。绑定/解绑成员与删除虚拟接口为 high 风险，网桥删除会解除全部成员绑定。
+- 以上动作在暂存（prepare）时基于当前运行配置与运行时观测重新校验；UI 展示的能力/原因字段（`config`、`members`）仅供呈现，不构成服务端授权。应用仍由 guardd 的 commit-confirm 与未确认自动回滚保护。
 
 ### 防火墙对象与高级规则示例
 

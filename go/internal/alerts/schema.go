@@ -45,6 +45,32 @@ CREATE TABLE IF NOT EXISTS alerts_state (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS alerts_channels (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  url_enc TEXT NOT NULL,
+  secret_enc TEXT,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_alerts_channels_name ON alerts_channels(name COLLATE NOCASE);
+
+CREATE TABLE IF NOT EXISTS alerts_delivery_targets (
+  event_id TEXT NOT NULL,
+  channel_id TEXT NOT NULL,
+  channel_name TEXT NOT NULL,
+  status TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT,
+  http_status INTEGER,
+  attempted_at INTEGER,
+  delivered_at INTEGER,
+  next_attempt_at INTEGER,
+  PRIMARY KEY (event_id, channel_id)
+);
+CREATE INDEX IF NOT EXISTS idx_alerts_delivery_targets_pending ON alerts_delivery_targets(status, next_attempt_at);
 `
 
 func ensureSchema(db *sql.DB) error {

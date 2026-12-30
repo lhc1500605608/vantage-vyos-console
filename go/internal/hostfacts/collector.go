@@ -7,6 +7,7 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -63,9 +64,9 @@ type Options struct {
 	CommandTimeout time.Duration
 }
 
-// Collector performs bounded, read-only host fact collection. It is immutable
-// after construction and safe for concurrent use as long as its Runner and FS
-// are.
+// Collector performs bounded, read-only host fact collection. It is safe for
+// concurrent use as long as its Runner and FS are. The only mutable state is
+// the CPU-delta baseline, guarded by cpuMu.
 type Collector struct {
 	runner         Runner
 	fsys           fs.FS
@@ -76,6 +77,10 @@ type Collector struct {
 	systemctlPaths []string
 	leaseFiles     []string
 	serviceUnits   []string
+
+	cpuMu   sync.Mutex
+	cpuPrev *cpuSample
+	cpuLast *float64
 }
 
 // New builds a Collector from opts, filling unset dependencies with safe

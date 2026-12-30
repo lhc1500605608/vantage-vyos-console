@@ -56,6 +56,19 @@ type InterfaceAddress struct {
 	PreferredLifeTimeSeconds *uint64 `json:"preferredLifeTimeSeconds"`
 }
 
+// InterfaceConfigInfo describes which guarded configuration actions the API
+// will currently accept for an interface, plus the reason an action is blocked.
+// Reasons are advisory UI text; the server always re-validates staged changes.
+type InterfaceConfigInfo struct {
+	Management         bool   `json:"management"`
+	Admin              bool   `json:"admin"`
+	AdminReason        string `json:"adminReason,omitempty"`
+	Delete             bool   `json:"delete"`
+	DeleteReason       string `json:"deleteReason,omitempty"`
+	BridgeMember       bool   `json:"bridgeMember"`
+	BridgeMemberReason string `json:"bridgeMemberReason,omitempty"`
+}
+
 // InterfaceInfo is the API shape of a network interface. It embeds the legacy
 // changes.InterfaceInfo fields unchanged (name/type/description/addresses/mac/
 // mtu/speedMbps/adminUp/operStatus/rxBps/txBps/rxBytes/txBytes/rxErrors/
@@ -84,6 +97,10 @@ type InterfaceInfo struct {
 	AddressesSource string `json:"addressesSource"`
 	// ConfiguredAddresses mirrors the VyOS address nodes.
 	ConfiguredAddresses []string `json:"configuredAddresses"`
+	// Members lists configured bridge/bond member interfaces (bridges only).
+	Members []string `json:"members,omitempty"`
+	// Config is the guarded interface write capability summary.
+	Config InterfaceConfigInfo `json:"config"`
 	// RuntimeAddresses are the kernel-assigned addresses (empty when none).
 	RuntimeAddresses []InterfaceAddress `json:"runtimeAddresses"`
 	// ConfiguredMac is the VyOS hw-id/mac node, if configured.
@@ -138,9 +155,10 @@ type EdacHealth struct {
 
 // HealthData is the health block embedded in overview/system. The legacy fields
 // (cpu/memory/disk/temperature/load) keep their JSON names and are null when
-// unobserved. hostfacts does not measure CPU utilisation, so cpu stays null in
-// live mode; memory/disk/temperature/load are derived from real host readings.
-// New fields are nullable/empty when the source was not readable — never 0.
+// unobserved. cpu is hostfacts' /proc/stat delta utilisation (nil on the first
+// sample or after a reset/hotplug); memory/disk/temperature/load are derived
+// from real host readings. New fields are nullable/empty when the source was
+// not readable — never 0.
 type HealthData struct {
 	changes.HealthData
 	CPUCores             *int                 `json:"cpuCores"`

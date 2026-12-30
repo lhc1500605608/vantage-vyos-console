@@ -15,30 +15,35 @@ const (
 	PromptNone    PromptKind = ""
 	PromptInput   PromptKind = "input"
 	PromptConfirm PromptKind = "confirm"
+	// PromptSecret is a masked input for a backup passphrase entered on the
+	// local console. Only the mask length is rendered, never the characters.
+	PromptSecret PromptKind = "secret"
 )
 
 type ScreenState struct {
-	Width        int
-	Height       int
-	View         int
-	Online       bool
-	Direct       bool
-	Clock        string
-	Status       *guard.Status
-	Daemon       *ipc.DaemonInfo
-	Host         HostInfo
-	Overview     ManagementInfo
-	Snapshots    []guard.SnapshotInfo
-	Selected     int
-	DiffFor      string
-	DiffLines    []string
-	DiagTitle    string
-	DiagLines    []string
-	DiagScroll   int
-	Prompt       PromptKind
-	PromptLabel  string
-	PromptHint   string
-	Input        string
+	Width       int
+	Height      int
+	View        int
+	Online      bool
+	Direct      bool
+	Clock       string
+	Status      *guard.Status
+	Daemon      *ipc.DaemonInfo
+	Host        HostInfo
+	Overview    ManagementInfo
+	Snapshots   []guard.SnapshotInfo
+	Selected    int
+	DiffFor     string
+	DiffLines   []string
+	DiagTitle   string
+	DiagLines   []string
+	DiagScroll  int
+	Prompt      PromptKind
+	PromptLabel string
+	PromptHint  string
+	Input       string
+	// SecretMask is the number of hidden characters entered for PromptSecret.
+	SecretMask   int
 	Message      string
 	ErrorMessage string
 }
@@ -287,7 +292,8 @@ func snapshotsViewLines(st ScreenState) []string {
 		remaining = 1
 	}
 	if len(st.DiffLines) == 0 {
-		lines = append(lines, " Press d to load the diff for the selected snapshot.")
+		lines = append(lines, " Press d to load the diff for the selected snapshot.",
+			" Press i to import a backup (.tar.gz or .vngbak) and restore router config.")
 	} else {
 		for i := 0; i < len(st.DiffLines) && i < remaining; i++ {
 			lines = append(lines, " "+st.DiffLines[i])
@@ -396,7 +402,7 @@ func viewHelp(view int) string {
 	case 0:
 		return "Keys: c Confirm | r Rollback | m Adopt | 1-4 Views | q Quit"
 	case 1:
-		return "Keys: Up/Down Select | d Diff | r Restore | a Adopt | 1-4 | q Quit"
+		return "Keys: Up/Down Select | d Diff | r Restore | i Import | a Adopt | q Quit"
 	case 2:
 		return "Keys: e Allow MGMT | x Close | g Guardd | a API | h HTTP | q Quit"
 	default:
@@ -481,6 +487,16 @@ func RenderScreen(st ScreenState) string {
 	} else if st.Prompt == PromptInput {
 		promptLine = fmt.Sprintf("INPUT %s: %s_", st.PromptLabel, st.Input)
 		promptHint = "Type value; Enter submits, Backspace edits, Esc cancels."
+	} else if st.Prompt == PromptSecret {
+		mask := st.SecretMask
+		if mask < 0 {
+			mask = 0
+		}
+		if mask > 40 {
+			mask = 40
+		}
+		promptLine = "PASSPHRASE (hidden): " + strings.Repeat("*", mask) + "_"
+		promptHint = "Type passphrase (hidden); Enter submits, Backspace edits, Esc cancels."
 	}
 	if st.Prompt != PromptNone {
 		lines = append(lines, frameLine(promptLine, width), frameLine(promptHint, width))
@@ -504,6 +520,8 @@ func RenderScreen(st ScreenState) string {
 		help = "Keys: y Confirm action | n or Esc Cancel action"
 	} else if st.Prompt == PromptInput {
 		help = "Keys: Enter Run | Esc Cancel | Backspace Delete | printable ASCII only"
+	} else if st.Prompt == PromptSecret {
+		help = "Keys: Enter Submit | Esc Cancel | Backspace Delete | hidden input"
 	}
 	lines = append(lines, frameLine(help, width), borderLine(width, ""))
 	if len(lines) > height {

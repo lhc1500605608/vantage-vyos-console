@@ -41,16 +41,19 @@ type EmergencyInfo struct {
 // after the running configuration matched the backup fingerprint and the
 // native confirm/save sequence succeeded.
 type RestoreResult struct {
-	File        string        `json:"file"`
-	Version     int           `json:"version"`
-	Snapshot    string        `json:"snapshot"`
-	Fingerprint string        `json:"fingerprint"`
-	Hostname    string        `json:"hostname"`
-	CreatedAt   time.Time     `json:"createdAt"`
-	ConfigBytes int           `json:"configBytes"`
-	Confirmed   bool          `json:"confirmed"`
-	Saved       bool          `json:"saved"`
-	Emergency   EmergencyInfo `json:"emergency"`
+	File             string        `json:"file"`
+	Container        string        `json:"container"`
+	Version          int           `json:"version"`
+	Snapshot         string        `json:"snapshot"`
+	Fingerprint      string        `json:"fingerprint"`
+	Hostname         string        `json:"hostname"`
+	CreatedAt        time.Time     `json:"createdAt"`
+	ConfigBytes      int           `json:"configBytes"`
+	Confirmed        bool          `json:"confirmed"`
+	Saved            bool          `json:"saved"`
+	Emergency        EmergencyInfo `json:"emergency"`
+	DatabaseIncluded bool          `json:"databaseIncluded"`
+	Payloads         []string      `json:"payloads"`
 }
 
 // RestoreOptions configures Restore. Backend, passphrase and file are
@@ -157,11 +160,14 @@ func Restore(ctx context.Context, opts RestoreOptions) (RestoreResult, error) {
 
 	data, err := readBackupFile(opts.File)
 	if err != nil {
-		return RestoreResult{}, fmt.Errorf("%s; nothing was changed", err)
+		return RestoreResult{}, fmt.Errorf("%w; nothing was changed", err)
+	}
+	if err := checkBackupContainerExtension(opts.File, data); err != nil {
+		return RestoreResult{}, fmt.Errorf("%w; nothing was changed", err)
 	}
 	opened, err := openBackupData(data, opts.Passphrase)
 	if err != nil {
-		return RestoreResult{}, fmt.Errorf("%s; nothing was changed", err)
+		return RestoreResult{}, fmt.Errorf("%w; nothing was changed", err)
 	}
 	defer zeroBytes(opened.Config)
 
@@ -242,16 +248,19 @@ func Restore(ctx context.Context, opts RestoreOptions) (RestoreResult, error) {
 
 func (r *restoreRun) result(confirmed, saved bool) RestoreResult {
 	return RestoreResult{
-		File:        r.opts.File,
-		Version:     r.meta.Version,
-		Snapshot:    r.meta.Snapshot,
-		Fingerprint: r.meta.Fingerprint,
-		Hostname:    r.meta.Hostname,
-		CreatedAt:   r.meta.CreatedAt,
-		ConfigBytes: r.meta.ConfigBytes,
-		Confirmed:   confirmed,
-		Saved:       saved,
-		Emergency:   r.emergency,
+		File:             r.opts.File,
+		Container:        r.meta.Container,
+		Version:          r.meta.Version,
+		Snapshot:         r.meta.Snapshot,
+		Fingerprint:      r.meta.Fingerprint,
+		Hostname:         r.meta.Hostname,
+		CreatedAt:        r.meta.CreatedAt,
+		ConfigBytes:      r.meta.ConfigBytes,
+		Confirmed:        confirmed,
+		Saved:            saved,
+		Emergency:        r.emergency,
+		DatabaseIncluded: r.meta.DatabaseIncluded,
+		Payloads:         r.meta.Payloads,
 	}
 }
 

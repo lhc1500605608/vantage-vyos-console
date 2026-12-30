@@ -395,11 +395,16 @@ type ServiceFacts struct {
 	Items []ServiceFact `json:"items"`
 }
 
-// Health is the host health section. Load, Memory, UptimeSeconds, Disks entries
-// and EDAC are nil when unavailable; Temperature readings are empty (and
-// MaxTemperatureCelsius nil) when no sensor could be read.
+// Health is the host health section. CPU, Load, Memory, UptimeSeconds, Disks
+// entries and EDAC are nil when unavailable; Temperature readings are empty
+// (and MaxTemperatureCelsius nil) when no sensor could be read.
 type Health struct {
 	Load *LoadAverage `json:"load,omitempty"`
+	// CPU is overall CPU utilisation in percent (0-100), derived from the delta
+	// of /proc/stat aggregate busy/total jiffies between two collections. It is
+	// nil on the first sample, after a counter reset/CPU hotplug, and when
+	// /proc/stat cannot be read.
+	CPU *float64 `json:"cpu,omitempty"`
 	// CPUCores is the number of CPUs usable by this process (runtime.NumCPU).
 	CPUCores      int                  `json:"cpuCores"`
 	Memory        *MemoryInfo          `json:"memory,omitempty"`

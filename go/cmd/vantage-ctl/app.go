@@ -2,17 +2,21 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"golang.org/x/term"
 
+	"vantage/internal/backup"
 	"vantage/internal/guard"
 	"vantage/internal/ipc"
 	"vantage/internal/rescue"
+	"vantage/internal/vyos"
 )
 
 type tuiApp struct {
@@ -24,6 +28,10 @@ type tuiApp struct {
 	ui            rescue.ScreenState
 	pendingAction string
 	pendingSnap   string
+	secretInput   []byte
+	// importRestore is the restore pipeline used by the Snapshots > Import
+	// action. It defaults to defaultImportRestore and is replaceable in tests.
+	importRestore func(ctx context.Context, file string, passphrase []byte) (backup.RestoreResult, error)
 	quit          bool
 }
 
@@ -37,6 +45,7 @@ func newTUI(ctx context.Context, cfg guard.Config, opts cliOptions) *tuiApp {
 			Host:  rescue.ReadHostInfo(),
 		},
 	}
+	app.importRestore = app.defaultImportRestore
 	if !opts.direct {
 		resp, err := app.client.Call(ctx, ipc.Request{Op: "status"}, 3*time.Second)
 		if err == nil && resp.OK && resp.Status != nil {
@@ -169,10 +178,17 @@ func (a *tuiApp) startInput(label string) {
 	a.ui.Message = ""
 }
 
+func (a *tuiApp) clearSecret() {
+	zeroBytesLocal(a.secretInput)
+	a.secretInput = a.secretInput[:0]
+	a.ui.SecretMask = 0
+}
+
 func (a *tuiApp) cancelPrompt() {
 	a.ui.Prompt = rescue.PromptNone
 	a.ui.PromptLabel = ""
 	a.ui.Input = ""
+	a.clearSecret()
 	a.pendingAction = ""
 	a.pendingSnap = ""
 	a.reportMessage("Action cancelled; nothing was changed.")
@@ -194,6 +210,7 @@ func (a *tuiApp) setView(view int) {
 	a.ui.Prompt = rescue.PromptNone
 	a.ui.PromptLabel = ""
 	a.ui.Input = ""
+	a.clearSecret()
 	a.pendingAction = ""
 	a.pendingSnap = ""
 	a.ui.Message = ""
@@ -267,11 +284,147 @@ func (a *tuiApp) loadDiff(ctx context.Context) {
 	a.reportMessage("Diff loaded for " + diff.SnapshotName + " (target snapshot vs current; secrets redacted).")
 }
 
+// defaultImportRestore runs the same offline restore pipeline as
+// 'vantage-ctl backup restore' (guardd inactive, root, emergency snapshot,
+// LoadCommit -> live fingerprint check -> confirm -> save) for a TUI import.
+func (a *tuiApp) defaultImportRestore(ctx context.Context, file string, passphrase []byte) (backup.RestoreResult, error) {
+	var store *guard.Store
+	var backend vyos.Backend
+	if a.direct != nil {
+		store = a.direct.Store
+		backend = a.direct.Backend
+	}
+	if backend == nil {
+		backend = vyos.NewLinuxBackend("/usr/bin/vbash")
+	}
+	socket := a.cfg.AdminSocket
+	emergencyDir := filepath.Join(filepath.Dir(filepath.Clean(a.cfg.StateDir)), "backup-emergency")
+	return backup.Restore(ctx, backup.RestoreOptions{
+		File:         file,
+		Passphrase:   passphrase,
+		Backend:      backend,
+		Store:        store,
+		RequireRoot:  backupRequireRoot,
+		GuardRunning: func(ctx context.Context) (bool, string, error) { return probeGuarddSocket(ctx, socket) },
+		EmergencyDir: emergencyDir,
+	})
+}
+
+// tuiConfiguredPassphrase resolves a passphrase from --passphrase-file or
+// VANTAGE_BACKUP_PASSPHRASE without reading stdin. It returns have=false when
+// the console must ask for the passphrase with the masked PromptSecret prompt.
+func tuiConfiguredPassphrase(opts cliOptions) (passphrase []byte, have bool, err error) {
+	deps := backupDeps
+	if deps == nil {
+		deps = defaultBackupCLIDeps()
+	}
+	if opts.passphraseFile != "" {
+		if opts.passphraseFile == "-" {
+			return nil, false, errors.New("--passphrase-file - is not available in the TUI; use a passphrase file or VANTAGE_BACKUP_PASSPHRASE")
+		}
+		read, readErr := backup.ReadPassphraseFile(opts.passphraseFile)
+		if readErr != nil {
+			return nil, false, readErr
+		}
+		return read, true, nil
+	}
+	getenv := deps.getenv
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	if raw := getenv(backupPassphraseEnv); raw != "" {
+		candidate := []byte(raw)
+		if validErr := backup.ValidatePassphrase(candidate); validErr != nil {
+			zeroBytesLocal(candidate)
+			return nil, false, fmt.Errorf("%s: %w", backupPassphraseEnv, validErr)
+		}
+		return candidate, true, nil
+	}
+	return nil, false, nil
+}
+
+// startImportPath begins the Snapshots > Import flow. It is only available in
+// offline rescue mode because backup restore requires guardd to be stopped.
+func (a *tuiApp) startImportPath() {
+	if a.online {
+		a.reportError(fmt.Errorf("backup import needs guardd stopped; stop vantage-guardd and start 'vantage-ctl --direct' as root"))
+		return
+	}
+	a.pendingAction = "import-path"
+	a.startInput("Backup file path (.tar.gz or .vngbak)")
+}
+
+// beginImport validates the chosen local backup file header without a
+// passphrase and asks for an explicit second confirmation before any restore.
+func (a *tuiApp) beginImport(rawPath string) {
+	path := strings.TrimSpace(rawPath)
+	if path == "" {
+		a.reportError(fmt.Errorf("backup file path is empty; nothing was changed"))
+		return
+	}
+	if len(path) > 512 || strings.ContainsAny(path, "\x00\r\n") {
+		a.reportError(fmt.Errorf("backup file path is invalid; nothing was changed"))
+		return
+	}
+	info, err := backup.InspectFile(path)
+	if err != nil {
+		a.reportError(fmt.Errorf("backup file rejected: %v; nothing was changed", err))
+		return
+	}
+	// Put the DB boundary first so it stays visible even when the 80-column
+	// confirm line truncates the trailing validated header details.
+	label := fmt.Sprintf("Restore router config only (DB NOT restored) from %s [%s, snapshot %s, host %s]?",
+		filepath.Base(path), info.Container, info.Snapshot, info.Hostname)
+	a.askConfirm(label, "import-backup", path)
+}
+
+// runImport executes the confirmed restore and reports its outcome.
+func (a *tuiApp) runImport(ctx context.Context, file string, passphrase []byte) {
+	a.ui.Prompt = rescue.PromptNone
+	a.ui.PromptLabel = ""
+	if a.importRestore == nil {
+		a.reportError(fmt.Errorf("backup import is unavailable in this build; nothing was changed"))
+		return
+	}
+	if _, err := a.importRestore(ctx, file, passphrase); err != nil {
+		a.reportError(fmt.Errorf("backup import failed: %v", err))
+		a.refresh(ctx)
+		return
+	}
+	a.ui.DiffFor = ""
+	a.ui.DiffLines = nil
+	a.reportMessage("Backup imported: router config restored and saved (DB not restored).")
+	a.refresh(ctx)
+}
+
 func (a *tuiApp) executePending(ctx context.Context, action, snapshot string) {
 	a.ui.Prompt = rescue.PromptNone
 	a.ui.PromptLabel = ""
 	a.pendingAction = ""
 	a.pendingSnap = ""
+	if action == "import-backup" {
+		if a.online {
+			a.reportError(fmt.Errorf("guardd is running; stop vantage-guardd and use 'vantage-ctl --direct' for backup import; nothing was changed"))
+			return
+		}
+		passphrase, have, err := tuiConfiguredPassphrase(a.opts)
+		if err != nil {
+			a.reportError(err)
+			return
+		}
+		if !have {
+			a.pendingAction = "import-backup"
+			a.pendingSnap = snapshot
+			a.clearSecret()
+			a.ui.Prompt = rescue.PromptSecret
+			a.ui.PromptLabel = "Backup passphrase"
+			a.ui.Message = ""
+			return
+		}
+		a.runImport(ctx, snapshot, passphrase)
+		zeroBytesLocal(passphrase)
+		return
+	}
 	if action == "restart-service:vantage-guardd" && a.online {
 		a.reportMessage("Restart requested for vantage-guardd; the console will continue in OFFLINE RESCUE mode while it restarts.")
 	} else if action == "restart-service:vyos-http-api" && a.online {
@@ -450,6 +603,40 @@ func (a *tuiApp) handlePromptKey(ctx context.Context, key keyEvent) {
 		}
 		return
 	}
+	if a.ui.Prompt == rescue.PromptSecret {
+		switch key.kind {
+		case keyEsc:
+			a.cancelPrompt()
+		case keyCtrlC:
+			a.clearSecret()
+			a.quit = true
+		case keyEnter:
+			passphrase := append([]byte(nil), a.secretInput...)
+			action := a.pendingAction
+			file := a.pendingSnap
+			a.clearSecret()
+			a.ui.Prompt = rescue.PromptNone
+			a.ui.PromptLabel = ""
+			a.pendingAction = ""
+			a.pendingSnap = ""
+			a.ui.ErrorMessage = ""
+			if action == "import-backup" {
+				a.runImport(ctx, file, passphrase)
+			}
+			zeroBytesLocal(passphrase)
+		case keyBackspace:
+			if len(a.secretInput) > 0 {
+				a.secretInput = a.secretInput[:len(a.secretInput)-1]
+				a.ui.SecretMask = len(a.secretInput)
+			}
+		case keyChar:
+			if len(a.secretInput) < backup.MaxPassphraseBytes && key.ch >= 0x20 && key.ch <= 0x7e {
+				a.secretInput = append(a.secretInput, key.ch)
+				a.ui.SecretMask = len(a.secretInput)
+			}
+		}
+		return
+	}
 	switch key.kind {
 	case keyEsc, keyCtrlC:
 		if key.kind == keyCtrlC {
@@ -464,8 +651,11 @@ func (a *tuiApp) handlePromptKey(ctx context.Context, key keyEvent) {
 		a.ui.PromptLabel = ""
 		a.ui.Input = ""
 		a.pendingAction = ""
+		a.pendingSnap = ""
 		a.ui.ErrorMessage = ""
-		if action == "input:routes" {
+		if action == "import-path" {
+			a.beginImport(input)
+		} else if action == "input:routes" {
 			a.runDiagLocal("routes")
 		} else if action == "input:listen" {
 			a.runDiagLocal("listen")
@@ -477,7 +667,11 @@ func (a *tuiApp) handlePromptKey(ctx context.Context, key keyEvent) {
 			a.ui.Input = a.ui.Input[:len(a.ui.Input)-1]
 		}
 	case keyChar:
-		if key.ch >= 0x20 && key.ch <= 0x7e && len(a.ui.Input) < 128 {
+		limit := 128
+		if a.pendingAction == "import-path" {
+			limit = 512
+		}
+		if key.ch >= 0x20 && key.ch <= 0x7e && len(a.ui.Input) < limit {
 			a.ui.Input += string(key.ch)
 		}
 	}
@@ -557,6 +751,8 @@ func (a *tuiApp) handleKey(ctx context.Context, key keyEvent) {
 		switch ch {
 		case 'd':
 			a.loadDiff(ctx)
+		case 'i':
+			a.startImportPath()
 		case 'r':
 			if len(a.ui.Snapshots) == 0 {
 				a.reportError(fmt.Errorf("no LKG snapshot is available to restore"))

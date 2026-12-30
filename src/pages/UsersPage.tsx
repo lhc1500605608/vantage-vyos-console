@@ -29,7 +29,8 @@ import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { useApi } from '../hooks/useApi';
 import { useDocumentTitle } from '../components/AppShell';
-import { cx, formatDateTime, initials } from '../lib/format';
+import { AvatarBadge, AvatarPicker, avatarPreviewUrl, type AvatarChange } from '../components/AvatarPicker';
+import { cx, formatDateTime } from '../lib/format';
 import {
   PERMISSIONS,
   defaultPermissionsForRole,
@@ -115,6 +116,14 @@ const ROLE_META: Record<Role, RoleInfo> = {
 };
 
 const ROLE_ORDER: readonly Role[] = ['viewer', 'operator', 'admin'];
+
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function emailError(value: string): string | null {
+  if (!value) return null;
+  if (value.length > 254 || !EMAIL_PATTERN.test(value)) return '邮箱地址格式无效。';
+  return null;
+}
 
 function isDefaultForRole(role: Role, permission: Permission): boolean {
   return role === 'admin' || defaultPermissionsForRole(role).includes(permission);
@@ -224,7 +233,7 @@ function PermissionPicker({
 
 export function UsersPage() {
   useDocumentTitle('用户与权限');
-  const { user, logout } = useAuth();
+  const { user, logout, refreshUser } = useAuth();
   const toast = useToast();
   const admin = user?.role === 'admin';
   const { data, error, loading, refreshing, refetch, setData } = useApi<{ users: ManagedUser[] }>('/admin/users', {
@@ -234,6 +243,8 @@ export function UsersPage() {
   const [createOpen, setCreateOpen] = useState(false);
   const [createUsername, setCreateUsername] = useState('');
   const [createDisplayName, setCreateDisplayName] = useState('');
+  const [createEmail, setCreateEmail] = useState('');
+  const [createAvatar, setCreateAvatar] = useState<AvatarChange>(null);
   const [createPassword, setCreatePassword] = useState('');
   const [createRole, setCreateRole] = useState<Role>('viewer');
   const [createSelected, setCreateSelected] = useState<Set<Permission>>(() => initialSelection('viewer'));
@@ -244,6 +255,9 @@ export function UsersPage() {
   const [editTarget, setEditTarget] = useState<ManagedUser | null>(null);
   const [editRole, setEditRole] = useState<Role>('viewer');
   const [editSelected, setEditSelected] = useState<Set<Permission>>(() => initialSelection('viewer'));
+  const [editDisplayName, setEditDisplayName] = useState('');
+  const [editEmail, setEditEmail] = useState('');
+  const [editAvatar, setEditAvatar] = useState<AvatarChange>(null);
   const [editError, setEditError] = useState<string | null>(null);
   const [editBusy, setEditBusy] = useState(false);
   const editBusyRef = useRef(false);
@@ -281,6 +295,8 @@ export function UsersPage() {
     if (!admin) return;
     setCreateUsername('');
     setCreateDisplayName('');
+    setCreateEmail('');
+    setCreateAvatar(null);
     setCreatePassword('');
     setCreateRole('viewer');
     setCreateSelected(initialSelection('viewer'));
@@ -291,6 +307,8 @@ export function UsersPage() {
   const closeCreate = () => {
     if (createBusyRef.current) return;
     setCreateOpen(false);
+    setCreateEmail('');
+    setCreateAvatar(null);
     setCreatePassword('');
     setCreateError(null);
   };
@@ -317,6 +335,7 @@ export function UsersPage() {
     if (!admin || createBusyRef.current) return;
     const username = createUsername.trim();
     const displayName = createDisplayName.trim() || username;
+    const email = createEmail.trim();
     if (!username) {
       setCreateError('请填写用户名。');
       return;
@@ -325,8 +344,13 @@ export function UsersPage() {
       setCreateError('用户名为 3–32 个字符，以字母或数字开头，可含字母、数字、_ . -。');
       return;
     }
-    if (displayName.length > 64) {
+    if ([...displayName].length > 64) {
       setCreateError('显示名称不能超过 64 个字符。');
+      return;
+    }
+    const mailError = emailError(email);
+    if (mailError) {
+      setCreateError(mailError);
       return;
     }
     if (createPassword.length < 12) {
@@ -346,6 +370,8 @@ export function UsersPage() {
         body: {
           username,
           displayName,
+          email,
+          ...(createAvatar?.kind === 'set' ? { avatarDataUrl: createAvatar.dataUrl } : {}),
           password: createPassword,
           role: createRole,
           permissions: effectiveSelection(createRole, createSelected),
@@ -357,6 +383,8 @@ export function UsersPage() {
       setCreateOpen(false);
       setCreateUsername('');
       setCreateDisplayName('');
+      setCreateEmail('');
+      setCreateAvatar(null);
       setCreatePassword('');
       setCreateError(null);
       toast.success(`已创建${ROLE_META[created.role].label}账号“${created.username}”。`, '用户创建成功');
@@ -376,12 +404,18 @@ export function UsersPage() {
     setEditTarget(target);
     setEditRole(target.role);
     setEditSelected(initialSelection(target.role, target.permissions));
+    setEditDisplayName(target.displayName);
+    setEditEmail(target.email ?? '');
+    setEditAvatar(null);
     setEditError(null);
   };
 
   const closeEdit = () => {
     if (editBusyRef.current) return;
     setEditTarget(null);
+    setEditDisplayName('');
+    setEditEmail('');
+    setEditAvatar(null);
     setEditError(null);
   };
 
@@ -407,16 +441,41 @@ export function UsersPage() {
     event.preventDefault();
     const target = editTarget;
     if (!admin || !target || editBusyRef.current) return;
+    const displayName = editDisplayName.trim();
+    const email = editEmail.trim();
+    if (!displayName) {
+      setEditError('请填写显示名称。');
+      return;
+    }
+    if ([...displayName].length > 64) {
+      setEditError('显示名称不能超过 64 个字符。');
+      return;
+    }
+    const mailError = emailError(email);
+    if (mailError) {
+      setEditError(mailError);
+      return;
+    }
     editBusyRef.current = true;
     setEditBusy(true);
     setEditError(null);
     try {
       const updated = await api<ManagedUser>(`/admin/users/${target.id}/permissions`, {
         method: 'PUT',
-        body: { role: editRole, permissions: effectiveSelection(editRole, editSelected) },
+        body: {
+          role: editRole,
+          permissions: effectiveSelection(editRole, editSelected),
+          displayName,
+          email,
+          ...(editAvatar?.kind === 'set'
+            ? { avatarDataUrl: editAvatar.dataUrl }
+            : editAvatar?.kind === 'remove' ? { avatarDataUrl: '' } : {}),
+        },
       });
       applyUser(updated);
       setEditTarget(null);
+      setEditAvatar(null);
+      if (updated.id === user?.id) await refreshUser().catch(() => undefined);
       const roleChanged = updated.role !== target.role;
       const permissionSummary = updated.role === 'admin'
         ? '全部权限'
@@ -424,14 +483,14 @@ export function UsersPage() {
       toast.success(
         roleChanged
           ? `已将“${updated.username}”调整为${ROLE_META[updated.role].label}，当前有效权限：${permissionSummary}。`
-          : `已更新“${updated.username}”的权限：${permissionSummary}。`,
-        '授权已更新',
+          : `已更新“${updated.username}”的资料与权限：${permissionSummary}。`,
+        roleChanged ? '授权已更新' : '用户已更新',
       );
       refetch();
     } catch (err) {
       const message = errorMessage(err);
       setEditError(message);
-      toast.error(message, '更新授权失败');
+      toast.error(message, '更新用户失败');
     } finally {
       editBusyRef.current = false;
       setEditBusy(false);
@@ -672,7 +731,7 @@ export function UsersPage() {
                       data-role={item.role}
                     >
                       <header className="user-card-head">
-                        <span className={cx('user-avatar', `role-${item.role}`)} aria-hidden="true">{initials(item.displayName || item.username)}</span>
+                        <AvatarBadge name={item.displayName || item.username} url={item.avatarUrl} className={cx('user-avatar', `role-${item.role}`)} />
                         <div className="user-card-title">
                           <div className="user-name-row">
                             <h3 title={item.displayName}>{item.displayName}</h3>
@@ -829,6 +888,35 @@ export function UsersPage() {
             </label>
           </div>
 
+          <div className="form-grid">
+            <label className="field">
+              <span className="field-label"><span>邮箱</span><code className="user-field-key mono">可选</code></span>
+              <input
+                id="user-create-email"
+                className="input"
+                type="email"
+                value={createEmail}
+                onChange={(event) => { setCreateEmail(event.target.value); if (createError) setCreateError(null); }}
+                placeholder="name@example.com"
+                maxLength={254}
+                autoComplete="off"
+                spellCheck={false}
+                disabled={createBusy}
+              />
+              <span className="field-hint">仅用于资料展示，不用于登录。</span>
+            </label>
+            <div className="field">
+              <span className="field-label"><span>头像</span><code className="user-field-key mono">可选</code></span>
+              <AvatarPicker
+                name={createDisplayName.trim() || createUsername.trim() || '新用户'}
+                change={createAvatar}
+                onChange={(next) => { setCreateAvatar(next); if (createError) setCreateError(null); }}
+                disabled={createBusy}
+                small
+              />
+            </div>
+          </div>
+
           <label className="field">
             <span className="field-label"><span>初始密码 <em>*</em></span><code className="user-field-key mono">password</code></span>
             <input
@@ -890,7 +978,7 @@ export function UsersPage() {
         open={Boolean(editTarget)}
         onClose={closeEdit}
         title={editTarget ? `编辑用户 · ${editTarget.displayName}` : '编辑用户'}
-        subtitle={editTarget ? `@${editTarget.username} · 调整角色与权限，保存后立即生效。` : undefined}
+        subtitle={editTarget ? `@${editTarget.username} · 修改资料、角色与权限，保存后立即生效。` : undefined}
         icon={<UserCog size={20} />}
         size="lg"
         closeDisabled={editBusy}
@@ -899,7 +987,7 @@ export function UsersPage() {
             <button type="button" className="btn btn-secondary" onClick={closeEdit} disabled={editBusy}>取消</button>
             <button type="submit" form="user-edit-form" className="btn btn-primary" disabled={editBusy}>
               {editBusy ? <Spinner size={15} /> : <ShieldCheck size={15} />}
-              {editBusy ? '正在保存…' : '保存权限与角色'}
+              {editBusy ? '正在保存…' : '保存修改'}
             </button>
           </>
         }
@@ -907,12 +995,60 @@ export function UsersPage() {
         {editTarget && (
           <form id="user-edit-form" className="form-stack user-form" onSubmit={(event) => void handleEditSubmit(event)} noValidate>
             <div className="user-edit-summary">
-              <span className={cx('user-avatar is-small', `role-${editTarget.role}`)} aria-hidden="true">{initials(editTarget.displayName || editTarget.username)}</span>
+              <AvatarBadge
+                name={editDisplayName.trim() || editTarget.username}
+                url={avatarPreviewUrl(editTarget.avatarUrl, editAvatar)}
+                className={cx('user-avatar is-small', `role-${editTarget.role}`)}
+              />
               <div>
-                <strong>{editTarget.displayName}</strong>
+                <strong>{editDisplayName.trim() || editTarget.displayName}</strong>
                 <span className="mono">@{editTarget.username} · ID {editTarget.id}</span>
               </div>
               <Badge tone={editTarget.enabled ? 'success' : 'danger'} dot>{editTarget.enabled ? '已启用' : '已停用'}</Badge>
+            </div>
+
+            <div className="form-grid">
+              <label className="field">
+                <span className="field-label"><span>显示名称 <em>*</em></span><code className="user-field-key mono">displayName</code></span>
+                <input
+                  id="user-edit-display-name"
+                  className="input"
+                  value={editDisplayName}
+                  onChange={(event) => { setEditDisplayName(event.target.value); if (editError) setEditError(null); }}
+                  placeholder="显示名称"
+                  maxLength={64}
+                  autoComplete="off"
+                  disabled={editBusy}
+                />
+                <span className="field-hint">最长 64 个字符。</span>
+              </label>
+              <label className="field">
+                <span className="field-label"><span>邮箱</span><code className="user-field-key mono">可选</code></span>
+                <input
+                  id="user-edit-email"
+                  className="input"
+                  type="email"
+                  value={editEmail}
+                  onChange={(event) => { setEditEmail(event.target.value); if (editError) setEditError(null); }}
+                  placeholder="name@example.com"
+                  maxLength={254}
+                  autoComplete="off"
+                  spellCheck={false}
+                  disabled={editBusy}
+                />
+                <span className="field-hint">留空表示不设置邮箱。</span>
+              </label>
+            </div>
+
+            <div className="field">
+              <span className="field-label"><span>头像</span><code className="user-field-key mono">可选</code></span>
+              <AvatarPicker
+                name={editDisplayName.trim() || editTarget.username}
+                currentUrl={editTarget.avatarUrl}
+                change={editAvatar}
+                onChange={(next) => { setEditAvatar(next); if (editError) setEditError(null); }}
+                disabled={editBusy}
+              />
             </div>
 
             <label className="field">

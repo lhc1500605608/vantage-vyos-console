@@ -1,0 +1,742 @@
+/* API keys panel — flat, self-contained styles so the panel can sit on any admin surface. */
+
+.api-keys-panel {
+  --ak-surface: var(--surface, #ffffff);
+  --ak-surface-soft: var(--surface-soft, #fafaf8);
+  --ak-surface-muted: var(--surface-tint, #f1f3f0);
+  --ak-text: var(--ink, #202421);
+  --ak-text-soft: var(--ink-soft, #3d443f);
+  --ak-muted: var(--muted, #5f6861);
+  --ak-border: var(--line, #e4e6e2);
+  --ak-border-strong: var(--line-strong, #d3d7d1);
+  --ak-brand: var(--accent, #3f6b5b);
+  --ak-brand-strong: var(--accent-strong, #2f5547);
+  --ak-brand-soft: var(--accent-soft, #edf3ef);
+  --ak-primary: var(--primary, #3f6b5b);
+  --ak-primary-hover: var(--primary-hover, #345a4c);
+  --ak-on-primary: var(--primary-ink, #ffffff);
+  --ak-danger: var(--tone-danger-fg, #9c332c);
+  --ak-danger-bg: var(--tone-danger-bg, #fbefed);
+  --ak-danger-solid: #9c332c;
+  --ak-danger-solid-hover: #842a25;
+  --ak-warning-bg: var(--tone-warning-bg, #fbf3e6);
+  --ak-warning-fg: var(--tone-warning-fg, #7f5417);
+  --ak-radius: 5px;
+  --ak-card: 8px;
+  --ak-badge: 4px;
+  --ak-mono: var(--font-mono, 'JetBrains Mono Variable', 'JetBrains Mono', Consolas, monospace);
+
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  padding: 20px;
+  border: 1px solid var(--ak-border);
+  border-radius: var(--ak-card);
+  background: var(--ak-surface);
+  color: var(--ak-text);
+  font-family: var(--font-sans, 'Manrope Variable', 'Manrope', 'Noto Sans SC', 'Microsoft YaHei UI', sans-serif);
+  text-align: left;
+}
+
+.api-keys-panel *,
+.api-keys-panel *::before,
+.api-keys-panel *::after {
+  box-sizing: border-box;
+}
+
+.api-keys-panel .ak-mono,
+.api-keys-panel code {
+  font-family: var(--ak-mono);
+}
+
+/* ── Header ─────────────────────────────────────────────────────────────── */
+
+.api-keys-panel .ak-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.api-keys-panel .ak-title {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  flex: 1;
+  min-width: min(100%, 260px);
+}
+
+.api-keys-panel .ak-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  border-radius: 6px;
+  background: var(--ak-brand-soft);
+  color: var(--ak-brand-strong);
+}
+
+.api-keys-panel .ak-title > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.api-keys-panel .ak-title h2 {
+  margin: 0;
+  color: var(--ak-text);
+  font-size: 15px;
+  font-weight: 720;
+  letter-spacing: -0.01em;
+  line-height: 1.4;
+}
+
+.api-keys-panel .ak-title p {
+  margin: 4px 0 0;
+  color: var(--ak-muted);
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+
+.api-keys-panel .ak-head-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.api-keys-panel .ak-count {
+  color: var(--ak-muted);
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+/* ── Buttons ────────────────────────────────────────────────────────────── */
+
+.api-keys-panel .ak-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-width: 0;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: var(--ak-radius);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.2;
+  white-space: nowrap;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.api-keys-panel .ak-btn svg {
+  flex-shrink: 0;
+}
+
+.api-keys-panel .ak-btn.primary {
+  background: var(--ak-primary);
+  border-color: var(--ak-primary);
+  color: var(--ak-on-primary);
+}
+
+.api-keys-panel .ak-btn.primary:hover:not(:disabled) {
+  background: var(--ak-primary-hover);
+  border-color: var(--ak-primary-hover);
+}
+
+.api-keys-panel .ak-btn.secondary {
+  background: var(--ak-surface);
+  border-color: var(--ak-border-strong);
+  color: var(--ak-text-soft);
+}
+
+.api-keys-panel .ak-btn.secondary:hover:not(:disabled) {
+  background: var(--ak-brand-soft);
+  border-color: var(--ak-brand);
+  color: var(--ak-brand-strong);
+}
+
+.api-keys-panel .ak-btn.danger {
+  background: var(--ak-danger-solid);
+  border-color: var(--ak-danger-solid);
+  color: #ffffff;
+}
+
+.api-keys-panel .ak-btn.danger:hover:not(:disabled) {
+  background: var(--ak-danger-solid-hover);
+  border-color: var(--ak-danger-solid-hover);
+}
+
+.api-keys-panel .ak-btn.ak-btn-sm {
+  height: 32px;
+  padding: 0 9px;
+  font-size: 12px;
+}
+
+.api-keys-panel .ak-btn.ak-btn-danger-outline {
+  color: var(--ak-danger);
+  border-color: var(--ak-border-strong);
+}
+
+.api-keys-panel .ak-btn.ak-btn-danger-outline:hover:not(:disabled) {
+  background: var(--ak-danger-bg);
+  border-color: var(--ak-danger);
+  color: var(--ak-danger);
+}
+
+.api-keys-panel .ak-btn:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+
+.api-keys-panel .ak-btn:focus-visible,
+.api-keys-panel .ak-input:focus-visible {
+  outline: 2px solid var(--ak-brand);
+  outline-offset: 2px;
+}
+
+/* ── Hint, alerts and actions ───────────────────────────────────────────── */
+
+.api-keys-panel .ak-usage {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  padding: 9px 12px;
+  border: 1px solid var(--ak-border);
+  border-radius: var(--ak-radius);
+  background: var(--ak-surface-soft);
+  color: var(--ak-text-soft);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.api-keys-panel .ak-usage > svg {
+  flex-shrink: 0;
+  margin-top: 3px;
+  color: var(--ak-muted);
+}
+
+.api-keys-panel .ak-usage p {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.api-keys-panel .ak-usage code {
+  padding: 1px 5px;
+  border-radius: var(--ak-badge);
+  background: var(--ak-surface-muted);
+  color: var(--ak-text-soft);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.api-keys-panel .ak-alert {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--ak-border);
+  border-radius: var(--ak-radius);
+  background: var(--ak-surface-soft);
+  color: var(--ak-text-soft);
+  font-size: 12.5px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.api-keys-panel .ak-alert > svg {
+  flex-shrink: 0;
+  margin-top: 3px;
+}
+
+.api-keys-panel .ak-alert > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.api-keys-panel .ak-alert strong {
+  color: inherit;
+  font-weight: 700;
+}
+
+.api-keys-panel .ak-alert p {
+  margin: 3px 0 0;
+}
+
+.api-keys-panel .ak-alert.is-danger {
+  background: var(--ak-danger-bg);
+  color: var(--ak-danger);
+}
+
+.api-keys-panel .ak-alert.is-warning {
+  background: var(--ak-warning-bg);
+  color: var(--ak-text-soft);
+}
+
+.api-keys-panel .ak-alert.is-warning > svg {
+  color: var(--ak-warning-fg);
+}
+
+.api-keys-panel .ak-alert.is-success {
+  background: var(--ak-brand-soft);
+  color: var(--ak-text-soft);
+}
+
+.api-keys-panel .ak-alert.is-success > svg {
+  color: var(--ak-brand-strong);
+}
+
+.api-keys-panel .ak-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.api-keys-panel .ak-retry {
+  margin-top: 8px;
+}
+
+/* ── One-time reveal ────────────────────────────────────────────────────── */
+
+.api-keys-panel .ak-reveal {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--ak-brand);
+  border-radius: var(--ak-card);
+  background: var(--ak-brand-soft);
+}
+
+.api-keys-panel .ak-reveal-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--ak-text);
+}
+
+.api-keys-panel .ak-reveal-head > svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--ak-brand-strong);
+}
+
+.api-keys-panel .ak-reveal-head strong {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 700;
+  line-height: 1.45;
+}
+
+.api-keys-panel .ak-reveal-head p {
+  margin: 3px 0 0;
+  color: var(--ak-text-soft);
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+
+.api-keys-panel .ak-secret-box {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--ak-border-strong);
+  border-radius: var(--ak-radius);
+  background: var(--ak-surface);
+}
+
+.api-keys-panel .ak-secret-value {
+  flex: 1;
+  min-width: min(100%, 240px);
+  color: var(--ak-text);
+  font-family: var(--ak-mono);
+  font-size: 12.5px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+  user-select: all;
+}
+
+.api-keys-panel .ak-reveal-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.api-keys-panel .ak-reveal-warning {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--ak-text-soft);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* ── Create form ────────────────────────────────────────────────────────── */
+
+.api-keys-panel .ak-create {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--ak-border-strong);
+  border-radius: var(--ak-card);
+  background: var(--ak-surface-soft);
+}
+
+.api-keys-panel .ak-create-title strong {
+  display: block;
+  color: var(--ak-text);
+  font-size: 13.5px;
+  font-weight: 700;
+  line-height: 1.45;
+}
+
+.api-keys-panel .ak-create-title p {
+  margin: 3px 0 0;
+  color: var(--ak-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.api-keys-panel .ak-form-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
+  gap: 12px;
+}
+
+.api-keys-panel .ak-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.api-keys-panel .ak-label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+  color: var(--ak-text-soft);
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.4;
+}
+
+.api-keys-panel .ak-label em {
+  color: var(--ak-danger);
+  font-style: normal;
+}
+
+.api-keys-panel .ak-input {
+  width: 100%;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--ak-border-strong);
+  border-radius: var(--ak-radius);
+  background: var(--ak-surface);
+  color: var(--ak-text);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.4;
+  transition: border-color 0.12s ease;
+}
+
+.api-keys-panel .ak-select {
+  cursor: pointer;
+}
+
+.api-keys-panel .ak-input::placeholder {
+  color: var(--ak-muted);
+  opacity: 0.72;
+}
+
+.api-keys-panel .ak-input:hover:not(:disabled) {
+  border-color: var(--ak-muted);
+}
+
+.api-keys-panel .ak-input:focus {
+  outline: 2px solid var(--ak-brand);
+  outline-offset: 1px;
+  border-color: var(--ak-brand);
+}
+
+.api-keys-panel .ak-input[aria-invalid='true'] {
+  border-color: var(--ak-danger);
+}
+
+.api-keys-panel .ak-input:disabled {
+  background: var(--ak-surface-muted);
+  color: var(--ak-muted);
+  opacity: 0.72;
+  cursor: not-allowed;
+}
+
+.api-keys-panel .ak-hint {
+  display: block;
+  margin: 0;
+  color: var(--ak-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+/* ── List, empty and loading states ─────────────────────────────────────── */
+
+.api-keys-panel .ak-loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--ak-muted);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.api-keys-panel .ak-empty {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 14px;
+  border: 1px dashed var(--ak-border-strong);
+  border-radius: var(--ak-card);
+  background: var(--ak-surface-soft);
+}
+
+.api-keys-panel .ak-empty-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  border-radius: 6px;
+  background: var(--ak-surface-muted);
+  color: var(--ak-muted);
+}
+
+.api-keys-panel .ak-empty strong {
+  display: block;
+  color: var(--ak-text);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.45;
+}
+
+.api-keys-panel .ak-empty p {
+  margin: 3px 0 0;
+  color: var(--ak-muted);
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+
+.api-keys-panel .ak-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.api-keys-panel .ak-row {
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--ak-border);
+  border-radius: var(--ak-card);
+  background: var(--ak-surface);
+}
+
+.api-keys-panel .ak-row.is-revoked {
+  background: var(--ak-surface-soft);
+}
+
+.api-keys-panel .ak-row.is-revoked .ak-row-title strong,
+.api-keys-panel .ak-row.is-revoked .ak-meta dd {
+  color: var(--ak-muted);
+}
+
+.api-keys-panel .ak-row-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+
+.api-keys-panel .ak-row-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  border-radius: var(--ak-badge);
+  background: var(--ak-surface-soft);
+  color: var(--ak-muted);
+}
+
+.api-keys-panel .ak-row-info {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.api-keys-panel .ak-row-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.api-keys-panel .ak-row-title strong {
+  color: var(--ak-text);
+  font-size: 13.5px;
+  font-weight: 700;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.api-keys-panel .ak-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--ak-border);
+  border-radius: var(--ak-badge);
+  background: var(--ak-surface-soft);
+  color: var(--ak-text-soft);
+  font-size: 11.5px;
+  font-weight: 650;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.api-keys-panel .ak-tag.is-success {
+  background: var(--ak-brand-soft);
+  border-color: transparent;
+  color: var(--ak-brand-strong);
+}
+
+.api-keys-panel .ak-tag.is-danger {
+  background: var(--ak-danger-bg);
+  border-color: transparent;
+  color: var(--ak-danger);
+}
+
+.api-keys-panel .ak-tag.is-warning {
+  background: var(--ak-warning-bg);
+  border-color: transparent;
+  color: var(--ak-warning-fg);
+}
+
+.api-keys-panel .ak-tag.is-muted {
+  background: var(--ak-surface-soft);
+  color: var(--ak-muted);
+}
+
+.api-keys-panel .ak-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.api-keys-panel .ak-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+  margin: 0;
+}
+
+.api-keys-panel .ak-meta > div {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.api-keys-panel .ak-meta dt {
+  margin: 0;
+  color: var(--ak-muted);
+  font-size: 11.5px;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+.api-keys-panel .ak-meta dd {
+  margin: 0;
+  color: var(--ak-text-soft);
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.api-keys-panel .ak-meta code {
+  padding: 0 4px;
+  border-radius: var(--ak-badge);
+  background: var(--ak-surface-muted);
+  color: var(--ak-text-soft);
+  font-size: 11.5px;
+}
+
+.api-keys-panel .ak-revoke {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 2px;
+  padding-top: 10px;
+  border-top: 1px solid var(--ak-border);
+}
+
+@keyframes ak-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.api-keys-panel .ak-spin {
+  animation: ak-spin 0.9s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .api-keys-panel .ak-spin {
+    animation-duration: 2.4s;
+  }
+}
+
+@media (max-width: 720px) {
+  .api-keys-panel {
+    padding: 16px;
+  }
+
+  .api-keys-panel .ak-form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .api-keys-panel .ak-meta {
+    flex-direction: column;
+    gap: 4px;
+  }
+}

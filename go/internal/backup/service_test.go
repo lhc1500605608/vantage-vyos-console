@@ -212,7 +212,7 @@ func TestServiceRunVerifyStatusAndChunkedDownload(t *testing.T) {
 	if st.UpdatedAt == nil || st.LastOperation == nil || st.LastOperation.Kind != "run" || !st.LastOperation.OK || st.LastOperation.Name != run3.Name || st.LastOperation.Kept != 2 || st.LastOperation.Pruned != 1 {
 		t.Fatalf("status lastOperation: %+v", st.LastOperation)
 	}
-	if st.RestorePolicy != "cli-only" || st.Limits.DownloadChunkBytes != MaxDownloadChunkBytes || st.Limits.MaxDownloadBytes != int64(MaxBackupBytes) {
+	if st.RestorePolicy != "cli-only" || st.Limits.DownloadChunkBytes != MaxDownloadChunkBytes || st.Limits.MaxDownloadBytes != int64(MaxManagedBackupBytes) {
 		t.Fatalf("status policy/limits: %+v", st)
 	}
 	statusRaw, _ := json.Marshal(st)
@@ -280,8 +280,8 @@ func TestServiceRunVerifyStatusAndChunkedDownload(t *testing.T) {
 	if bytes.Contains(got, []byte(configCanary)) || bytes.Contains(got, []byte(testPassphrase)) {
 		t.Fatal("downloaded ciphertext contains plaintext or passphrase")
 	}
-	if !bytes.HasPrefix(got, []byte(FileMagic)) {
-		t.Fatal("download is not a backup envelope")
+	if !isGzipData(got) || !IsArchiveManagedName(run3.Name) || run3.Container != ContainerArchive {
+		t.Fatal("download is not a backup archive")
 	}
 	// The first bounded chunk must never exceed the requested length.
 	big, err := svc.DownloadChunk(run3.Name, 0, MaxDownloadChunkBytes)
@@ -320,7 +320,8 @@ func TestServiceDownloadRejectsUnsafeTargets(t *testing.T) {
 		{run.Name + "/..", ErrInvalidBackupName},
 		{"sub/" + run.Name, ErrInvalidBackupName},
 		{"..\\" + run.Name, ErrInvalidBackupName},
-		{strings.Replace(run.Name, ".vngbak", "\x00.vngbak", 1), ErrInvalidBackupName},
+		{strings.Replace(run.Name, ArchiveExtension, "\x00.tar.gz", 1), ErrInvalidBackupName},
+		{strings.Replace(run.Name, ArchiveExtension, ".vngbak", 1), ErrUnknownBackup},
 		{"backup.vngbak", ErrInvalidBackupName},
 		{missingFormat, ErrUnknownBackup},
 	}
@@ -398,7 +399,7 @@ func TestServiceDownloadRejectsUnsafeTargets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Verify tampered: %v", err)
 	}
-	if verified.OK || verified.Failed != 1 || verified.Passed != 0 || verified.Results[0].OK || verified.Results[0].Reason != "decrypt_failed" {
+	if verified.OK || verified.Failed != 1 || verified.Passed != 0 || verified.Results[0].OK || verified.Results[0].Reason != "invalid_file" {
 		t.Fatalf("verify tampered: %+v", verified)
 	}
 	rawJSON, _ := json.Marshal(verified)
@@ -408,6 +409,10 @@ func TestServiceDownloadRejectsUnsafeTargets(t *testing.T) {
 		}
 	}
 
+	// Restore the original archive before checking the wrong-passphrase path.
+	if err := os.WriteFile(path, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	// Wrong passphrase yields the same generic decrypt failure.
 	wrong := newTestBackupService(t, store, dir, 2, otherPassphrase, nil)
 	if wrongVerified, err := wrong.Verify(ctx); err != nil || wrongVerified.OK || wrongVerified.Failed != 1 || wrongVerified.Results[0].Reason != "decrypt_failed" {

@@ -21,9 +21,10 @@ type SnapshotSource interface {
 	ReadSnapshot(name string) (guard.SnapshotInfo, []byte, error)
 }
 
-// CreateOptions configures Create. Passphrase must come from a secure source
-// (a root-owned 0600 file, an environment variable or a no-echo terminal
-// prompt); it is never written to disk or included in results or errors.
+// CreateOptions configures Create and CreateArchive. Passphrase must come from
+// a secure source (a root-owned 0600 file, an environment variable or a
+// no-echo terminal prompt); it is never written to disk or included in results
+// or errors.
 type CreateOptions struct {
 	Store      SnapshotSource
 	Snapshot   string
@@ -43,9 +44,11 @@ type CreateOptions struct {
 }
 
 // CreateResult summarizes a created backup. It never contains the
-// configuration plaintext, ciphertext or passphrase.
+// configuration plaintext, ciphertext or passphrase. Container is "vngbak"
+// for the legacy envelope and "tar.gz" for the consolidated archive.
 type CreateResult struct {
 	Output      string    `json:"output"`
+	Container   string    `json:"container"`
 	Version     int       `json:"version"`
 	Snapshot    string    `json:"snapshot"`
 	Fingerprint string    `json:"fingerprint"`
@@ -56,40 +59,42 @@ type CreateResult struct {
 	KDF         KDFParams `json:"kdf"`
 }
 
-// Create encrypts one native VyOS configuration snapshot from the guardd LKG
-// store into a self-contained backup file (mode 0600, atomic rename).
-//
-// The plaintext configuration only ever exists in memory: no unencrypted
-// temporary file is created. The source snapshot's recorded fingerprint is
-// required and is embedded both in the authenticated header (as AAD) and
-// inside the encrypted payload.
-func Create(ctx context.Context, opts CreateOptions) (CreateResult, error) {
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return CreateResult{}, err
-		}
-	}
-	if opts.Store == nil {
-		return CreateResult{}, errors.New("backup create requires a snapshot source")
-	}
-	if err := ValidatePassphrase(opts.Passphrase); err != nil {
-		return CreateResult{}, err
-	}
+// validateCreateOutput validates the output path and returns its cleaned form.
+func validateCreateOutput(opts CreateOptions) (string, error) {
 	if strings.TrimSpace(opts.Output) == "" || strings.ContainsAny(opts.Output, "\x00\r\n") {
-		return CreateResult{}, errors.New("backup output path is required and must not contain control characters")
+		return "", errors.New("backup output path is required and must not contain control characters")
 	}
 	output := filepath.Clean(opts.Output)
 	if info, err := os.Lstat(output); err == nil {
 		if info.IsDir() {
-			return CreateResult{}, errors.New("backup output path is a directory")
+			return "", errors.New("backup output path is a directory")
 		}
 		if !opts.Force {
-			return CreateResult{}, fmt.Errorf("output file %s already exists (use --force to overwrite)", output)
+			return "", fmt.Errorf("output file %s already exists (use --force to overwrite)", output)
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return CreateResult{}, fmt.Errorf("inspect output path: %w", err)
+		return "", fmt.Errorf("inspect output path: %w", err)
 	}
+	return output, nil
+}
 
+// buildLegacyEnvelope encrypts the selected native snapshot into the legacy
+// VNGBKUP1 envelope in memory. The plaintext configuration only ever exists
+// in memory: no unencrypted temporary file is created. The source snapshot's
+// recorded fingerprint is required and is embedded both in the authenticated
+// header (as AAD) and inside the encrypted payload.
+func buildLegacyEnvelope(ctx context.Context, opts CreateOptions) (fileData []byte, result CreateResult, err error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, CreateResult{}, err
+		}
+	}
+	if opts.Store == nil {
+		return nil, CreateResult{}, errors.New("backup create requires a snapshot source")
+	}
+	if err := ValidatePassphrase(opts.Passphrase); err != nil {
+		return nil, CreateResult{}, err
+	}
 	now := time.Now
 	if opts.Now != nil {
 		now = opts.Now
@@ -97,7 +102,7 @@ func Create(ctx context.Context, opts CreateOptions) (CreateResult, error) {
 	createdAt := now().UTC()
 	hostname := sanitizeHostname(opts.Hostname)
 	if strings.TrimSpace(opts.Hostname) == "" {
-		if host, err := os.Hostname(); err == nil {
+		if host, hostErr := os.Hostname(); hostErr == nil {
 			hostname = sanitizeHostname(host)
 		}
 	}
@@ -106,34 +111,34 @@ func Create(ctx context.Context, opts CreateOptions) (CreateResult, error) {
 		params = *opts.KDF
 	}
 	if err := validateKDF(params); err != nil {
-		return CreateResult{}, err
+		return nil, CreateResult{}, err
 	}
 
 	info, config, err := opts.Store.ReadSnapshot(opts.Snapshot)
 	if err != nil {
-		return CreateResult{}, fmt.Errorf("read source snapshot: %w", err)
+		return nil, CreateResult{}, fmt.Errorf("read source snapshot: %w", err)
 	}
 	defer zeroBytes(config)
 	if !ValidSnapshotName(info.Name) {
-		return CreateResult{}, fmt.Errorf("source snapshot name %q is invalid", info.Name)
+		return nil, CreateResult{}, fmt.Errorf("source snapshot name %q is invalid", info.Name)
 	}
 	if !ValidFingerprint(info.Fingerprint) {
-		return CreateResult{}, errors.New("source snapshot has no valid recorded fingerprint; refusing to create an unverifiable backup")
+		return nil, CreateResult{}, errors.New("source snapshot has no valid recorded fingerprint; refusing to create an unverifiable backup")
 	}
 	if len(config) == 0 {
-		return CreateResult{}, errors.New("source snapshot is empty; refusing to create an empty backup")
+		return nil, CreateResult{}, errors.New("source snapshot is empty; refusing to create an empty backup")
 	}
 	if len(config) > MaxConfigBytes {
-		return CreateResult{}, fmt.Errorf("source snapshot exceeds the backup limit of %d bytes", MaxConfigBytes)
+		return nil, CreateResult{}, fmt.Errorf("source snapshot exceeds the backup limit of %d bytes", MaxConfigBytes)
 	}
 
 	salt := make([]byte, SaltLen)
 	nonce := make([]byte, NonceLen)
 	if err := randomBytes(opts.Rand, salt); err != nil {
-		return CreateResult{}, fmt.Errorf("generate backup salt: %w", err)
+		return nil, CreateResult{}, fmt.Errorf("generate backup salt: %w", err)
 	}
 	if err := randomBytes(opts.Rand, nonce); err != nil {
-		return CreateResult{}, fmt.Errorf("generate backup nonce: %w", err)
+		return nil, CreateResult{}, fmt.Errorf("generate backup nonce: %w", err)
 	}
 	header := Header{
 		Version:           FormatVersion,
@@ -149,18 +154,15 @@ func Create(ctx context.Context, opts CreateOptions) (CreateResult, error) {
 	}
 	payload, err := buildPayload(header, config)
 	if err != nil {
-		return CreateResult{}, err
+		return nil, CreateResult{}, err
 	}
 	defer zeroBytes(payload)
-	fileData, err := encryptPayload(header, payload, opts.Passphrase, salt, nonce)
+	fileData, err = encryptPayload(header, payload, opts.Passphrase, salt, nonce)
 	if err != nil {
-		return CreateResult{}, err
+		return nil, CreateResult{}, err
 	}
-	if err := writeFileAtomic(output, fileData, 0o600); err != nil {
-		return CreateResult{}, fmt.Errorf("write encrypted backup: %w", err)
-	}
-	return CreateResult{
-		Output:      output,
+	return fileData, CreateResult{
+		Container:   ContainerLegacy,
 		Version:     FormatVersion,
 		Snapshot:    info.Name,
 		Fingerprint: info.Fingerprint,
@@ -170,4 +172,23 @@ func Create(ctx context.Context, opts CreateOptions) (CreateResult, error) {
 		FileBytes:   len(fileData),
 		KDF:         params,
 	}, nil
+}
+
+// Create encrypts one native VyOS configuration snapshot from the guardd LKG
+// store into a self-contained legacy backup file (magic VNGBKUP1, mode 0600,
+// atomic rename).
+func Create(ctx context.Context, opts CreateOptions) (CreateResult, error) {
+	output, err := validateCreateOutput(opts)
+	if err != nil {
+		return CreateResult{}, err
+	}
+	fileData, result, err := buildLegacyEnvelope(ctx, opts)
+	if err != nil {
+		return CreateResult{}, err
+	}
+	if err := writeFileAtomic(output, fileData, 0o600); err != nil {
+		return CreateResult{}, fmt.Errorf("write encrypted backup: %w", err)
+	}
+	result.Output = output
+	return result, nil
 }

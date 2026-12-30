@@ -81,9 +81,13 @@ func LoadUserMfaFacts(q store.TxCapable, userID int64, totpEnabled *bool) (UserM
 // BuildSessionUser builds the canonical SessionUser from current database state.
 func BuildSessionUser(q store.TxCapable, policy model.MfaPolicy, userID int64) (*model.SessionUser, error) {
 	var id int64
-	var username, displayName, role string
+	var username, displayName, email, role string
 	var enabled, totpEnabled int
-	err := q.QueryRow("SELECT id, username, display_name, role, enabled, totp_enabled FROM users WHERE id = ?", userID).Scan(&id, &username, &displayName, &role, &enabled, &totpEnabled)
+	var avatarUpdatedAt sql.NullInt64
+	err := q.QueryRow(
+		`SELECT u.id, u.username, u.display_name, u.email, u.role, u.enabled, u.totp_enabled, a.updated_at
+		 FROM users u LEFT JOIN user_avatars a ON a.user_id = u.id WHERE u.id = ?`, userID).
+		Scan(&id, &username, &displayName, &email, &role, &enabled, &totpEnabled, &avatarUpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -104,6 +108,8 @@ func BuildSessionUser(q store.TxCapable, policy model.MfaPolicy, userID int64) (
 		ID:                    id,
 		Username:              username,
 		DisplayName:           displayName,
+		Email:                 email,
+		AvatarURL:             avatarURLFor(id, avatarUpdatedAt),
 		Role:                  model.Role(role),
 		Enabled:               isEnabled,
 		Permissions:           permissions,

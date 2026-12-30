@@ -529,8 +529,10 @@ func TestLiveHealthAndSystemFromHostfacts(t *testing.T) {
 		t.Fatalf("system: %v", err)
 	}
 	health := system.Health
+	// The first snapshot only establishes the /proc/stat baseline, so CPU
+	// utilisation is still unknown on the first observation.
 	if health.CPU != nil {
-		t.Errorf("cpu utilisation is not collected by hostfacts, must stay nil: %v", *health.CPU)
+		t.Errorf("cpu utilisation on first sample must stay nil: %v", *health.CPU)
 	}
 	// swap 104854/2097148 kB, memory used = total - available.
 	memUsedKB := float64(8126464 - 5242880)
@@ -663,6 +665,118 @@ func TestLiveHealthAndSystemFromHostfacts(t *testing.T) {
 	// The injected test probe fails, so the DNS service cannot claim running.
 	if svc := findService(t, legacy.Services, "dns"); svc.Status == "running" {
 		t.Errorf("dns must not be running when every probe failed: %+v", svc)
+	}
+}
+
+func TestHealthFromFactsCPUAndLoadMapping(t *testing.T) {
+	cpu := 42.5
+	load1, load5, load15 := 1.75, 0.90, 0.35
+	snap := hostfacts.Snapshot{
+		CollectedAt: fixtureNow,
+		Health: hostfacts.Health{
+			CPU:      &cpu,
+			CPUCores: 6,
+			Load:     &hostfacts.LoadAverage{Load1: &load1, Load5: &load5, Load15: &load15},
+		},
+	}
+	got := healthFromFacts(snap, true)
+	if got.CPU == nil || *got.CPU != 42.5 {
+		t.Fatalf("CPU = %v, want 42.5", got.CPU)
+	}
+	if len(got.Load) != 3 || got.Load[0] != 1.75 || got.Load[1] != 0.90 || got.Load[2] != 0.35 {
+		t.Fatalf("Load = %v, want [1.75 0.9 0.35]", got.Load)
+	}
+	if got.CPUCores == nil || *got.CPUCores != 6 {
+		t.Fatalf("CPUCores = %v, want 6", got.CPUCores)
+	}
+
+	// Idle zeros are real measurements and must remain a non-nil triple.
+	zero := 0.0
+	snap.Health.CPU = &zero
+	snap.Health.Load = &hostfacts.LoadAverage{Load1: &zero, Load5: &zero, Load15: &zero}
+	got = healthFromFacts(snap, true)
+	if got.CPU == nil || *got.CPU != 0 {
+		t.Fatalf("idle CPU = %v, want real 0", got.CPU)
+	}
+	if len(got.Load) != 3 || got.Load[0] != 0 || got.Load[1] != 0 || got.Load[2] != 0 {
+		t.Fatalf("idle Load = %v, want [0 0 0]", got.Load)
+	}
+
+	// Without host facts, CPU and load must stay null rather than zero.
+	if none := healthFromFacts(snap, false); none.CPU != nil || none.Load != nil {
+		t.Fatalf("no-facts health = %+v, want nil CPU/load", none)
+	}
+}
+
+type pollHealthFacts struct {
+	mu        sync.Mutex
+	snapshots []hostfacts.Snapshot
+	calls     int
+}
+
+func (f *pollHealthFacts) Snapshot(context.Context) hostfacts.Snapshot {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	index := f.calls
+	if index >= len(f.snapshots) {
+		index = len(f.snapshots) - 1
+	}
+	f.calls++
+	return f.snapshots[index]
+}
+
+func TestLiveOverviewPollingReportsCPUAndLoad(t *testing.T) {
+	zero := 0.0
+	cpu := 37.5
+	load1, load5, load15 := 1.50, 0.80, 0.40
+	now := fixtureNow
+	facts := &pollHealthFacts{snapshots: []hostfacts.Snapshot{
+		{
+			CollectedAt: now,
+			Health: hostfacts.Health{
+				CPUCores: 4,
+				Load:     &hostfacts.LoadAverage{Load1: &zero, Load5: &zero, Load15: &zero},
+			},
+		},
+		{
+			CollectedAt: now.Add(5 * time.Second),
+			Health: hostfacts.Health{
+				CPU:      &cpu,
+				CPUCores: 4,
+				Load:     &hostfacts.LoadAverage{Load1: &load1, Load5: &load5, Load15: &load15},
+			},
+		},
+	}}
+	fake := newFakeVyos(t)
+	fake.setConfig(decodeTestConfig(t, productionLiveConfigJSON))
+	live := newTestLive(t, fake, LiveOptions{
+		Facts:    facts,
+		Now:      func() time.Time { return now },
+		FactsTTL: time.Second,
+	})
+	ctx := context.Background()
+
+	first, err := live.Overview(ctx, "1h")
+	if err != nil {
+		t.Fatalf("first overview: %v", err)
+	}
+	if first.Health.CPU != nil {
+		t.Fatalf("first poll CPU = %v, want nil until a delta exists", *first.Health.CPU)
+	}
+	if len(first.Health.Load) != 3 || first.Health.Load[0] != 0 || first.Health.Load[1] != 0 || first.Health.Load[2] != 0 {
+		t.Fatalf("first poll idle load = %v, want parsed zeros", first.Health.Load)
+	}
+
+	now = now.Add(5 * time.Second)
+	second, err := live.Overview(ctx, "1h")
+	if err != nil {
+		t.Fatalf("second overview: %v", err)
+	}
+	if second.Health.CPU == nil || *second.Health.CPU != 37.5 {
+		t.Fatalf("second poll CPU = %v, want 37.5", second.Health.CPU)
+	}
+	if len(second.Health.Load) != 3 || second.Health.Load[0] != 1.5 || second.Health.Load[1] != 0.8 || second.Health.Load[2] != 0.4 {
+		t.Fatalf("second poll load = %v, want [1.5 0.8 0.4]", second.Health.Load)
 	}
 }
 

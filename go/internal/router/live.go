@@ -248,6 +248,7 @@ func (s *LiveService) Overview(ctx context.Context, rangeStr string) (*OverviewD
 		stats.ActiveSessions = changes.Ptr(int64(activity.ActiveSessions))
 		stats.BlockedToday = changes.Ptr(insights.Totals.Blocked)
 	}
+	interfaces := mergeInterfaces(parseInterfaces(config), snapshot, haveFacts, rates)
 	return &OverviewData{
 		Mode: changes.ModeLive, GeneratedAt: now,
 		Router: s.routerMeta(config, info, uptimeFromFacts(snapshot, haveFacts)),
@@ -255,7 +256,7 @@ func (s *LiveService) Overview(ctx context.Context, rangeStr string) (*OverviewD
 			Range: rangeStr, Down: traffic.Down, Up: traffic.Up, Series: series, PeakDown: peakDown, PeakUp: peakUp,
 		},
 		Stats: stats, Health: healthFromFacts(snapshot, haveFacts),
-		Interfaces: mergeInterfaces(parseInterfaces(config), snapshot, haveFacts, rates),
+		Interfaces: decorateInterfaceConfig(interfaces, liveInterfaceGuard(config, interfaces, s.apiURL)),
 		TopApps:    topApps, RecentEvents: []changes.SecurityEvent{},
 		Collector: CollectorInfo{Netflow: s.netflowPort != nil, HTTPIngest: s.httpIngest},
 	}, nil
@@ -269,7 +270,8 @@ func (s *LiveService) Interfaces(ctx context.Context) ([]InterfaceInfo, error) {
 		return nil, err
 	}
 	snapshot, haveFacts, rates := s.obs.observe(ctx)
-	return mergeInterfaces(parseInterfaces(config), snapshot, haveFacts, rates), nil
+	interfaces := mergeInterfaces(parseInterfaces(config), snapshot, haveFacts, rates)
+	return decorateInterfaceConfig(interfaces, liveInterfaceGuard(config, interfaces, s.apiURL)), nil
 }
 
 // Routes implements GET /api/routes: configured static routes (write model)
@@ -288,7 +290,7 @@ func (s *LiveService) Routes(ctx context.Context) (*RouteData, error) {
 			notices = append(notices, "部分内核路由表读取失败："+strings.Join(routeErrors, "；"))
 		}
 	} else {
-		notices = append(notices, "静态路由来自配置；未采集到内核路由表。")
+		notices = append(notices, "静态路由来自配置；内核路由表未知。")
 	}
 	return &RouteData{
 		Mode: changes.ModeLive, Routes: parseRoutes(config),
@@ -357,9 +359,9 @@ func (s *LiveService) Clients(ctx context.Context) (*ClientData, error) {
 	quarantined := quarantinedClientIDs(chains)
 	leaseAvailable := haveFacts && snapshot.Leases.Available
 	neighborAvailable := haveFacts && snapshot.Neighbors.Available
-	notice := "终端来自 Kea 租约与 ARP/邻居表；在线仅表示存在租约或邻居表项，不代表可达。厂商、流量与离线历史未采集。"
+	notice := "终端来自 Kea 租约与 ARP/邻居表；在线仅表示存在租约或邻居表项，不代表可达。厂商、流量与离线历史暂无数据。"
 	if !leaseAvailable && !neighborAvailable {
-		notice = "未采集到 Kea 租约或 ARP 邻居数据；可通过流量审计查看已采集的源地址。"
+		notice = "暂无 Kea 租约或 ARP 邻居数据；可通过流量审计查看源地址。"
 	}
 	var collectedAt *int64
 	if haveFacts && !snapshot.CollectedAt.IsZero() {
@@ -387,7 +389,7 @@ func (s *LiveService) DHCP(ctx context.Context) (*DhcpData, error) {
 	dnsUpstreams := s.obs.enrichDNSUpstreams(ctx, parsed.DNSUpstreams)
 	notice := "地址池、静态分配与 DNS 上游来自配置，活动租约来自 Kea；DNS 上游状态来自解析探测，失败或未探测时显示 down/unknown。"
 	if !leaseObs.available {
-		notice = "地址池、静态分配与 DNS 上游来自配置；未采集到 Kea 租约数据。"
+		notice = "地址池、静态分配与 DNS 上游来自配置；Kea 租约数据暂无。"
 	}
 	return &DhcpData{
 		DhcpData: changes.DhcpData{
@@ -509,9 +511,9 @@ func (s *LiveService) System(ctx context.Context) (*SystemData, error) {
 	} else if s.httpIngest {
 		collectorStatus, collectorDetail = "running", "HTTP 流记录接入已启用"
 	}
-	notice := "健康指标为只读采集，未采集时显示为空；服务状态未观测时标记为 unknown。"
+	notice := "健康指标为只读采集；缺少的读数显示为未知（null），服务状态未知时标记为 unknown。"
 	if !haveFacts {
-		notice = "未采集到本机运行态，相关指标显示为空，服务状态为 unknown。"
+		notice = "未读取到本机运行态；健康读数显示为未知（null），服务状态为 unknown。"
 	}
 	confirmSeconds, _ := changes.ConfirmWindow(changes.ModeLive, s.confirmSeconds)
 	return &SystemData{
@@ -601,9 +603,36 @@ func (s *LiveService) PrepareChange(ctx context.Context, input json.RawMessage) 
 	chains, _ := parseFirewall(config)
 	natRules, _ := parseNat(config)
 	dhcp := parseDhcp(config)
+	configuredInterfaces := parseInterfaces(config)
+	snapshot, haveFacts, rates := s.obs.observe(ctx)
+	mergedInterfaces := mergeInterfaces(configuredInterfaces, snapshot, haveFacts, rates)
+	// Include observed runtime addresses in the write-time address set so a new
+	// virtual address cannot collide with a DHCP/SLAAC address that is absent
+	// from the running config. Configured admin state and type stay authoritative.
+	mergedByName := make(map[string]InterfaceInfo, len(mergedInterfaces))
+	for _, iface := range mergedInterfaces {
+		mergedByName[iface.Name] = iface
+	}
+	for i := range configuredInterfaces {
+		observed, ok := mergedByName[configuredInterfaces[i].Name]
+		if !ok {
+			continue
+		}
+		seen := make(map[string]bool, len(configuredInterfaces[i].Addresses))
+		for _, address := range configuredInterfaces[i].Addresses {
+			seen[address] = true
+		}
+		for _, address := range observed.Addresses {
+			if address != "" && !seen[address] {
+				configuredInterfaces[i].Addresses = append(configuredInterfaces[i].Addresses, address)
+				seen[address] = true
+			}
+		}
+	}
 	prepareCtx := changes.PrepareContext{
 		Mode:            changes.ModeLive,
-		Interfaces:      parseInterfaces(config),
+		Interfaces:      configuredInterfaces,
+		InterfaceGuard:  liveInterfaceGuard(config, mergedInterfaces, s.apiURL),
 		Firewall:        chains,
 		FirewallAliases: parseFirewallAliases(config),
 		NatRules:        natRules,

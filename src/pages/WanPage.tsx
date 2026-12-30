@@ -38,15 +38,15 @@ const HEALTH_META: Record<string, { label: string; tone: string }> = {
 const UNKNOWN_HEALTH = { label: '未知', tone: 'info' };
 
 function bytesText(value: number | null | undefined): string {
-  return value === null || value === undefined || !Number.isFinite(value) ? '未采集' : formatBytes(value);
+  return value === null || value === undefined || !Number.isFinite(value) ? '未知' : formatBytes(value);
 }
 
 function bitsText(value: number | null | undefined): string {
-  return value === null || value === undefined || !Number.isFinite(value) ? '未采集' : formatBits(value);
+  return value === null || value === undefined || !Number.isFinite(value) ? '未知' : formatBits(value);
 }
 
 function countText(value: number | null | undefined): string {
-  return value === null || value === undefined || !Number.isFinite(value) ? '未采集' : formatCount(value);
+  return value === null || value === undefined || !Number.isFinite(value) ? '未知' : formatCount(value);
 }
 
 function dialModeText(seconds: number | null | undefined): string {
@@ -79,7 +79,7 @@ function splitAddresses(addresses: string[] | null | undefined): { v4: string[];
 }
 
 function noticeTone(notice: string): 'info' | 'warning' {
-  return /未采集|不可用|无法|失败/.test(notice) ? 'warning' : 'info';
+  return /未知|不可用|无法|失败/.test(notice) ? 'warning' : 'info';
 }
 
 function WanOverview({ summary, demoUnmodeled }: { summary: WanSummary; demoUnmodeled: boolean }) {
@@ -121,16 +121,16 @@ function WanOverview({ summary, demoUnmodeled }: { summary: WanSummary; demoUnmo
           <span className="wan-egress-label">IPv4 默认出口</span>
           {demoUnmodeled
             ? <span className="wan-chip-empty">未模拟</span>
-            : v4.length > 0 ? egressChips(v4) : <span className="wan-chip-empty">未观测到默认出口</span>}
+            : v4.length > 0 ? egressChips(v4) : <span className="wan-chip-empty">默认出口未知</span>}
         </div>
         <div className="wan-egress-row">
           <span className="wan-egress-label">IPv6 默认出口</span>
           {demoUnmodeled
             ? <span className="wan-chip-empty">未模拟</span>
-            : v6.length > 0 ? egressChips(v6) : <span className="wan-chip-empty">未观测到默认出口</span>}
+            : v6.length > 0 ? egressChips(v6) : <span className="wan-chip-empty">默认出口未知</span>}
         </div>
         <div className="wan-egress-note">
-          <span>运行态：{demoUnmodeled ? '未模拟' : summary.runtimeAvailable ? '已采集' : '未采集'}</span>
+          <span>运行态：{demoUnmodeled ? '未模拟' : summary.runtimeAvailable ? '已采集' : '未知'}</span>
           <span>默认出口取自内核路由表；多 WAN 按启用会话数与默认出口判定。</span>
         </div>
       </div>
@@ -154,12 +154,12 @@ function WanRuntimeBlock({ name, runtime }: { name: string; runtime: WanRuntime 
       <div className="wan-runtime-head">
         <h4><Activity size={13} aria-hidden="true" />接口运行态</h4>
         {available
-          ? <span className="wan-link-bits">{linkBits.length > 0 ? linkBits.join(' · ') : '链路状态未采集'}</span>
-          : <Badge tone="neutral">未采集</Badge>}
+          ? <span className="wan-link-bits">{linkBits.length > 0 ? linkBits.join(' · ') : '链路状态未知'}</span>
+          : <Badge tone="neutral">未知</Badge>}
       </div>
       {!available ? (
         <p className="wan-runtime-empty">
-          未采集到该接口的运行态。
+          该接口运行态未知。
         </p>
       ) : (
         <>
@@ -721,7 +721,7 @@ function WanVersionPanel({ profile }: { profile: WanVersionProfile }) {
             {warnings.map((warning, index) => <li key={`${index}-${warning}`}>{warning}</li>)}
           </ul>
         )}
-        <p className="wan-version-note"><Info size={13} aria-hidden="true" /><span>{profile.notice} 负载均衡配置：{profile.loadBalancingObserved ? '已观测' : '未观测'}。</span></p>
+        <p className="wan-version-note"><Info size={13} aria-hidden="true" /><span>{profile.notice} 负载均衡配置：{profile.loadBalancingObserved ? '已观测' : '未知'}。</span></p>
       </div>
     </section>
   );
@@ -820,7 +820,7 @@ function WanRoadmap({ reason }: { reason?: string | null }) {
               <li>版本与拨号语法：提示预期方言与实际方言的不一致，不自动迁移。</li>
               <li>会话清单、启用配置与健康状态。</li>
               <li>每条线路的源接口、MTU、拨号模式、IPv6、默认路由与认证配置状态。</li>
-              <li>运行态地址、速率、流量、错误与丢包；未采集时明确标注。</li>
+              <li>运行态地址、速率、流量、错误与丢包；未知时明确标注。</li>
               <li>IPv4 / IPv6 默认出口与多 WAN 判定。</li>
               <li>VyOS <code>load-balancing wan</code> 只读展示：健康探测、规则与匹配条件。</li>
             </ul>

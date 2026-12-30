@@ -145,6 +145,7 @@ func guardClientFromEnv() GuardClient {
 
 // Mount registers every route on the server's mux.
 func (m *Module) Mount(srv *httpapi.Server) {
+	srv.ClientDirectory = m.clientDirectory
 	m.telemetry.Register(srv)
 
 	srv.HandleFunc("GET /api/overview", m.handleOverview)
@@ -167,6 +168,34 @@ func (m *Module) Mount(srv *httpapi.Server) {
 	srv.HandleFunc("POST /api/changes/{id}/apply", httpapi.WrapPermission(m.handleApplyChange, model.PermChangesApply))
 	srv.HandleFunc("POST /api/changes/{id}/confirm", httpapi.WrapPermission(m.handleConfirmChange, model.PermChangesApply))
 	srv.HandleFunc("POST /api/changes/{id}/discard", httpapi.WrapRole(m.handleDiscardChange, model.RoleAdmin, model.RoleOperator))
+}
+
+// clientDirectory exposes discovered clients to sibling modules (e.g. Wake-on-LAN target
+// binding) without coupling them to the router Service interface.
+func (m *Module) clientDirectory(ctx context.Context) ([]httpapi.ClientIdentity, error) {
+	data, err := m.router.Clients(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if data == nil {
+		return []httpapi.ClientIdentity{}, nil
+	}
+	clients := make([]httpapi.ClientIdentity, 0, len(data.Clients))
+	for _, client := range data.Clients {
+		name := client.Name
+		if name == "" && client.Hostname != nil {
+			name = *client.Hostname
+		}
+		if name == "" {
+			name = client.IP
+		}
+		interfaceName := ""
+		if client.Interface != nil {
+			interfaceName = *client.Interface
+		}
+		clients = append(clients, httpapi.ClientIdentity{ID: client.ID, Name: name, MAC: client.Mac, IP: client.IP, Interface: interfaceName})
+	}
+	return clients, nil
 }
 
 // Close stops the change confirmation timers and telemetry background work.

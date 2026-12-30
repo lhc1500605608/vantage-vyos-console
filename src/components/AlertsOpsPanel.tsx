@@ -1,18 +1,22 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
   Bell,
   CheckCircle2,
   Clock3,
+  Pencil,
+  Plus,
   RefreshCw,
   Send,
+  Settings2,
   ShieldAlert,
+  Trash2,
   TriangleAlert,
 } from 'lucide-react';
 import { api, ApiRequestError, errorMessage } from '../api';
 import { useToast } from '../context/ToastContext';
 import { formatDateTime } from '../lib/format';
-import { Badge, EmptyState, LoadingState, Notice, Spinner } from './ui';
-import type { AlertDelivery, AlertStatusView, AlertTestResult } from '../../shared/types';
+import { Badge, ConfirmDialog, EmptyState, InlineLoading, LoadingState, Modal, Notice, Spinner, Switch } from './ui';
+import type { AlertChannelConfig, AlertChannelList, AlertDelivery, AlertStatusView, AlertTestResult } from '../../shared/types';
 
 type NoticeTone = 'info' | 'warning' | 'danger' | 'success';
 
@@ -20,6 +24,16 @@ interface ActionNotice {
   tone: NoticeTone;
   title: string;
   message: string;
+}
+
+interface ChannelForm {
+  id: string | null;
+  name: string;
+  url: string;
+  secret: string;
+  enabled: boolean;
+  clearSecret: boolean;
+  secretConfigured: boolean;
 }
 
 /** The API slices recentDeliveries to 50; the ops card shows the newest 10 and says how many exist. */
@@ -146,9 +160,21 @@ function timeOrDash(ts: number | null | undefined): string {
   return ts !== null && ts !== undefined ? formatDateTime(ts, true) : '—';
 }
 
+function channelTargetsLine(result: AlertTestResult): string {
+  const channels = result.channels ?? [];
+  if (channels.length === 0) return '';
+  return channels.map((channel) => `${channel.channelName} ${deliveryLabel(channel.status)}`).join('；');
+}
+
 function describeTestResult(result: AlertTestResult): { notice: ActionNotice; toast: { kind: 'success' | 'warning' | 'error'; message: string; title: string } } {
+  const channels = result.channels ?? [];
+  const multi = channels.length > 1;
+  const deliveredCount = channels.filter((channel) => channel.status === 'delivered').length;
+  const targetsLine = channelTargetsLine(result);
   if (result.delivered) {
-    const message = `测试告警已送达${result.httpStatus !== null && result.httpStatus !== undefined ? `（HTTP ${result.httpStatus}）` : ''}，共尝试 ${result.attempts} 次。`;
+    const message = multi
+      ? `测试告警已送达全部 ${channels.length} 个通道。`
+      : `测试告警已送达${result.httpStatus !== null && result.httpStatus !== undefined ? `（HTTP ${result.httpStatus}）` : ''}，共尝试 ${result.attempts} 次。`;
     return {
       notice: {
         tone: 'success',
@@ -163,11 +189,15 @@ function describeTestResult(result: AlertTestResult): { notice: ActionNotice; to
       notice: {
         tone: 'warning',
         title: '测试告警待重试',
-        message: `事件 ${result.eventId} 正在等待重试，已尝试 ${result.attempts} 次，将按重试策略自动重试。${result.lastError ? `最近错误：${result.lastError}` : ''}`,
+        message: multi
+          ? `事件 ${result.eventId} 已送达 ${deliveredCount}/${channels.length} 个通道，其余等待重试；已尝试 ${result.attempts} 次。${targetsLine}`
+          : `事件 ${result.eventId} 正在等待重试，已尝试 ${result.attempts} 次，将按重试策略自动重试。${result.lastError ? `最近错误：${result.lastError}` : ''}`,
       },
       toast: {
         kind: 'warning',
-        message: `测试告警等待重试（pending）${result.lastError ? `：${result.lastError}` : ''}。`,
+        message: multi
+          ? `已送达 ${deliveredCount}/${channels.length} 个通道，其余等待重试。`
+          : `测试告警等待重试（pending）${result.lastError ? `：${result.lastError}` : ''}。`,
         title: '测试告警待重试',
       },
     };
@@ -176,14 +206,40 @@ function describeTestResult(result: AlertTestResult): { notice: ActionNotice; to
   return {
     notice: {
       tone: 'danger',
-      title: '测试告警未送达',
-      message: `事件 ${result.eventId} 状态 ${result.status}，已尝试 ${result.attempts} 次${result.httpStatus !== null && result.httpStatus !== undefined ? `，HTTP ${result.httpStatus}` : ''}；错误：${reason}。`,
+      title: multi ? '测试告警未送达所有通道' : '测试告警未送达',
+      message: multi
+        ? `事件 ${result.eventId} 已送达 ${deliveredCount}/${channels.length} 个通道，共尝试 ${result.attempts} 次：${targetsLine}`
+        : `事件 ${result.eventId} 状态 ${result.status}，已尝试 ${result.attempts} 次${result.httpStatus !== null && result.httpStatus !== undefined ? `，HTTP ${result.httpStatus}` : ''}；错误：${reason}。`,
     },
     toast: {
       kind: 'error',
-      message: `测试告警未送达：${reason}${result.httpStatus !== null && result.httpStatus !== undefined ? `（HTTP ${result.httpStatus}）` : ''}`,
+      message: multi
+        ? `已送达 ${deliveredCount}/${channels.length} 个通道。${targetsLine}`
+        : `测试告警未送达：${reason}${result.httpStatus !== null && result.httpStatus !== undefined ? `（HTTP ${result.httpStatus}）` : ''}`,
       title: '测试告警失败',
     },
+  };
+}
+
+/** Concise outcome for a per-channel test (POST /api/alerts/channels/{id}/test). */
+function describeChannelTestResult(result: AlertTestResult): ActionNotice {
+  const channel = result.channels?.[0];
+  const name = channel?.channelName ?? '通道';
+  const http = result.httpStatus !== null && result.httpStatus !== undefined ? `HTTP ${result.httpStatus}` : '';
+  if (result.delivered) {
+    return { tone: 'success', title: `“${name}”测试已送达`, message: `${http ? `${http}，` : ''}共尝试 ${result.attempts} 次。` };
+  }
+  if (result.status === 'pending') {
+    return {
+      tone: 'warning',
+      title: `“${name}”测试待重试`,
+      message: `已尝试 ${result.attempts} 次，将按重试策略自动重试${result.lastError ? `；最近错误：${result.lastError}` : ''}。`,
+    };
+  }
+  return {
+    tone: 'danger',
+    title: `“${name}”测试未送达`,
+    message: `${deliveryLabel(result.status)}${http ? `（${http}）` : ''}${result.lastError ? `：${result.lastError}` : ''}。`,
   };
 }
 
@@ -217,6 +273,22 @@ export function AlertsOpsPanel({
   const [checkBusy, setCheckBusy] = useState(false);
   const [actionNotice, setActionNotice] = useState<ActionNotice | null>(null);
 
+  // Webhook channel configuration modal (admin-only APIs).
+  const [configOpen, setConfigOpen] = useState(false);
+  const [channels, setChannels] = useState<AlertChannelConfig[]>([]);
+  const [channelsLoading, setChannelsLoading] = useState(false);
+  const [channelsLoaded, setChannelsLoaded] = useState(false);
+  const [channelsError, setChannelsError] = useState<string | null>(null);
+  const [channelsErrorStatus, setChannelsErrorStatus] = useState<number | null>(null);
+  const [encryptionAvailable, setEncryptionAvailable] = useState(true);
+  const [channelForm, setChannelForm] = useState<ChannelForm | null>(null);
+  const [channelFormError, setChannelFormError] = useState<string | null>(null);
+  const [channelSaving, setChannelSaving] = useState(false);
+  const [channelRowBusy, setChannelRowBusy] = useState<string | null>(null);
+  const [channelTestNotice, setChannelTestNotice] = useState<{ id: string; notice: ActionNotice } | null>(null);
+  const [deleteChannelTarget, setDeleteChannelTarget] = useState<AlertChannelConfig | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+
   const fetchStatus = useCallback(async (background: boolean) => {
     if (background) setRefreshing(true);
     try {
@@ -241,6 +313,34 @@ export function AlertsOpsPanel({
     } finally {
       setLoading(false);
       setRefreshing(false);
+    }
+  }, []);
+
+  const loadChannels = useCallback(async () => {
+    setChannelsLoading(true);
+    try {
+      const list = await api<AlertChannelList>('/alerts/channels');
+      setChannels(list.channels);
+      setEncryptionAvailable(list.encryptionAvailable);
+      setChannelsError(null);
+      setChannelsErrorStatus(null);
+    } catch (err) {
+      if (err instanceof ApiRequestError) {
+        setChannelsErrorStatus(err.status);
+        setChannelsError(
+          err.status === 404
+            ? '当前后端不支持通道配置。'
+            : err.status === 403
+              ? '仅管理员可配置 Webhook 通道。'
+              : err.message,
+        );
+      } else {
+        setChannelsErrorStatus(0);
+        setChannelsError(errorMessage(err));
+      }
+    } finally {
+      setChannelsLoaded(true);
+      setChannelsLoading(false);
     }
   }, []);
 
@@ -290,11 +390,11 @@ export function AlertsOpsPanel({
       await fetchStatus(true);
     } catch (err) {
       if (err instanceof ApiRequestError && (err.status === 503 || err.code === 'ALERTS_NOT_CONFIGURED')) {
-        const message = err.message || '未配置告警 Webhook（ALERT_WEBHOOK_URL），无法发送测试告警。';
+        const message = err.message || '未配置可用的外发告警 Webhook 通道，无法发送测试告警。';
         setActionNotice({
           tone: 'warning',
           title: '未配置外发告警',
-          message: `${message} 请在 root API 环境（如 deploy/go/api.env）配置后重启 API。`,
+          message: `${message} 可在“配置通道”中添加并启用通道。`,
         });
         toast.error(message, '未配置外发告警');
         // Refresh so the card reflects the still-unconfigured state (enabled=false).
@@ -334,10 +434,153 @@ export function AlertsOpsPanel({
     }
   };
 
+  const openChannelConfig = () => {
+    setConfigOpen(true);
+    setChannelForm(null);
+    setChannelFormError(null);
+    setChannelTestNotice(null);
+    void loadChannels();
+  };
+
+  const closeChannelConfig = () => {
+    if (channelSaving || deleteBusy) return;
+    setConfigOpen(false);
+    setChannelForm(null);
+    setChannelFormError(null);
+  };
+
+  const startAddChannel = () => {
+    setChannelForm({ id: null, name: '', url: '', secret: '', enabled: true, clearSecret: false, secretConfigured: false });
+    setChannelFormError(null);
+    setChannelTestNotice(null);
+  };
+
+  const startEditChannel = (channel: AlertChannelConfig) => {
+    setChannelForm({
+      id: channel.id,
+      name: channel.name,
+      url: '',
+      secret: '',
+      enabled: channel.enabled,
+      clearSecret: false,
+      secretConfigured: channel.secretConfigured,
+    });
+    setChannelFormError(null);
+  };
+
+  const submitChannelForm = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!channelForm || channelSaving) return;
+    setChannelSaving(true);
+    setChannelFormError(null);
+    try {
+      if (channelForm.id) {
+        const body: Record<string, unknown> = { name: channelForm.name.trim(), enabled: channelForm.enabled };
+        if (channelForm.url.trim() !== '') body.url = channelForm.url.trim();
+        if (channelForm.clearSecret) body.clearSecret = true;
+        else if (channelForm.secret.trim() !== '') body.secret = channelForm.secret;
+        await api<AlertChannelConfig>(`/alerts/channels/${encodeURIComponent(channelForm.id)}`, { method: 'PUT', body });
+        toast.success(`通道“${channelForm.name.trim()}”已更新。`, '通道已更新');
+      } else {
+        await api<AlertChannelConfig>('/alerts/channels', {
+          method: 'POST',
+          body: { name: channelForm.name.trim(), url: channelForm.url.trim(), secret: channelForm.secret, enabled: channelForm.enabled },
+        });
+        toast.success(`通道“${channelForm.name.trim()}”已添加。`, '通道已添加');
+      }
+      setChannelForm(null);
+      setChannelTestNotice(null);
+      await Promise.all([loadChannels(), fetchStatus(true)]);
+    } catch (err) {
+      const message = errorMessage(err);
+      setChannelFormError(message);
+      toast.error(message, channelForm.id ? '保存通道失败' : '添加通道失败');
+    } finally {
+      setChannelSaving(false);
+    }
+  };
+
+  const toggleChannel = async (channel: AlertChannelConfig, next: boolean) => {
+    if (channelRowBusy || channelSaving || deleteBusy) return;
+    setChannelRowBusy(`toggle:${channel.id}`);
+    try {
+      await api<AlertChannelConfig>(`/alerts/channels/${encodeURIComponent(channel.id)}`, { method: 'PUT', body: { enabled: next } });
+      toast.success(
+        next ? `已启用“${channel.name}”，新告警会投递到此通道。` : `已停用“${channel.name}”，后续告警不再发送到此通道。`,
+        next ? '通道已启用' : '通道已停用',
+      );
+      setChannelTestNotice(null);
+      await Promise.all([loadChannels(), fetchStatus(true)]);
+    } catch (err) {
+      toast.error(errorMessage(err), '更新通道失败');
+    } finally {
+      setChannelRowBusy(null);
+    }
+  };
+
+  const testChannel = async (channel: AlertChannelConfig) => {
+    if (channelRowBusy || channelSaving || deleteBusy || testBusy || checkBusy) return;
+    setChannelRowBusy(`test:${channel.id}`);
+    setChannelTestNotice(null);
+    try {
+      const result = await api<AlertTestResult>(`/alerts/channels/${encodeURIComponent(channel.id)}/test`, { method: 'POST' });
+      const notice = describeChannelTestResult(result);
+      setChannelTestNotice({ id: channel.id, notice });
+      if (notice.tone === 'success') toast.success(notice.message, notice.title);
+      else if (notice.tone === 'warning') toast.warning(notice.message, notice.title);
+      else toast.error(notice.message, notice.title);
+      await fetchStatus(true);
+    } catch (err) {
+      const message = errorMessage(err);
+      setChannelTestNotice({ id: channel.id, notice: { tone: 'danger', title: `“${channel.name}”测试失败`, message } });
+      toast.error(message, '测试通道失败');
+    } finally {
+      setChannelRowBusy(null);
+    }
+  };
+
+  const confirmDeleteChannel = async () => {
+    if (!deleteChannelTarget || deleteBusy) return;
+    setDeleteBusy(true);
+    try {
+      await api<{ ok: boolean }>(`/alerts/channels/${encodeURIComponent(deleteChannelTarget.id)}`, { method: 'DELETE' });
+      toast.success(`通道“${deleteChannelTarget.name}”已删除。`, '通道已删除');
+      if (channelForm?.id === deleteChannelTarget.id) setChannelForm(null);
+      if (channelTestNotice?.id === deleteChannelTarget.id) setChannelTestNotice(null);
+      setDeleteChannelTarget(null);
+      await Promise.all([loadChannels(), fetchStatus(true)]);
+    } catch (err) {
+      toast.error(errorMessage(err), '删除通道失败');
+    } finally {
+      setDeleteBusy(false);
+    }
+  };
+
   const enabled = Boolean(status?.enabled && status?.configured);
   const busy = testBusy || checkBusy;
   const guarddInfo = status ? guarddSummary(status.signals) : null;
   const observedState = status?.signals.observedState ?? null;
+  const formOpen = channelForm !== null;
+  // Backward compatibility: older backends only return the single env `channel`.
+  const channelsForDisplay: AlertChannelConfig[] = status
+    ? (status.channels ?? (status.channel.url
+      ? [{
+          id: 'env',
+          name: '环境变量通道',
+          source: 'env',
+          type: status.channel.type || 'webhook',
+          scheme: status.channel.scheme,
+          host: status.channel.host,
+          url: status.channel.url,
+          hasQuery: status.channel.hasQuery,
+          enabled: true,
+          secretConfigured: status.channel.signing,
+          editable: false,
+          createdAt: null,
+          updatedAt: null,
+        }]
+      : []))
+    : [];
 
   return (
     <section className="card alerts-ops-card" aria-label="生产运维告警" data-alerts-state={status ? (enabled ? 'enabled' : 'disabled') : shouldFetch && errorStatus === 404 ? 'unavailable' : 'unknown'}>
@@ -349,6 +592,17 @@ export function AlertsOpsPanel({
         <div className="alerts-head-actions">
           {status && (
             <Badge tone={enabled ? 'success' : 'neutral'} dot>{enabled ? '告警已启用' : '外发通道未配置'}</Badge>
+          )}
+          {shouldFetch && status && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={openChannelConfig}
+              title="添加、编辑或测试 Webhook 通道"
+            >
+              <Settings2 size={14} />
+              配置通道
+            </button>
           )}
           {shouldFetch && (
             <button
@@ -427,7 +681,7 @@ export function AlertsOpsPanel({
 
             {!enabled && (
               <Notice tone="info" compact title="外发告警未配置">
-                未设置 <code>ALERT_WEBHOOK_URL</code> 时不会采样或外发告警。请在 root API 环境（如 <code>deploy/go/api.env</code>）配置后重启 API。
+                尚未配置可用的 Webhook 通道。点击“配置通道”添加并启用，或设置环境变量 <code>ALERT_WEBHOOK_URL</code>。
               </Notice>
             )}
 
@@ -435,16 +689,33 @@ export function AlertsOpsPanel({
               <div className="alerts-fact alerts-fact-channel">
                 <dt>外发通道</dt>
                 <dd>
-                  <div className="alerts-channel-row">
-                    <Badge tone="neutral">{(status.channel.type || 'webhook').toUpperCase()}</Badge>
-                    <code className="mono alerts-channel-url" title="已脱敏">{status.channel.url || '未配置'}</code>
-                    <Badge tone={status.channel.signing ? 'success' : 'neutral'} dot>
-                      {status.channel.signing ? 'HMAC 签名已配置' : '未配置签名'}
-                    </Badge>
-                    {status.channel.hasQuery && <Badge tone="warning">含查询参数（已隐藏）</Badge>}
-                  </div>
+                  {channelsForDisplay.length === 0 ? (
+                    <div className="alerts-channel-row">
+                      <Badge tone="neutral">WEBHOOK</Badge>
+                      <code className="mono alerts-channel-url">未配置</code>
+                    </div>
+                  ) : (
+                    <div className="alerts-channel-list">
+                      {channelsForDisplay.map((channel) => (
+                        <div className="alerts-channel-item" key={channel.id}>
+                          <div className="alerts-channel-row">
+                            <Badge tone="neutral">{(channel.type || 'webhook').toUpperCase()}</Badge>
+                            <strong className="alerts-channel-name">{channel.name}</strong>
+                            {channel.source === 'env'
+                              ? <Badge tone="info">环境变量 · 只读</Badge>
+                              : <Badge tone={channel.enabled ? 'success' : 'neutral'} dot>{channel.enabled ? '已启用' : '已停用'}</Badge>}
+                            <Badge tone={channel.secretConfigured ? 'success' : 'neutral'}>
+                              {channel.secretConfigured ? '已配置签名' : '未签名'}
+                            </Badge>
+                            {channel.hasQuery && <Badge tone="warning">含查询参数</Badge>}
+                          </div>
+                          <code className="mono alerts-channel-url" title="已脱敏">{channel.url}</code>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                   <span className="alerts-channel-note">
-                    URL 已脱敏，不显示路径与查询参数；签名密钥不回显。通道由 <code>ALERT_WEBHOOK_URL</code> / <code>ALERT_WEBHOOK_SECRET</code> 配置。
+                    地址已脱敏，签名密钥不回显；告警会发送到所有已启用的通道。
                   </span>
                 </dd>
               </div>
@@ -509,7 +780,7 @@ export function AlertsOpsPanel({
                 发送测试告警
               </button>
               <span className="alerts-action-hint">
-                “立即采样”刷新主机健康与变更信号；“发送测试告警”会真实投递到已配置的 Webhook。
+                “立即采样”刷新主机健康与变更信号；“发送测试告警”会投递到所有已启用的通道。
               </span>
             </div>
 
@@ -660,6 +931,15 @@ export function AlertsOpsPanel({
                               <strong>{delivery.title || delivery.event || '未命名事件'}</strong>
                               <span className="mono">{delivery.event || '—'}</span>
                               {delivery.message && <em title={delivery.message}>{delivery.message}</em>}
+                              {(delivery.targets?.length ?? 0) > 0 && (
+                                <div className="alerts-delivery-targets">
+                                  {delivery.targets?.map((target) => (
+                                    <Badge key={target.channelId} tone={deliveryTone(target.status)}>
+                                      {target.channelName} · {deliveryLabel(target.status)}
+                                    </Badge>
+                                  ))}
+                                </div>
+                              )}
                             </div>
                           </td>
                           <td><Badge tone={severityTone(delivery.severity)}>{severityLabel(delivery.severity)}</Badge></td>
@@ -684,12 +964,236 @@ export function AlertsOpsPanel({
             {status.queue.failed > 0 && (
               <p className="alerts-queue-foot">
                 <CheckCircle2 size={13} aria-hidden="true" />
-                有 {status.queue.failed} 条投递失败，将自动重试；详情见上方投递历史。
+                有 {status.queue.failed} 条投递失败；详情见上方投递历史。
               </p>
             )}
           </>
         )}
       </div>
+
+      <Modal
+        open={configOpen}
+        onClose={closeChannelConfig}
+        title="Webhook 通道"
+        subtitle="告警会发送到所有已启用的通道。"
+        icon={<Settings2 size={19} />}
+        size="lg"
+        closeDisabled={channelSaving || deleteBusy}
+        footer={(
+          <button type="button" className="btn btn-secondary" onClick={closeChannelConfig} disabled={channelSaving || deleteBusy}>
+            关闭
+          </button>
+        )}
+      >
+        <div className="alerts-config">
+          {channelsError && (
+            <Notice
+              tone={channelsErrorStatus === 403 || channelsErrorStatus === 404 ? 'info' : 'danger'}
+              compact
+              title="无法读取通道配置"
+            >
+              {channelsError}
+              {channelsErrorStatus !== 403 && channelsErrorStatus !== 404 && (
+                <div className="alerts-retry-row">
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => void loadChannels()} disabled={channelsLoading}>
+                    {channelsLoading ? <Spinner size={14} /> : <RefreshCw size={14} />} 重试
+                  </button>
+                </div>
+              )}
+            </Notice>
+          )}
+          {!channelsError && !encryptionAvailable && (
+            <Notice tone="warning" compact title="无法保存通道">
+              未配置数据加密密钥（<code>VANTAGE_DATA_KEY</code>），无法新增或修改通道。请配置后重启 API。
+            </Notice>
+          )}
+          {!channelsError && (
+            <>
+              <div className="alerts-config-head">
+                <span className="alerts-config-count">{channels.length} 个通道</span>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={startAddChannel}
+                  disabled={!encryptionAvailable || formOpen || channelRowBusy !== null || channelSaving || deleteBusy || channelsLoading}
+                >
+                  <Plus size={14} /> 新增通道
+                </button>
+              </div>
+              {channelsLoading && !channelsLoaded && <InlineLoading label="正在读取通道…" />}
+              {channelsLoaded && channels.length === 0 && <p className="alerts-empty">尚未配置 Webhook 通道。</p>}
+              <div className="alerts-config-list">
+                {channels.map((channel) => (
+                  <div className="alerts-config-item" key={channel.id}>
+                    <div className="alerts-config-row">
+                      <div className="alerts-config-main">
+                        <div className="alerts-config-title">
+                          <strong>{channel.name}</strong>
+                          {channel.source === 'env'
+                            ? <Badge tone="info">环境变量 · 只读</Badge>
+                            : <Badge tone={channel.enabled ? 'success' : 'neutral'} dot>{channel.enabled ? '已启用' : '已停用'}</Badge>}
+                          <Badge tone={channel.secretConfigured ? 'success' : 'neutral'}>
+                            {channel.secretConfigured ? '已配置签名' : '未签名'}
+                          </Badge>
+                          {channel.hasQuery && <Badge tone="warning">含查询参数</Badge>}
+                        </div>
+                        <code className="mono alerts-config-url" title="已脱敏">{channel.url}</code>
+                      </div>
+                      <div className="alerts-config-actions">
+                        {channel.source !== 'env' && (
+                          <Switch
+                            checked={channel.enabled}
+                            onChange={(next) => void toggleChannel(channel, next)}
+                            disabled={!encryptionAvailable || formOpen || channelRowBusy !== null || channelSaving || deleteBusy}
+                            loading={channelRowBusy === `toggle:${channel.id}`}
+                            label={`${channel.enabled ? '停用' : '启用'}通道 ${channel.name}`}
+                          />
+                        )}
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => void testChannel(channel)}
+                          disabled={formOpen || channelRowBusy !== null || channelSaving || deleteBusy}
+                          title="只向此通道发送一条测试告警"
+                        >
+                          {channelRowBusy === `test:${channel.id}` ? <Spinner size={14} /> : <Send size={14} />} 测试
+                        </button>
+                        {channel.editable && (
+                          <>
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              onClick={() => startEditChannel(channel)}
+                              disabled={!encryptionAvailable || formOpen || channelRowBusy !== null || channelSaving || deleteBusy}
+                            >
+                              <Pencil size={14} /> 编辑
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm alerts-danger-btn"
+                              onClick={() => setDeleteChannelTarget(channel)}
+                              disabled={!encryptionAvailable || formOpen || channelRowBusy !== null || channelSaving || deleteBusy}
+                            >
+                              <Trash2 size={14} /> 删除
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    {channelTestNotice?.id === channel.id && (
+                      <Notice tone={channelTestNotice.notice.tone} compact title={channelTestNotice.notice.title}>
+                        {channelTestNotice.notice.message}
+                      </Notice>
+                    )}
+                  </div>
+                ))}
+              </div>
+              {channelForm && (
+                <form className="alerts-channel-form" onSubmit={(event) => void submitChannelForm(event)}>
+                  <div className="alerts-channel-form-head">
+                    <strong>{channelForm.id ? '编辑通道' : '新增通道'}</strong>
+                    <span>已保存的地址和密钥不会回显。</span>
+                  </div>
+                  <div className="alerts-form-grid">
+                    <label className="field">
+                      <span className="field-label">名称 <em>*</em></span>
+                      <input
+                        className="input"
+                        value={channelForm.name}
+                        maxLength={64}
+                        required
+                        disabled={channelSaving}
+                        placeholder="例如 值班群机器人"
+                        onChange={(event) => setChannelForm({ ...channelForm, name: event.target.value })}
+                      />
+                    </label>
+                    <label className="field">
+                      <span className="field-label">Webhook URL {channelForm.id ? '（留空保留当前）' : <em>*</em>}</span>
+                      <input
+                        className="input mono"
+                        type="url"
+                        value={channelForm.url}
+                        required={!channelForm.id}
+                        disabled={channelSaving}
+                        autoComplete="off"
+                        spellCheck={false}
+                        placeholder={channelForm.id ? '已保存，留空不修改' : 'https://…'}
+                        onChange={(event) => setChannelForm({ ...channelForm, url: event.target.value })}
+                      />
+                    </label>
+                  </div>
+                  <span className="field-hint">仅支持 https://（回环地址可用 http:// 供本地测试）；地址内不得包含用户名或密码。</span>
+                  <label className="field">
+                    <span className="field-label">
+                      签名密钥（可选{channelForm.id && channelForm.secretConfigured ? '，留空保留当前' : ''}）
+                    </span>
+                    <input
+                      className="input"
+                      type="password"
+                      value={channelForm.secret}
+                      disabled={channelSaving || channelForm.clearSecret}
+                      autoComplete="new-password"
+                      placeholder={channelForm.id && channelForm.secretConfigured ? '已保存，留空不修改' : '留空则不签名'}
+                      onChange={(event) => setChannelForm({ ...channelForm, secret: event.target.value })}
+                    />
+                  </label>
+                  <div className="alerts-form-checks">
+                    <label className="alerts-check">
+                      <input
+                        type="checkbox"
+                        checked={channelForm.enabled}
+                        disabled={channelSaving}
+                        onChange={(event) => setChannelForm({ ...channelForm, enabled: event.target.checked })}
+                      />
+                      启用此通道
+                    </label>
+                    {channelForm.id && channelForm.secretConfigured && (
+                      <label className="alerts-check">
+                        <input
+                          type="checkbox"
+                          checked={channelForm.clearSecret}
+                          disabled={channelSaving}
+                          onChange={(event) => setChannelForm({
+                            ...channelForm,
+                            clearSecret: event.target.checked,
+                            secret: event.target.checked ? '' : channelForm.secret,
+                          })}
+                        />
+                        清除已保存的签名密钥
+                      </label>
+                    )}
+                  </div>
+                  {channelFormError && <Notice tone="danger" compact title="保存失败">{channelFormError}</Notice>}
+                  <div className="alerts-channel-form-actions">
+                    <button type="submit" className="btn btn-primary btn-sm" disabled={channelSaving || !encryptionAvailable}>
+                      {channelSaving ? <Spinner size={14} /> : null}
+                      {channelForm.id ? '保存更改' : '添加通道'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => { setChannelForm(null); setChannelFormError(null); }}
+                      disabled={channelSaving}
+                    >
+                      取消
+                    </button>
+                  </div>
+                </form>
+              )}
+            </>
+          )}
+        </div>
+      </Modal>
+
+      <ConfirmDialog
+        open={deleteChannelTarget !== null}
+        title="删除通道"
+        description={deleteChannelTarget ? `删除“${deleteChannelTarget.name}”？尚未投递的告警将不再发送到此通道。` : undefined}
+        confirmLabel="删除"
+        busy={deleteBusy}
+        onClose={() => { if (!deleteBusy) setDeleteChannelTarget(null); }}
+        onConfirm={() => void confirmDeleteChannel()}
+      />
     </section>
   );
 }

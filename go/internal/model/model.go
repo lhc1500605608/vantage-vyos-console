@@ -190,6 +190,8 @@ type SessionUser struct {
 	ID                    int64        `json:"id"`
 	Username              string       `json:"username"`
 	DisplayName           string       `json:"displayName"`
+	Email                 string       `json:"email"`
+	AvatarURL             string       `json:"avatarUrl,omitempty"`
 	Role                  Role         `json:"role"`
 	Enabled               bool         `json:"enabled"`
 	Permissions           []Permission `json:"permissions"`
@@ -201,6 +203,8 @@ type ManagedUser struct {
 	ID                     int64        `json:"id"`
 	Username               string       `json:"username"`
 	DisplayName            string       `json:"displayName"`
+	Email                  string       `json:"email"`
+	AvatarURL              string       `json:"avatarUrl,omitempty"`
 	Role                   Role         `json:"role"`
 	Enabled                bool         `json:"enabled"`
 	Permissions            []Permission `json:"permissions"`

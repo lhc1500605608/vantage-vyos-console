@@ -80,6 +80,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           next?.id !== previous?.id ||
           next?.role !== previous?.role ||
           next?.enabled !== previous?.enabled ||
+          next?.displayName !== previous?.displayName ||
+          next?.email !== previous?.email ||
+          next?.avatarUrl !== previous?.avatarUrl ||
           Boolean(next?.mfaEnabled) !== Boolean(previous?.mfaEnabled) ||
           Boolean(next?.mfaEnrollmentRequired) !== Boolean(current?.mfaEnrollmentRequired)
         ) {

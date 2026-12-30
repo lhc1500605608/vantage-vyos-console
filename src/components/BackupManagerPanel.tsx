@@ -193,8 +193,9 @@ function operationMeta(operation: BackupLastOperation): { kindLabel: string; cod
     BUSY: '忙 · 未执行',
     TIMEOUT: '超时',
     CANCELED: '已取消',
+    UPLOAD_FAILED: '本地上传成功 · WebDAV 失败',
   };
-  const tone = code === 'OK' ? 'success' : code === 'FAILED' ? 'danger' : code === 'BUSY' || code === 'TIMEOUT' ? 'warning' : 'neutral';
+  const tone = code === 'OK' ? 'success' : code === 'FAILED' || code === 'UPLOAD_FAILED' ? 'danger' : code === 'BUSY' || code === 'TIMEOUT' ? 'warning' : 'neutral';
   return { kindLabel, code, codeLabel: labels[code] ?? code, tone };
 }
 
@@ -206,6 +207,8 @@ function operationDetail(operation: BackupLastOperation): string {
     if (operation.kept !== undefined && operation.kept !== null) parts.push(`保留 ${operation.kept} 份`);
     if (operation.pruned !== undefined && operation.pruned !== null) parts.push(`清理 ${operation.pruned} 份`);
     if (operation.skipped !== undefined && operation.skipped !== null) parts.push(`跳过 ${operation.skipped} 份`);
+    if (operation.uploadStatus === 'ok') parts.push('WebDAV 上传成功');
+    else if (operation.uploadStatus === 'failed') parts.push(`WebDAV 上传失败${operation.uploadCode ? `（${operation.uploadCode}）` : ''}`);
   } else if (operation.kind === 'verify') {
     if (operation.verified !== undefined && operation.verified !== null) parts.push(`通过 ${operation.verified} 份`);
     if (operation.failed !== undefined && operation.failed !== null) parts.push(`失败 ${operation.failed} 份`);
@@ -316,12 +319,19 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
     try {
       const result = await api<BackupRunResult>('/backups/run', { method: 'POST', body: {} });
       setVerifyResult(null);
+      const uploadFailed = result.uploadStatus === 'failed';
+      const uploadNote = result.uploadStatus === 'ok'
+        ? `；已上传 WebDAV（${result.uploadTarget || '已配置目标'}）`
+        : uploadFailed
+          ? `；WebDAV 上传失败（${result.uploadCode || '未知错误'}），本地归档已保留`
+          : '';
       setActionNotice({
-        tone: 'success',
-        title: '加密备份已创建',
-        message: `已生成 ${result.name}（${formatBytes(result.size)}），快照 ${result.snapshot || '未记录'}；保留 ${result.kept} 份（策略 ${result.retention} 份），清理 ${result.pruned} 份，跳过 ${result.skipped} 份。`,
+        tone: uploadFailed ? 'warning' : 'success',
+        title: uploadFailed ? '本地归档已创建，WebDAV 上传失败' : '加密备份归档已创建',
+        message: `已生成 ${result.name}（${formatBytes(result.size)}，${result.container || 'tar.gz'}），快照 ${result.snapshot || '未记录'}；保留 ${result.kept} 份（策略 ${result.retention} 份），清理 ${result.pruned} 份，跳过 ${result.skipped} 份${uploadNote}。归档仅含加密的路由配置，不含 Vantage 数据库。`,
       });
-      toast.success(`已创建 ${result.name}：保留 ${result.kept} 份，清理 ${result.pruned} 份。`, '加密备份完成');
+      if (uploadFailed) toast.warning(`本地归档 ${result.name} 已保留；WebDAV 上传失败（${result.uploadCode || '未知错误'}）。`, 'WebDAV 上传失败');
+      else toast.success(`已创建 ${result.name}：保留 ${result.kept} 份，清理 ${result.pruned} 份${result.uploadStatus === 'ok' ? '，已上传 WebDAV' : ''}。`, '加密备份归档完成');
       await fetchStatus(true);
     } catch (err) {
       applyActionError(err, 'run');
@@ -367,7 +377,7 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
     setActionNotice(null);
     try {
       const result = await downloadBackupCiphertext(entry.name, entry.size);
-      toast.success(`已开始下载 ${result.name}（${formatBytes(result.size)}）；文件仅含密文，需在主机侧用口令解密。`, '开始下载');
+      toast.success(`已开始下载 ${result.name}（${formatBytes(result.size)}）；文件为 ${entry.container || (entry.name.endsWith('.tar.gz') ? 'tar.gz' : 'vngbak')} 加密备份，仅含密文与清单，需在主机侧用口令解密。`, '开始下载');
     } catch (err) {
       applyActionError(err, 'download');
     } finally {
@@ -386,7 +396,7 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
       <div className="card-head">
         <div>
           <div className="card-title"><HardDrive size={16} aria-hidden="true" />加密备份管理</div>
-          <div className="card-sub">创建、校验加密配置备份并下载密文；恢复仅限 CLI</div>
+          <div className="card-sub">生成、校验和下载单个加密 .tar.gz；可选 WebDAV 上传。恢复仅限主机。</div>
         </div>
         <div className="backup-head-actions">
           {status && <Badge tone={stateMeta.tone} dot>{stateMeta.label}</Badge>}
@@ -407,7 +417,7 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
         <p className="backup-boundary">
           <LockKeyhole size={13} aria-hidden="true" />
           <span>
-            <strong>配置边界：</strong>口令与备份目录由 root 在 guardd.env 配置（<code>VANTAGE_BACKUP_PASSPHRASE_FILE</code> 或 <code>VANTAGE_BACKUP_PASSPHRASE</code>、<code>VANTAGE_BACKUP_DIR</code>）；Web 不接收、不保存、不回显口令。
+            <strong>仅保存路由配置。</strong> 每个备份为一个加密 <code>.tar.gz</code>，不含 Vantage 数据库或 <code>VANTAGE_DATA_KEY</code>。口令、目录与 WebDAV 由 root 在 guardd.env 配置，Web 不回显凭据。
           </span>
         </p>
 
@@ -486,6 +496,36 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
                   {' · '}任务超时 {status.limits?.jobTimeoutSeconds ? `${formatCount(status.limits.jobTimeoutSeconds)} 秒` : '由 guardd 控制'}
                 </dd>
               </div>
+              <div data-backup-webdav={status.webdav?.configured ? (status.webdav.code || 'configured') : 'disabled'}>
+                <dt>WebDAV 目的地</dt>
+                <dd>
+                  {status.webdav?.configured
+                    ? (
+                      <>
+                        <span className="mono">{status.webdav.target || '已配置（目标已脱敏）'}</span>
+                        <em className="backup-fact-note">
+                          {status.webdav.code === 'WEBDAV_READY' ? '已启用，每次成功归档后上传' : `配置异常（${status.webdav.code}），本地备份不受影响`}
+                        </em>
+                      </>
+                    )
+                    : '未配置（仅本地备份目录）'}
+                </dd>
+              </div>
+              <div data-backup-last-upload={status.lastUpload ? status.lastUpload.status : 'none'}>
+                <dt>最近 WebDAV 上传</dt>
+                <dd>
+                  {status.lastUpload
+                    ? (
+                      <>
+                        {status.lastUpload.status === 'ok' ? '成功' : `失败（${status.lastUpload.code || '未知错误'}）`}
+                        <em className="backup-fact-note">
+                          {formatLocalTime(status.lastUpload.at)} · <span className="mono">{shortenMiddle(status.lastUpload.name, 28)}</span>
+                        </em>
+                      </>
+                    )
+                    : '尚无上传记录'}
+                </dd>
+              </div>
             </dl>
 
             <div className="backup-last-op" data-backup-last-op={status.lastOperation ? (status.lastOperation.code || (status.lastOperation.ok ? 'OK' : 'FAILED')) : 'none'}>
@@ -538,7 +578,7 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
               <span className="backup-action-hint">
                 {actionLocked
                   ? `${lockedReason}。${status.busy && busyAction === null && !downloading ? '完成后会自动刷新状态。' : ''}`
-                  : '“立即备份”会清理超出保留份数的旧备份；“校验全部”不修改配置。'}
+                  : '立即备份生成一个 .tar.gz 并按保留份数清理旧备份；配置 WebDAV 时同时上传。'}
               </span>
             </div>
 
@@ -600,11 +640,11 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
                   <table className="data-table backup-table">
                     <thead>
                       <tr>
-                        <th>备份文件（密文）</th>
+                        <th>备份归档 / 文件（密文）</th>
                         <th>大小</th>
                         <th>创建时间</th>
                         <th>快照 / 主机</th>
-                        <th>格式</th>
+                        <th>容器 / 上传</th>
                         <th>操作</th>
                       </tr>
                     </thead>
@@ -627,17 +667,27 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
                               <em>{entry.hostname ? <span className="mono">{entry.hostname}</span> : '主机名未记录'}</em>
                             </div>
                           </td>
-                          <td><Badge tone="neutral">v{entry.formatVersion}</Badge></td>
+                          <td>
+                            <div className="backup-container">
+                              <Badge tone={entry.container === 'vngbak' ? 'neutral' : 'info'}>
+                                {entry.container || (entry.name.endsWith('.tar.gz') ? 'tar.gz' : 'vngbak')} · v{entry.formatVersion}
+                              </Badge>
+                              {entry.uploadStatus === 'ok' && <em className="backup-fact-note">WebDAV 已上传</em>}
+                              {entry.uploadStatus === 'failed' && (
+                                <em className="backup-fact-note">WebDAV 失败{entry.uploadCode ? `（${entry.uploadCode}）` : ''}</em>
+                              )}
+                            </div>
+                          </td>
                           <td>
                             <button
                               type="button"
                               className="btn btn-secondary btn-sm"
                               onClick={() => void handleDownload(entry)}
                               disabled={actionLocked}
-                              title={actionLocked ? lockedReason : '下载该备份的密文（.vngbak），不含明文与口令'}
+                              title={actionLocked ? lockedReason : `下载该备份（${entry.container || (entry.name.endsWith('.tar.gz') ? '.tar.gz 归档' : '.vngbak')}，仅含密文与清单），不含明文与口令`}
                             >
                               {downloading === entry.name ? <Spinner size={14} /> : <Download size={14} />}
-                              {downloading === entry.name ? '下载中…' : '下载密文'}
+                              {downloading === entry.name ? '下载中…' : '下载归档'}
                             </button>
                           </td>
                         </tr>
@@ -649,7 +699,7 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
               <p className="backup-table-note">
                 <Info size={13} aria-hidden="true" />
                 <span>
-                  格式 <code>v{entries[0]?.formatVersion ?? '—'}</code> 为备份容器版本；下载时会校验完整性，通过后才保存；“校验全部”在内存中校验，不写文件。
+                  新备份为单个 <code>.tar.gz</code>（v{entries[0]?.formatVersion ?? '—'}），兼容旧 <code>.vngbak</code>。下载前校验格式与完整性；校验全部只在内存中验证。
                 </span>
               </p>
             </section>
@@ -657,7 +707,7 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
             <p className="backup-restore-note">
               <Terminal size={13} aria-hidden="true" />
               <span>
-                <strong>恢复仅限 CLI：</strong>请先停止 guardd，再由 root 在主机执行 <code>vantage-ctl backup restore FILE --yes --passphrase-file …</code>。本页不提供恢复、删除或单独清理；旧备份由“立即备份”按保留策略自动清理。
+                <strong>恢复仅限主机：</strong>停止 guardd 后以 root 执行 <code>vantage-ctl backup restore FILE --yes --passphrase-file …</code>，或运行 <code>vantage-ctl --direct</code> 在 Snapshots 按 <code>i</code> 导入。仅恢复路由配置。
               </span>
             </p>
           </>

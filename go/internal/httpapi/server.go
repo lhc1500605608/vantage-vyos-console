@@ -27,7 +27,9 @@ import (
 
 const maxJSONBody = 1 << 20 // 1 MiB, matching express.json({ limit: '1mb' })
 
-const contentSecurityPolicy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
+// img-src also allows http(s) so admins can set external wallpaper URLs; image
+// bytes are rendered by the browser and are never fetched by the API server.
+const contentSecurityPolicy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: http:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
 
 type ctxKey int
 
@@ -35,6 +37,7 @@ const (
 	userKey ctxKey = iota
 	tokenKey
 	serverKey
+	apiKeyKey
 )
 
 // Server wires the store, core services and the shared mux. Other modules may use Config, Store,
@@ -48,10 +51,15 @@ type Server struct {
 	Vault    *auth.Vault
 	Trail    *store.AuditTrail
 	Users    *auth.UserService
+	APIKeys  *auth.APIKeyService
 
 	// SecretUsage reports the Compose stacks referencing a vault secret. Integrators assign
 	// StacksService.NamesUsingSecret here; nil means no references.
 	SecretUsage func(name string) []string
+
+	// ClientDirectory lists discovered LAN clients for modules that bind to them (Wake-on-LAN
+	// targets). router.Register assigns it; nil means the directory is unavailable.
+	ClientDirectory ClientDirectoryFunc
 
 	mux *http.ServeMux
 
@@ -60,6 +68,7 @@ type Server struct {
 	accountThrottle       *auth.LoginThrottle
 	loginGate             *auth.LoginRateGate
 	securityLogGate       *auth.LoginRateGate
+	apiKeyThrottle        *auth.LoginThrottle
 
 	oidc *oidcRuntime
 }
@@ -106,6 +115,10 @@ func Build(cfg *config.Config, st *store.Store) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	apiKeySvc, err := auth.NewAPIKeyService(st)
+	if err != nil {
+		return nil, err
+	}
 	s := &Server{
 		Config:                cfg,
 		Store:                 st,
@@ -115,12 +128,14 @@ func Build(cfg *config.Config, st *store.Store) (*Server, error) {
 		Vault:                 vault,
 		Trail:                 store.NewAuditTrail(st.DB()),
 		Users:                 auth.NewUserService(st),
+		APIKeys:               apiKeySvc,
 		mux:                   http.NewServeMux(),
 		sourceAccountThrottle: auth.NewLoginThrottle(5, 15*60*1000, 5000),
 		ipFailureThrottle:     auth.NewLoginThrottle(20, 15*60*1000, 5000),
 		accountThrottle:       auth.NewLoginThrottle(20, 15*60*1000, 5000),
 		loginGate:             auth.NewLoginRateGate(30, 60_000, 10000, "LOGIN_RATE_LIMITED", "登录请求过于频繁，请稍后重试。"),
 		securityLogGate:       auth.NewLoginRateGate(5, 60_000, 5000, "SECURITY_LOG_LIMITED", "安全日志过于频繁。"),
+		apiKeyThrottle:        auth.NewLoginThrottle(20, 60_000, 5000),
 	}
 	now := time.Now().UnixMilli()
 	_, _ = mfaSvc.CleanupExpired(now)
@@ -132,6 +147,7 @@ func Build(cfg *config.Config, st *store.Store) (*Server, error) {
 		return nil, err
 	}
 	s.registerCoreRoutes()
+	s.registerAPIKeyRoutes()
 	return s, nil
 }
 
@@ -463,21 +479,39 @@ var publicExact = map[string]bool{
 
 func isAPIPath(path string) bool { return path == "/api" || strings.HasPrefix(path, "/api/") }
 
-func isPublicAPIPath(path string) bool {
+func isPublicAPIPath(method, path string) bool {
 	if publicExact[path] {
 		return true
 	}
-	return strings.HasPrefix(path, "/api/auth/oidc/")
+	if strings.HasPrefix(path, "/api/auth/oidc/") {
+		return true
+	}
+	// The login page needs the appearance config and its uploaded images before
+	// any session exists; writes to the same paths still require admin auth.
+	if method == http.MethodGet || method == http.MethodHead {
+		return path == "/api/appearance" || strings.HasPrefix(path, "/api/appearance/assets/")
+	}
+	return false
 }
 
 func isCSRFExempt(path string) bool {
 	return path == "/api/ingest/flows" || strings.HasPrefix(path, "/api/auth/oidc/")
 }
 
+// allowsMultipartUpload permits only the admin appearance image upload to use
+// multipart/form-data; its CSRF origin/header checks still run beforehand.
+func allowsMultipartUpload(r *http.Request, mediaType string) bool {
+	return r.Method == http.MethodPost && r.URL.Path == "/api/appearance/assets" && mediaType == "multipart/form-data"
+}
+
 // allowsMFAEnrollmentExempt reports which self-service routes remain reachable while an account
 // still owes MFA enrollment under the configured policy (mirrors app.ts ordering).
 func allowsWhileEnrollmentRequired(path string) bool {
-	if path == "/api/auth/me" || path == "/api/auth/logout" {
+	if path == "/api/auth/me" || path == "/api/auth/logout" || path == "/api/auth/profile" {
+		return true
+	}
+	// Avatar images carry no protected data and must render inside the enrollment self-service pages.
+	if strings.HasPrefix(path, "/api/users/") && strings.HasSuffix(path, "/avatar") {
 		return true
 	}
 	for _, prefix := range []string{"/api/auth/mfa", "/api/auth/webauthn/credentials", "/api/auth/webauthn/register/", "/api/auth/webauthn/step-up/"} {
@@ -514,6 +548,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}()
 	s.setSecurityHeaders(w, r)
 
+	// Machine API keys are resolved before cookies. A request that presents a key header on
+	// a protected API path is authenticated by that key alone; cookies are ignored (no
+	// fallback) and its CSRF header/content-type gates are skipped once the key verifies.
+	if isAPIPath(r.URL.Path) && apiKeyEligiblePath(r) {
+		if creds, present := apiKeyCredentialsFromRequest(r); present {
+			s.handleAPIKeyRequest(w, r, creds)
+			return
+		}
+	}
+
 	// cookie-parser + session resolution run before CSRF/authorization.
 	token := ""
 	if cookie, err := r.Cookie(auth.SessionCookie); err == nil {
@@ -546,12 +590,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			mediaType := strings.ToLower(strings.TrimSpace(strings.Split(r.Header.Get("Content-Type"), ";")[0]))
-			if method != http.MethodDelete && mediaType != "application/json" {
+			if method != http.MethodDelete && mediaType != "application/json" && !allowsMultipartUpload(r, mediaType) {
 				s.writeError(w, r, model.NewAppError(415, "UNSUPPORTED_MEDIA_TYPE", "写操作需要使用 application/json。"))
 				return
 			}
 		}
-		if !isPublicAPIPath(r.URL.Path) {
+		if !isPublicAPIPath(r.Method, r.URL.Path) {
 			if user == nil {
 				s.writeError(w, r, model.NewAppError(401, "UNAUTHENTICATED", "请先登录控制台。"))
 				return

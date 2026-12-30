@@ -119,28 +119,36 @@ func backupUsageText() string {
 		"  vantage-ctl backup create --output FILE [--snapshot NAME] [--passphrase-file PATH] [--state-dir DIR] [--force]",
 		"  vantage-ctl backup verify FILE [--passphrase-file PATH]",
 		"  vantage-ctl backup restore FILE --yes [--passphrase-file PATH] [--state-dir DIR] [--socket PATH]",
+		"  vantage-ctl backup import FILE --yes [--passphrase-file PATH] [--state-dir DIR] [--socket PATH]",
 		"  vantage-ctl backup run --output-dir DIR --keep N [--prune] [--prefix NAME] [--snapshot NAME] [--passphrase-file PATH] [--state-dir DIR]",
 		"  vantage-ctl backup list --output-dir DIR",
 		"  vantage-ctl backup verify-all --output-dir DIR [--passphrase-file PATH]",
 		"  vantage-ctl backup prune --output-dir DIR --keep N",
 		"  vantage-ctl backup help",
 		"",
-		"RUN (for cron / systemd timers)",
-		"  Creates one encrypted backup in DIR using the same Create path and default format as",
-		"  'backup create', named <prefix>-YYYYMMDDTHHMMSSZ-<12 hex>.vngbak (UTC, mode 0600, atomic).",
-		"  The successful backup is recorded in .vantage-backup-manifest.json (mode 0600, atomic,",
-		"  no secrets/plaintext). With --prune, after the new backup has succeeded, only",
-		"  manifest-tracked, strictly named regular files whose content has the backup magic",
-		"  beyond the newest --keep are deleted. Without --prune nothing is deleted. A failed",
-		"  creation never prunes and never changes the manifest. A directory lock",
-		"  (.vantage-backup.lock) prevents concurrent run/prune operations. The existing",
-		"  'backup create --output FILE' remains an unmanaged single-file export.",
+		"RUN (for cron / systemd timers and manual backups)",
+		"  Creates ONE consolidated encrypted archive in DIR, named",
+		"  <prefix>-YYYYMMDDTHHMMSSZ-<12 hex>.tar.gz (UTC, mode 0600, fsync + atomic rename).",
+		"  The archive holds a bounded plaintext manifest and the AES-256-GCM/scrypt encrypted",
+		"  router-config payload; no plaintext credentials, configuration or Vantage SQLite",
+		"  database are included. The successful backup is recorded in",
+		"  .vantage-backup-manifest.json (mode 0600, atomic, no secrets/plaintext). With --prune,",
+		"  after the new backup has succeeded, only manifest-tracked, strictly named regular files",
+		"  with the matching container magic beyond the newest --keep are deleted. Without",
+		"  --prune nothing is deleted. A failed creation never prunes and never changes the",
+		"  manifest. A directory lock (.vantage-backup.lock) prevents concurrent run/prune.",
+		"  If VANTAGE_BACKUP_WEBDAV_URL is configured (root env), each successful archive is also",
+		"  uploaded with HTTPS PUT + Basic Auth. An upload failure is recorded and exits 1 but",
+		"  never deletes the local archive; remote retention is manual (no WebDAV DELETE).",
+		"  'backup create --output FILE' remains an unmanaged export: FILE ending in .tar.gz",
+		"  creates the same consolidated archive; any other suffix keeps the legacy .vngbak.",
 		"",
 		"LIST",
-		"  Scans DIR for <prefix>-<UTC>-<hex>.vngbak candidates and reads each file's own header",
-		"(filename is not trusted for metadata). Needs no passphrase, writes nothing. Metadata is",
-		"unauthenticated until 'backup verify'/'verify-all' succeeds. Foreign files are ignored;",
-		"symlinks/non-regular entries are skipped, never followed. Exit 1 if a candidate is corrupt.",
+		"  Scans DIR for managed .tar.gz archives and legacy .vngbak envelopes and reads each",
+		"  file's own header (filename is not trusted for metadata). Needs no passphrase, writes",
+		"  nothing. Metadata is unauthenticated until 'backup verify'/'verify-all' succeeds.",
+		"  Foreign files are ignored; symlinks/non-regular entries are skipped, never followed.",
+		"  Exit 1 if a candidate is corrupt.",
 		"",
 		"VERIFY-ALL",
 		"  Decrypts and authenticates every managed candidate in memory (no writes, no config or",
@@ -156,24 +164,42 @@ func backupUsageText() string {
 		"CREATE",
 		"  Encrypts the latest guardd LKG snapshot (or a retained lkg-*.boot snapshot named by",
 		"  --snapshot) into a self-contained file written with mode 0600 via atomic rename.",
+		"  If --output ends in .tar.gz the consolidated archive (manifest.json + encrypted",
+		"  router-config.vngbak) is written; otherwise the legacy .vngbak envelope is written.",
 		"  The source fingerprint recorded in the guardd manifest is required and embedded.",
 		"  No plaintext temporary file is created. Existing output is replaced only with --force.",
 		"",
 		"VERIFY",
 		"  Decrypts and authenticates the backup entirely in memory. Needs no root and writes",
-		"  nothing. Checks the AES-256-GCM tag, header/payload consistency and the embedded",
-		"  snapshot fingerprint; reports metadata only, never the configuration text.",
+		"  nothing. Accepts both consolidated .tar.gz archives and legacy .vngbak envelopes,",
+		"  checks the AES-256-GCM tag, archive manifest/payload checksum and metadata agreement,",
+		"  header/payload consistency and the embedded snapshot fingerprint; reports metadata",
+		"  only, never the configuration text.",
 		"",
-		"RESTORE",
-		"  Requires root on Linux, explicit --yes and an inactive guardd (the admin socket must",
-		"  not answer and the guardd WAL must not contain an active transaction). Stop guardd",
-		"  first. Before loading, the current running configuration is captured as a native",
-		"  emergency snapshot: guardd snapshots/tx-pre-restore-*.boot when the Store is usable,",
-		"  otherwise a root-only file under /config/vantage/backup-emergency. The decrypted",
+		"RESTORE / IMPORT",
+		"  'restore' and its alias 'import' accept both consolidated .tar.gz archives and legacy",
+		"  .vngbak files. Requires root on Linux, explicit --yes and an inactive guardd (the admin",
+		"  socket must not answer and the guardd WAL must not contain an active transaction).",
+		"  Stop guardd first. Before loading, the current running configuration is captured as a",
+		"  native emergency snapshot: guardd snapshots/tx-pre-restore-*.boot when the Store is",
+		"  usable, otherwise a root-only file under /config/vantage/backup-emergency. The decrypted",
 		"  backup is staged only for vbash load as a mode 0600 file in a root-only 0700 directory",
 		"  and removed immediately afterwards. Order: LoadCommit, live fingerprint check,",
 		"  confirm, save. Confirm is never sent unless the live fingerprint matches. On mismatch",
-		"  the previous snapshot is reloaded and verified before any confirm.",
+		"  the previous snapshot is reloaded and verified before any confirm. Only the router",
+		"  configuration is restored; the Vantage SQLite database, settings, users and audit data",
+		"  are NOT part of the archive and are never overwritten by restore/import.",
+		"  In the TUI (offline rescue, --direct as root) press i in the Snapshots view to import",
+		"  a backup archive: enter the local file path, review the validated header and confirm.",
+		"",
+		"WEBDAV (optional root-owned upload destination)",
+		"  VANTAGE_BACKUP_WEBDAV_URL=https://dav.example.com/path/ (HTTPS required; http is",
+		"  accepted only for loopback hosts), VANTAGE_BACKUP_WEBDAV_USERNAME and exactly one of",
+		"  VANTAGE_BACKUP_WEBDAV_PASSWORD_FILE (root 0600 regular file) or",
+		"  VANTAGE_BACKUP_WEBDAV_PASSWORD. Each successful managed run archive is PUT to the",
+		"  directory with Basic Auth; redirects are refused, TLS verification is mandatory and",
+		"  credentials, URL paths and raw network errors are never printed or stored. Remote",
+		"  retention is manual; Vantage never sends DELETE to WebDAV.",
 		"",
 		"PASSPHRASE",
 		"  Use --passphrase-file PATH: a regular file owned by the invoking user and not",
@@ -184,12 +210,13 @@ func backupUsageText() string {
 		"  the file cannot be restored.",
 		"",
 		"OFFSITE",
-		"  The backup file is self-contained ciphertext. Copy it with standard tools (scp, rsync,",
-		"  rclone or an object-store client) and keep several generations off the router. Verify",
-		"  a copy periodically with 'backup verify' or 'backup verify-all'. No cloud SDK is built in.",
-		"  The manifest is local tracking metadata only; offsite copies need only the .vngbak files.",
-		"  See docs/ENCRYPTED-BACKUP.md for systemd timer/cron samples, rclone/scp examples and",
-		"  alert integration advice (samples are documentation only and are not installed).",
+		"  Each backup is one self-contained .tar.gz archive (or a legacy .vngbak envelope). Copy",
+		"  it with standard tools (scp, rsync, rclone) or configure the optional WebDAV upload and",
+		"  keep several generations off the router. Verify a copy periodically with 'backup verify'",
+		"  or 'backup verify-all'. No cloud SDK is built in. The manifest is local tracking metadata",
+		"  only; offsite copies need only the backup files. Always keep the passphrase separate.",
+		"  See docs/ENCRYPTED-BACKUP.md for systemd timer/cron samples, WebDAV setup, import and",
+		"  TUI rescue instructions (samples are documentation only and are not installed).",
 	}, "\n")
 }
 
@@ -210,7 +237,7 @@ func runBackupCLI(ctx context.Context, cfg guard.Config, opts cliOptions, args [
 		return runBackupCreate(ctx, cfg, opts, args[1:], deps, stdout, stderr)
 	case "verify":
 		return runBackupVerify(ctx, opts, args[1:], deps, stdout, stderr)
-	case "restore":
+	case "restore", "import":
 		return runBackupRestore(ctx, cfg, opts, args[1:], deps, stdout, stderr)
 	case "run":
 		return runBackupRun(ctx, cfg, opts, args[1:], deps, stdout, stderr)
@@ -367,18 +394,25 @@ func runBackupCreate(ctx context.Context, cfg guard.Config, opts cliOptions, arg
 		Now:        deps.now,
 		Rand:       deps.rand,
 	}
-	result, err := backup.Create(ctx, createOpts)
+	var result backup.CreateResult
+	if strings.HasSuffix(strings.ToLower(opts.output), backup.ArchiveExtension) {
+		result, err = backup.CreateArchive(ctx, createOpts)
+	} else {
+		result, err = backup.Create(ctx, createOpts)
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, "ERROR: %s\n", asciiCLI(err.Error()))
 		return 1
 	}
 	fmt.Fprintf(stdout, "Backup created: %s\n", asciiCLI(result.Output))
+	fmt.Fprintf(stdout, "  container: %s\n", asciiCLI(result.Container))
 	fmt.Fprintf(stdout, "  snapshot: %s\n", asciiCLI(result.Snapshot))
 	fmt.Fprintf(stdout, "  fingerprint: %s\n", result.Fingerprint)
 	fmt.Fprintf(stdout, "  hostname: %s\n", asciiCLI(result.Hostname))
 	fmt.Fprintf(stdout, "  created: %s\n", result.CreatedAt.UTC().Format(time.RFC3339))
 	fmt.Fprintf(stdout, "  config bytes: %d  file bytes: %d\n", result.ConfigBytes, result.FileBytes)
 	fmt.Fprintf(stdout, "  format: version %d, %s, %s N=%d r=%d p=%d\n", result.Version, backup.CipherAES256GCM, backup.KDFScrypt, result.KDF.N, result.KDF.R, result.KDF.P)
+	fmt.Fprintln(stdout, "  payloads: router-config (encrypted; Vantage database is NOT included)")
 	fmt.Fprintln(stdout, "Keep the passphrase separate from this encrypted file; both are required to restore.")
 	return 0
 }
@@ -404,6 +438,7 @@ func runBackupVerify(ctx context.Context, opts cliOptions, args []string, deps *
 		return 1
 	}
 	fmt.Fprintf(stdout, "Backup verified: %s\n", asciiCLI(result.File))
+	fmt.Fprintf(stdout, "  container: %s  payloads: %s (Vantage database NOT included)\n", asciiCLI(result.Container), strings.Join(result.Payloads, ","))
 	fmt.Fprintf(stdout, "  snapshot: %s\n", asciiCLI(result.Snapshot))
 	fmt.Fprintf(stdout, "  fingerprint: %s\n", result.Fingerprint)
 	fmt.Fprintf(stdout, "  hostname: %s\n", asciiCLI(result.Hostname))
@@ -483,6 +518,7 @@ func runBackupRestore(ctx context.Context, cfg guard.Config, opts cliOptions, ar
 		return 1
 	}
 	fmt.Fprintf(stdout, "Backup restore complete: %s\n", asciiCLI(args[0]))
+	fmt.Fprintf(stdout, "  container: %s  payloads: %s (Vantage database NOT included or restored)\n", asciiCLI(result.Container), strings.Join(result.Payloads, ","))
 	fmt.Fprintf(stdout, "  snapshot: %s\n", asciiCLI(result.Snapshot))
 	fmt.Fprintf(stdout, "  fingerprint: %s\n", result.Fingerprint)
 	fmt.Fprintf(stdout, "  hostname: %s  created: %s\n", asciiCLI(result.Hostname), result.CreatedAt.UTC().Format(time.RFC3339))
@@ -490,7 +526,7 @@ func runBackupRestore(ctx context.Context, cfg guard.Config, opts cliOptions, ar
 	fmt.Fprintf(stdout, "  confirmed: %t  saved: %t\n", result.Confirmed, result.Saved)
 	fmt.Fprintf(stdout, "  previous config emergency snapshot: %s (%s)\n", asciiCLI(result.Emergency.Path), asciiCLI(result.Emergency.Location))
 	fmt.Fprintf(stdout, "  previous fingerprint: %s\n", result.Emergency.Fingerprint)
-	fmt.Fprintln(stdout, "  outcome: RESTORED (the guardd LKG store and WAL were not modified; start guardd when ready)")
+	fmt.Fprintln(stdout, "  outcome: RESTORED (router config only; the guardd LKG store, WAL and Vantage database were not modified; start guardd when ready)")
 	return 0
 }
 
@@ -526,7 +562,12 @@ func runBackupRun(ctx context.Context, cfg guard.Config, opts cliOptions, args [
 		fmt.Fprintf(stderr, "ERROR: cannot open guardd state directory: %s\n", asciiCLI(err.Error()))
 		return 1
 	}
-	result, err := backup.Run(ctx, backup.RunOptions{
+	getenv := deps.getenv
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	webdav := backup.LoadWebDAVSettings(getenv)
+	runOpts := backup.RunOptions{
 		Store:      store,
 		Snapshot:   opts.snapshot,
 		OutputDir:  opts.outputDir,
@@ -536,12 +577,24 @@ func runBackupRun(ctx context.Context, cfg guard.Config, opts cliOptions, args [
 		Prune:      opts.prune,
 		Now:        deps.now,
 		Rand:       deps.rand,
-	})
+	}
+	if webdav.Ready && webdav.Config != nil {
+		runOpts.WebDAV = webdav.Config
+	} else if webdav.Configured {
+		// Misconfigured WebDAV never blocks the local backup: record the failed
+		// upload with the static code and exit non-zero below.
+		runOpts.WebDAVCode = webdav.Code
+		if runOpts.WebDAVCode == "" {
+			runOpts.WebDAVCode = backup.UploadCodeConfig
+		}
+	}
+	result, err := backup.Run(ctx, runOpts)
 	if err != nil {
 		fmt.Fprintf(stderr, "ERROR: %s\n", asciiCLI(err.Error()))
 		return 1
 	}
 	fmt.Fprintf(stdout, "Backup run complete: %s\n", asciiCLI(result.File))
+	fmt.Fprintf(stdout, "  container: %s  payloads: router-config (Vantage database NOT included)\n", asciiCLI(result.Container))
 	fmt.Fprintf(stdout, "  snapshot: %s\n", asciiCLI(result.Backup.Snapshot))
 	fmt.Fprintf(stdout, "  fingerprint: %s\n", result.Backup.Fingerprint)
 	fmt.Fprintf(stdout, "  hostname: %s\n", asciiCLI(result.Backup.Hostname))
@@ -558,6 +611,27 @@ func runBackupRun(ctx context.Context, cfg guard.Config, opts cliOptions, args [
 	}
 	for _, name := range result.Skipped {
 		fmt.Fprintf(stdout, "  skipped (not deleted): %s\n", asciiCLI(name))
+	}
+	uploadFailed := false
+	switch {
+	case result.Upload == nil:
+		if webdav.Configured {
+			// Should not happen: a configured destination always produces an
+			// upload result. Treat it as failure rather than silent success.
+			uploadFailed = true
+			fmt.Fprintln(stdout, "  webdav upload: FAILED (code=WEBDAV_CONFIG); local backup kept")
+		} else {
+			fmt.Fprintln(stdout, "  webdav upload: not configured (local backup only)")
+		}
+	case result.Upload.Status == "ok":
+		fmt.Fprintf(stdout, "  webdav upload: OK target=%s\n", asciiCLI(result.Upload.Target))
+	default:
+		uploadFailed = true
+		fmt.Fprintf(stdout, "  webdav upload: FAILED (code=%s); local backup kept\n", asciiCLI(result.Upload.Code))
+	}
+	if uploadFailed {
+		fmt.Fprintln(stderr, "ERROR: WebDAV upload failed; the local backup was created and kept. Remote retention was not changed.")
+		return 1
 	}
 	return 0
 }
@@ -589,9 +663,9 @@ func runBackupList(ctx context.Context, opts cliOptions, args []string, stdout, 
 		}
 		valid++
 		info := entry.Info
-		fmt.Fprintf(stdout, "OK %s size=%d created=%s fingerprint=%s snapshot=%s hostname=%s format=%d\n",
+		fmt.Fprintf(stdout, "OK %s size=%d created=%s fingerprint=%s snapshot=%s hostname=%s format=%d container=%s\n",
 			asciiCLI(entry.Name), info.Size, info.CreatedAt.UTC().Format(time.RFC3339), info.Fingerprint,
-			asciiCLI(info.Snapshot), asciiCLI(info.Hostname), info.Version)
+			asciiCLI(info.Snapshot), asciiCLI(info.Hostname), info.Version, asciiCLI(info.Container))
 	}
 	fmt.Fprintf(stdout, "backup list: valid=%d invalid=%d skipped=%d dir=%s\n", valid, invalid, result.Skipped, asciiCLI(result.Dir))
 	if valid+invalid == 0 {

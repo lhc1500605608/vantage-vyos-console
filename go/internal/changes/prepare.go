@@ -16,6 +16,7 @@ import (
 type PrepareContext struct {
 	Mode            string
 	Interfaces      []InterfaceInfo
+	InterfaceGuard  InterfaceGuard
 	Firewall        FirewallSet
 	FirewallAliases []FirewallAlias
 	NatRules        []NatRule
@@ -1679,6 +1680,9 @@ func prepareTypedChange(ctx *PrepareContext, typ string, payload json.RawMessage
 		}
 		action := NewAction(ActRouteDelete, RouteDeletePayload{Destination: d.Destination})
 		return finish(action, "删除静态路由 "+d.Destination, "下一跳 "+route.NextHop+" · "+route.Description, "medium")
+
+	case ActInterfaceAdminSet, ActInterfaceVirtualCreate, ActInterfaceVirtualDelete, ActInterfaceBridgeMemberSet:
+		return prepareInterfaceChange(ctx, typ, payload, now)
 
 	case ActInterfaceDescSet:
 		if err := requireKeys(payload, "name", "description"); err != nil {

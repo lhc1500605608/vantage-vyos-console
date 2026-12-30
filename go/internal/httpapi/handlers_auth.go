@@ -147,6 +147,8 @@ func (s *Server) registerAuthRoutes() {
 		WriteJSON(w, http.StatusOK, model.AuthInfo{User: UserFromRequest(r), Mode: s.Config.Mode})
 		return nil
 	}))
+	s.mux.HandleFunc("PUT /api/auth/profile", s.handle(s.updateOwnProfile))
+	s.mux.HandleFunc("GET /api/users/{id}/avatar", s.handle(s.userAvatar))
 
 	s.mux.HandleFunc("POST /api/auth/login", s.handle(s.login))
 	s.mux.HandleFunc("POST /api/auth/login/totp", s.handle(s.loginTOTP))

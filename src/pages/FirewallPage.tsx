@@ -825,8 +825,8 @@ export function FirewallPage() {
                           </td>
                           <td>
                             <div className="hit-cell">
-                              <strong>{rule.hits === null ? '未采集' : `${formatCount(rule.hits)} 次`}</strong>
-                              <span>{rule.bytes === null ? '流量未采集' : formatBytes(rule.bytes)}</span>
+                              <strong>{rule.hits === null ? '未知' : `${formatCount(rule.hits)} 次`}</strong>
+                              <span>{rule.bytes === null ? '流量未知' : formatBytes(rule.bytes)}</span>
                             </div>
                           </td>
                           <td>

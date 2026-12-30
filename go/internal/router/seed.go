@@ -10,6 +10,7 @@ import (
 type DemoState struct {
 	Router              DemoRouter                   `json:"router"`
 	Interfaces          []changes.InterfaceInfo      `json:"interfaces"`
+	InterfaceMembers    map[string][]string          `json:"interfaceMembers,omitempty"`
 	WireguardInterfaces []changes.WireGuardInterface `json:"wireguardInterfaces"`
 	Firewall            changes.FirewallSet          `json:"firewall"`
 	FirewallAliases     []changes.FirewallAlias      `json:"firewallAliases"`

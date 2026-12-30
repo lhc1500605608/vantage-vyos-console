@@ -251,7 +251,7 @@ export function RadialGauge({
   const circumference = 2 * Math.PI * radius;
   const percent = value === null ? 0 : clamp(value, 0, 100);
   return (
-    <svg viewBox={`0 0 ${size} ${size}`} width={size} height={size} className="radial-gauge" role="img" aria-label={value === null ? '未采集' : `${value}${unit}`}>
+    <svg viewBox={`0 0 ${size} ${size}`} width={size} height={size} className="radial-gauge" role="img" aria-label={value === null ? '未知' : `${value}${unit}`}>
       <circle cx={size / 2} cy={size / 2} r={radius} fill="none" stroke="var(--surface-tint)" strokeWidth={thickness} />
       <circle
         cx={size / 2}

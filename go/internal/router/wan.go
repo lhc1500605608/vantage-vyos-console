@@ -547,9 +547,9 @@ func classifyWanHealth(session WanSession, runtime WanRuntime, info *InterfaceIn
 	}
 	if !runtime.Available || info == nil {
 		if !runtimeAvailable {
-			return WanHealthUnknown, []string{"未采集到接口运行态，无法判断链路与拨号状态。"}
+			return WanHealthUnknown, []string{"接口运行态未知，无法判断链路与拨号状态。"}
 		}
-		return WanHealthUnknown, []string{"未观测到该接口，可能尚未拨号。"}
+		return WanHealthUnknown, []string{"接口运行态未知，可能尚未拨号。"}
 	}
 	if runtime.Up != nil && *runtime.Up {
 		if hasGlobalWanAddress(info.RuntimeAddresses) {
@@ -707,10 +707,10 @@ func buildWanData(mode string, generatedAt int64, sessions []WanSession, interfa
 
 	notices := []string{wanObservationNotice}
 	if !runtimeAvailable {
-		notices = append(notices, "未采集到接口运行态，启用会话健康状态未知。")
+		notices = append(notices, "接口运行态未知，启用会话健康状态未知。")
 	}
 	if !routesAvailable {
-		notices = append(notices, "未采集到内核路由表，无法判断多出口。")
+		notices = append(notices, "内核路由表未知，无法判断多出口。")
 	} else if len(routeErrors) > 0 {
 		notices = append(notices, "部分内核路由表读取失败："+strings.Join(routeErrors, "；"))
 	}

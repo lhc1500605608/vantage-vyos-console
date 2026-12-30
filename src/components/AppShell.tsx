@@ -20,6 +20,7 @@ import {
   LogOut,
   Menu,
   Moon,
+  Palette,
   Radio,
   RadioTower,
   Route,
@@ -35,11 +36,14 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useAppearance } from '../context/AppearanceContext';
 import { useChanges } from '../context/ChangesContext';
 import { useApi } from '../hooks/useApi';
 import { api, errorMessage } from '../api';
 import { SEVERITY_META, cx, initials, roleLabel, timeAgo } from '../lib/format';
 import type { SearchResults, SecurityData } from '../../shared/types';
+import { AppearanceBackdrop } from './AppearanceBackdrop';
+import { AppearanceDialog } from './AppearanceDialog';
 import { ChangesConfirmBanner, ChangesOverlay } from './ChangesOverlay';
 import { Spinner } from './ui';
 
@@ -124,6 +128,18 @@ const SEARCH_PAGES: { path: string; title: string; group: string; icon: LucideIc
   { path: '/admin/secrets', title: '密钥库', group: '系统', icon: LockKeyhole, keywords: 'secret vault compose password aes 密钥库 密钥 密文 加密 环境变量 凭据 密码 轮换', adminOnly: true },
 ];
 
+/** Resolves the sidebar title and icon for the current route (longest prefix wins). */
+function findActiveNavItem(pathname: string): NavItem | undefined {
+  let match: NavItem | undefined;
+  for (const group of NAV_GROUPS) {
+    for (const item of group.items) {
+      const matches = item.end ? pathname === item.to : pathname === item.to || pathname.startsWith(`${item.to}/`);
+      if (matches && (!match || item.to.length > match.to.length)) match = item;
+    }
+  }
+  return match;
+}
+
 function BrandMark() {
   return (
     <span className="brand-mark" aria-hidden="true">
@@ -142,6 +158,9 @@ function Sidebar({
   const { user, mode, meta, logout } = useAuth();
   const containersEnabled = meta?.features?.containers !== false;
   const navigate = useNavigate();
+  const location = useLocation();
+  const activeItem = findActiveNavItem(location.pathname);
+  const ActiveIcon = activeItem?.icon ?? LayoutDashboard;
 
   const handleLogout = async () => {
     await logout();
@@ -162,10 +181,10 @@ function Sidebar({
         </button>
       </div>
 
-      <div className="router-card">
-        <Radio size={14} className="router-card-icon" aria-hidden="true" />
-        <strong className="router-card-name">{mode === 'live' ? 'VyOS Router' : 'edge-gw-01'}</strong>
-        <span className={cx('router-live-dot', mode === 'live' && 'is-live')} title={mode === 'live' ? '已连接实时设备' : '演示设备'} />
+      <div className="sidebar-page" title="当前页面">
+        <ActiveIcon size={14} className="sidebar-page-icon" aria-hidden="true" />
+        <strong className="sidebar-page-name">{activeItem?.label ?? '页面不存在'}</strong>
+        <span className={cx('sidebar-live-dot', mode === 'live' && 'is-live')} title={mode === 'live' ? '已连接实时设备' : '演示设备'} />
       </div>
 
       <nav className="sidebar-nav" aria-label="功能导航">
@@ -198,7 +217,9 @@ function Sidebar({
       <div className="sidebar-spacer" />
 
       <div className="profile-row">
-        <span className="avatar">{initials(user?.displayName ?? 'U')}</span>
+        <span className={`avatar${user?.avatarUrl ? ' has-image' : ''}`}>
+          {user?.avatarUrl ? <img src={user.avatarUrl} alt="" /> : initials(user?.displayName ?? 'U')}
+        </span>
         <div className="profile-copy">
           <strong>{user?.displayName}</strong>
           <span>{user ? roleLabel(user.role) : ''}</span>
@@ -216,16 +237,19 @@ function Topbar({
   onOpenSearch,
   theme,
   onToggleTheme,
+  onSetTheme,
 }: {
   onOpenMenu: () => void;
   onOpenSearch: () => void;
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
+  onSetTheme: (theme: 'light' | 'dark') => void;
 }) {
   const { mode } = useAuth();
   const { state, setDrawerOpen } = useChanges();
   const security = useApi<SecurityData>('/security');
   const [notifyOpen, setNotifyOpen] = useState(false);
+  const [appearanceOpen, setAppearanceOpen] = useState(false);
   const notifyRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
   const pending = state?.pendingConfirm ?? null;
@@ -278,6 +302,16 @@ function Topbar({
         </button>
         <button type="button" className="icon-button" onClick={onToggleTheme} title={theme === 'dark' ? '切换到浅色外观' : '切换到深色外观'} aria-label="切换外观主题">
           {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
+        </button>
+        <button
+          type="button"
+          className={cx('icon-button', appearanceOpen && 'is-active')}
+          onClick={() => setAppearanceOpen(true)}
+          title="外观设置"
+          aria-label="外观设置"
+          aria-haspopup="dialog"
+        >
+          <Palette size={18} />
         </button>
         <div className="topbar-notify" ref={notifyRef}>
           <button
@@ -346,6 +380,9 @@ function Topbar({
           )}
         </div>
       </div>
+      {appearanceOpen && (
+        <AppearanceDialog theme={theme} onThemeChange={onSetTheme} onClose={() => setAppearanceOpen(false)} />
+      )}
     </header>
   );
 }
@@ -561,6 +598,7 @@ export function AppShell() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [theme, setTheme] = useState<'light' | 'dark'>(() => (document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'));
   const location = useLocation();
+  const { config: appearance } = useAppearance();
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -591,10 +629,11 @@ export function AppShell() {
 
   return (
     <div className="app-shell">
+      <AppearanceBackdrop image={appearance.pageBackground} layer="app" />
       <Sidebar mobileOpen={mobileOpen} onClose={() => setMobileOpen(false)} />
       {mobileOpen && <div className="mobile-scrim" onClick={() => setMobileOpen(false)} aria-hidden="true" />}
       <div className="main">
-        <Topbar onOpenMenu={() => setMobileOpen(true)} onOpenSearch={() => setSearchOpen(true)} theme={theme} onToggleTheme={toggleTheme} />
+        <Topbar onOpenMenu={() => setMobileOpen(true)} onOpenSearch={() => setSearchOpen(true)} theme={theme} onToggleTheme={toggleTheme} onSetTheme={setTheme} />
         <ChangesConfirmBanner />
         <Outlet />
       </div>

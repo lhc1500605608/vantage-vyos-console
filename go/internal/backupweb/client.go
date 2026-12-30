@@ -214,7 +214,7 @@ func (c *Client) Download(ctx context.Context, name string) ([]byte, *CallError)
 			return nil, cerr
 		}
 		chunk := resp.BackupChunk
-		if chunk == nil || chunk.Name != name || chunk.Offset != offset || chunk.TotalSize <= 0 || chunk.TotalSize > int64(backup.MaxBackupBytes) {
+		if chunk == nil || chunk.Name != name || chunk.Offset != offset || chunk.TotalSize <= 0 || chunk.TotalSize > int64(backup.MaxManagedBackupBytes) {
 			return nil, &CallError{Code: "GUARD_PROTOCOL"}
 		}
 		if len(chunk.Data) == 0 || len(chunk.Data) > chunkBytes {
@@ -243,12 +243,20 @@ func (c *Client) Download(ctx context.Context, name string) ([]byte, *CallError)
 		if offset == total {
 			break
 		}
-		if out.Len() > backup.MaxBackupBytes {
+		if out.Len() > backup.MaxManagedBackupBytes {
 			return nil, &CallError{Code: "GUARD_PROTOCOL"}
 		}
 	}
 	data := out.Bytes()
-	if len(data) < len(backup.FileMagic) || string(data[:len(backup.FileMagic)]) != backup.FileMagic {
+	container, known := backup.ContainerOfManagedName(name)
+	if !known {
+		return nil, &CallError{Code: "INVALID_NAME"}
+	}
+	if container == backup.ContainerArchive {
+		if len(data) < 2 || data[0] != 0x1f || data[1] != 0x8b {
+			return nil, &CallError{Code: "INTEGRITY"}
+		}
+	} else if len(data) < len(backup.FileMagic) || string(data[:len(backup.FileMagic)]) != backup.FileMagic {
 		return nil, &CallError{Code: "INTEGRITY"}
 	}
 	if hex.EncodeToString(digest.Sum(nil)) != wantSHA {

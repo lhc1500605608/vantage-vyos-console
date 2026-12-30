@@ -5,6 +5,7 @@ const RUN_COMMAND = 'vantage-ctl backup run --output-dir /config/vantage/backups
 const LIST_COMMAND = 'vantage-ctl backup list --output-dir /config/vantage/backups';
 const VERIFY_ALL_COMMAND = 'vantage-ctl backup verify-all --output-dir /config/vantage/backups --passphrase-file /root/vantage-backup.pass';
 const PRUNE_COMMAND = 'vantage-ctl backup prune --output-dir /config/vantage/backups --keep 14';
+const IMPORT_COMMAND = 'vantage-ctl backup import /config/vantage/backups/vantage-backup-YYYYMMDDTHHMMSSZ-xxxxxxxxxxxx.tar.gz --yes --passphrase-file /root/vantage-backup.pass';
 
 /**
  * Admin-only operations reference for the encrypted backup CLI (B1 + B2).
@@ -19,8 +20,8 @@ export function BackupCliCard({ compact = false }: { compact?: boolean }) {
           <div className="card-title"><HardDrive size={16} />{compact ? '加密备份（CLI 参考）' : '加密备份（CLI）'}</div>
           <div className="card-sub">
             {compact
-              ? '离线恢复、命令行校验与定时任务参考，由 root 在主机终端执行'
-              : '在主机终端由 root 执行的加密备份、校验与保留命令参考'}
+              ? '离线导入恢复、命令行校验与定时任务参考，由 root 在主机终端执行'
+              : '主机 root 备份、校验、WebDAV 上传与导入命令参考'}
           </div>
         </div>
         <Badge tone="neutral"><Terminal size={12} /> 仅主机终端执行</Badge>
@@ -43,7 +44,7 @@ chmod 600 /root/vantage-backup.pass`}</code></pre>
               <h5><span className="backup-cli-num">2</span>创建并保留最近 14 份</h5>
               <pre className="backup-cli-code"><code>{RUN_COMMAND}</code></pre>
               <p>
-                <code>run</code> 仅在本次创建成功后清理旧备份；不带 <code>--prune</code> 时不会删除文件。可用 <code>--snapshot NAME</code> 指定快照、<code>--state-dir DIR</code> 指定状态目录（默认 <code>/config/vantage/guardd</code>）。
+                <code>run</code> 每次生成一个 <code>.tar.gz</code>，成功后按 <code>--keep</code> 清理旧备份（未带 <code>--prune</code> 不删除）。<code>--snapshot NAME</code> 选快照，<code>--state-dir DIR</code> 指定状态目录。配置 <code>VANTAGE_BACKUP_WEBDAV_URL/USERNAME/PASSWORD_FILE</code> 后同时通过 HTTPS 上传；上传失败保留本地归档并返回非零。
               </p>
             </div>
           )}
@@ -61,7 +62,15 @@ ${VERIFY_ALL_COMMAND}`}</code></pre>
             <h5><span className="backup-cli-num">{compact ? '3' : '4'}</span>独立清理旧备份</h5>
             <pre className="backup-cli-code"><code>{PRUNE_COMMAND}</code></pre>
             <p>
-              <code>prune</code> 仅清理 manifest 中记录且校验通过的旧备份，保留最新 <code>--keep</code> 份，不删除其他文件或符号链接；manifest 缺失或损坏时拒绝执行。
+              <code>prune</code> 仅清理 manifest 中记录且校验通过的旧备份，保留最新 <code>--keep</code> 份，不删除其他文件或符号链接；manifest 缺失或损坏时拒绝执行。WebDAV 远端保留需手工管理（Vantage 不发送 DELETE）。
+            </p>
+          </div>
+
+          <div className="backup-cli-step">
+            <h5><span className="backup-cli-num">{compact ? '4' : '5'}</span>紧急导入 / 恢复（仅路由配置）</h5>
+            <pre className="backup-cli-code"><code>{IMPORT_COMMAND}</code></pre>
+            <p>
+              停止 guardd 后以 root 执行 <code>backup restore</code> 或 <code>backup import</code>，支持 <code>.tar.gz</code> 和旧 <code>.vngbak</code>；紧急时运行 <code>vantage-ctl --direct</code>，在 <b>Snapshots</b> 按 <code>i</code> 导入。仅恢复路由配置，不含数据库或 <code>VANTAGE_DATA_KEY</code>。
             </p>
           </div>
         </div>
@@ -72,7 +81,7 @@ ${VERIFY_ALL_COMMAND}`}</code></pre>
             <span>
               {compact ? (
                 <>
-                  <strong>说明：</strong>上方“加密备份管理”可触发备份、校验并下载密文；本参考供 root 终端排障、离线校验与定时任务使用。控制台不接收或保存口令、密钥，不提供恢复、删除或清理操作。
+                  <strong>说明：</strong>上方可立即备份、校验和下载；本参考供 root 排障、定时任务和紧急导入。口令与 WebDAV 凭据不进入浏览器。
                 </>
               ) : (
                 <>
@@ -83,7 +92,7 @@ ${VERIFY_ALL_COMMAND}`}</code></pre>
           </p>
           <p>
             <TriangleAlert size={13} aria-hidden="true" />
-            <span><strong>定时与恢复：</strong>可用 root 的 systemd timer 或 cron 定时执行 <code>backup run</code> 与 <code>verify-all</code>。恢复需先停止 guardd，再由 root 执行 <code>vantage-ctl backup restore FILE --yes --passphrase-file …</code>；详见 <code>docs/ENCRYPTED-BACKUP.md</code>。</span>
+            <span><strong>定时与恢复：</strong>可用 root 的 systemd timer 或 cron 定时执行 <code>backup run</code> 与 <code>verify-all</code>。恢复需先停止 guardd，再由 root 执行 <code>vantage-ctl backup restore FILE --yes --passphrase-file …</code>（或离线 TUI <code>--direct</code> 按 <code>i</code> 导入）；仅恢复路由配置，不包含 Vantage 数据库。详见 <code>docs/ENCRYPTED-BACKUP.md</code>。</span>
           </p>
         </div>
       </div>

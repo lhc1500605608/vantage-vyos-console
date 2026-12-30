@@ -19,10 +19,12 @@ type Module struct {
 	once   sync.Once
 }
 
-// NewModule builds the alert service from srv.Config.Alerts and srv.Store,
-// mounts GET /api/alerts/status, POST /api/alerts/test and POST /api/alerts/check,
-// then starts the background worker bound to ctx. When no webhook is configured
-// the worker exits immediately (disabled channel, no polling).
+// NewModule builds the alert service from srv.Config.Alerts, srv.Store and
+// srv.Config.VantageDataKey, mounts the admin alert endpoints (status, test,
+// check and webhook channel CRUD/test), then starts the background worker bound
+// to ctx. The worker stays alive so channels added at runtime are picked up
+// within about a second; workerRunning stays false (no sampling or delivery)
+// while no channel is configured or enabled.
 func NewModule(ctx context.Context, srv *httpapi.Server) (*Module, error) {
 	if srv == nil {
 		return nil, errors.New("alerts: nil httpapi server")
@@ -33,7 +35,7 @@ func NewModule(ctx context.Context, srv *httpapi.Server) (*Module, error) {
 	if srv.Store == nil {
 		return nil, errors.New("alerts: httpapi server has no store")
 	}
-	svc, err := NewService(srv.Config.Alerts, srv.Store.DB(), Options{})
+	svc, err := NewService(srv.Config.Alerts, srv.Store.DB(), Options{DataKey: srv.Config.VantageDataKey})
 	if err != nil {
 		return nil, err
 	}
@@ -67,37 +69,46 @@ func (m *Module) Close() {
 }
 
 func (s *Service) runWorker(ctx context.Context) {
-	if !s.cfg.Configured() {
-		return
-	}
-	s.workerRunning.Store(true)
-	defer s.workerRunning.Store(false)
 	defer s.client.CloseIdleConnections()
 	deliverTicker := time.NewTicker(time.Second)
 	defer deliverTicker.Stop()
 	checkTicker := time.NewTicker(time.Duration(s.cfg.IntervalSeconds) * time.Second)
 	defer checkTicker.Stop()
 
-	if _, err := s.CheckNow(ctx); err != nil && ctx.Err() == nil {
-		log.Printf("alerts: initial check failed: %v", err)
+	pass := func(kind string, check bool) {
+		if check {
+			if _, err := s.CheckNow(ctx); err != nil && ctx.Err() == nil {
+				log.Printf("alerts: %s check failed: %v", kind, err)
+			}
+		}
+		if _, err := s.ProcessDue(ctx); err != nil && ctx.Err() == nil {
+			log.Printf("alerts: delivery pass failed: %v", err)
+		}
 	}
-	if _, err := s.ProcessDue(ctx); err != nil && ctx.Err() == nil {
-		log.Printf("alerts: delivery pass failed: %v", err)
-	}
+
+	active := false
 	for {
+		available := s.deliveryAvailable(ctx)
+		if available && !active {
+			// Startup with a channel, or the first channel was enabled at runtime.
+			active = true
+			s.workerRunning.Store(true)
+			pass("initial", true)
+		} else if !available && active {
+			active = false
+			s.workerRunning.Store(false)
+		}
 		select {
 		case <-ctx.Done():
+			s.workerRunning.Store(false)
 			return
 		case <-deliverTicker.C:
-			if _, err := s.ProcessDue(ctx); err != nil && ctx.Err() == nil {
-				log.Printf("alerts: delivery pass failed: %v", err)
+			if s.deliveryAvailable(ctx) {
+				pass("delivery", false)
 			}
 		case <-checkTicker.C:
-			if _, err := s.CheckNow(ctx); err != nil && ctx.Err() == nil {
-				log.Printf("alerts: check failed: %v", err)
-			}
-			if _, err := s.ProcessDue(ctx); err != nil && ctx.Err() == nil {
-				log.Printf("alerts: delivery pass failed: %v", err)
+			if s.deliveryAvailable(ctx) {
+				pass("periodic", true)
 			}
 		}
 	}

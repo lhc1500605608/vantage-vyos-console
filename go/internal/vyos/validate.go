@@ -3,6 +3,7 @@ package vyos
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"regexp"
 	"strconv"
 	"strings"
@@ -31,6 +32,11 @@ var (
 	firewallGroups = map[string]bool{
 		"address-group": true, "network-group": true, "port-group": true, "mac-group": true,
 	}
+	// Interface writes are restricted to generated Vantage names so a guardd
+	// request cannot target arbitrary pre-existing interfaces of those types.
+	dummyWriteName  = regexp.MustCompile(`^dum(?:0|[1-9][0-9]{0,3})$`)
+	bridgeWriteName = regexp.MustCompile(`^br(?:0|[1-9][0-9]{0,3})$`)
+	ifaceWriteName  = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]{0,23}$`)
 )
 
 func normalizeSummary(raw string) (string, error) {
@@ -111,12 +117,137 @@ func allowedPath(path []string) bool {
 		if len(path) == 4 && path[3] == "description" && interfaceTypes[path[1]] {
 			return true
 		}
-		return len(path) >= 4 && path[1] == "wireguard" && path[3] == "peer"
+		if len(path) >= 4 && path[1] == "wireguard" && path[3] == "peer" {
+			return true
+		}
+		return interfaceWritePathAllowed(path)
 	case "service":
 		return len(path) >= 8 && path[1] == "dhcp-server" && path[2] == "shared-network-name" &&
 			path[4] == "subnet" && path[6] == "static-mapping"
 	}
 	return false
+}
+
+// interfaceWritePathAllowed narrows the interface write surface to generated
+// dummy/bridge nodes and the Ethernet enable/disable flag. Description writes
+// for existing interfaces and WireGuard peer writes keep their own rules above.
+func interfaceWritePathAllowed(path []string) bool {
+	if len(path) < 3 {
+		return false
+	}
+	name := path[2]
+	switch path[1] {
+	case "dummy":
+		if !dummyWriteName.MatchString(name) {
+			return false
+		}
+		if len(path) == 3 {
+			return true
+		}
+		return len(path) == 4 && (path[3] == "address" || path[3] == "disable")
+	case "bridge":
+		if !bridgeWriteName.MatchString(name) {
+			return false
+		}
+		if len(path) == 3 {
+			return true
+		}
+		if len(path) == 4 {
+			return path[3] == "address" || path[3] == "disable"
+		}
+		if len(path) == 5 && path[3] == "member" && path[4] == "interface" {
+			return true
+		}
+		return len(path) == 6 && path[3] == "member" && path[4] == "interface" && ifaceWriteName.MatchString(path[5])
+	case "ethernet":
+		return ifaceWriteName.MatchString(name) && len(path) == 4 && path[3] == "disable"
+	}
+	return false
+}
+
+func validateInterfaceWrite(change Change) error {
+	path := change.Path
+	if len(path) == 4 && path[3] == "description" {
+		if change.Action == ActionSet && utf8.RuneCountInString(change.Value) > 80 {
+			return errors.New("interface description exceeds 80 characters")
+		}
+		return nil
+	}
+	typ, name := path[1], path[2]
+	switch typ {
+	case "dummy":
+		if !dummyWriteName.MatchString(name) {
+			return errors.New("invalid dummy interface name")
+		}
+	case "bridge":
+		if !bridgeWriteName.MatchString(name) {
+			return errors.New("invalid bridge interface name")
+		}
+	case "ethernet":
+		if !ifaceWriteName.MatchString(name) {
+			return errors.New("invalid ethernet interface name")
+		}
+		if len(path) != 4 || path[3] != "disable" {
+			return errors.New("ethernet writes are limited to description and disable")
+		}
+		if change.Action == ActionSet && change.Value != "" {
+			return errors.New("interface disable must be a valueless set flag")
+		}
+		return nil
+	default:
+		return errors.New("unsupported interface write")
+	}
+	if len(path) == 3 {
+		if change.Action != ActionDelete {
+			return errors.New("whole interface creation must use explicit leaves; only deletion is allowed")
+		}
+		return nil
+	}
+	if len(path) == 4 {
+		switch path[3] {
+		case "disable":
+			if change.Action == ActionSet && change.Value != "" {
+				return errors.New("interface disable must be a valueless set flag")
+			}
+			return nil
+		case "address":
+			return validateInterfaceAddressChange(change)
+		}
+		return errors.New("unsupported interface leaf write")
+	}
+	if typ == "bridge" {
+		if len(path) == 5 && path[3] == "member" && path[4] == "interface" {
+			if change.Action != ActionSet || !ifaceWriteName.MatchString(change.Value) {
+				return errors.New("bridge member add must be a set with a valid interface name")
+			}
+			return nil
+		}
+		if len(path) == 6 && path[3] == "member" && path[4] == "interface" {
+			if change.Action != ActionDelete || !ifaceWriteName.MatchString(path[5]) {
+				return errors.New("bridge member delete must name a valid interface")
+			}
+			return nil
+		}
+	}
+	return errors.New("unsupported interface write leaf")
+}
+
+func validateInterfaceAddressChange(change Change) error {
+	if change.Action == ActionDelete {
+		return nil
+	}
+	value := change.Value
+	if value == "" || strings.TrimSpace(value) != value || strings.Contains(value, "%") || strings.Count(value, "/") != 1 {
+		return errors.New("interface address must be an IPv4 CIDR value")
+	}
+	prefix, err := netip.ParsePrefix(value)
+	if err != nil || !prefix.Addr().Is4() || prefix.Addr().Is4In6() {
+		return errors.New("interface address must be an IPv4 CIDR value")
+	}
+	if bits := prefix.Bits(); bits < 1 || bits > 32 {
+		return errors.New("interface address prefix must be between 1 and 32")
+	}
+	return nil
 }
 
 func pppoeWriteName(name string) bool {
@@ -252,9 +383,18 @@ func ValidateChanges(changes []Change) error {
 		if !allowedPath(change.Path) {
 			return fmt.Errorf("change %d: path is outside the API allowlist", i+1)
 		}
-		if change.Path[0] == "interfaces" && change.Path[1] == "pppoe" {
-			if err := validatePPPoeWrite(change); err != nil {
-				return fmt.Errorf("change %d: %w", i+1, err)
+		if change.Path[0] == "interfaces" {
+			switch {
+			case change.Path[1] == "pppoe":
+				if err := validatePPPoeWrite(change); err != nil {
+					return fmt.Errorf("change %d: %w", i+1, err)
+				}
+			case change.Path[1] == "wireguard" && len(change.Path) >= 4 && change.Path[3] == "peer":
+				// Legacy WireGuard peer writes stay on their existing narrow path rule.
+			default:
+				if err := validateInterfaceWrite(change); err != nil {
+					return fmt.Errorf("change %d: %w", i+1, err)
+				}
 			}
 		}
 		switch change.Action {

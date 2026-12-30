@@ -12,6 +12,10 @@ export interface SessionUser {
   id: number;
   username: string;
   displayName: string;
+  /** Optional contact email shown on the profile; never used for login. */
+  email?: string;
+  /** Authenticated same-origin avatar image URL; omitted when no avatar is set. */
+  avatarUrl?: string;
   role: Role;
   enabled: boolean;
   /** Effective fine-grained permissions; admins implicitly hold all of them. */
@@ -27,6 +31,8 @@ export interface ManagedUser {
   id: number;
   username: string;
   displayName: string;
+  email?: string;
+  avatarUrl?: string;
   role: Role;
   enabled: boolean;
   permissions: Permission[];
@@ -211,6 +217,21 @@ export interface InterfaceAddress {
   preferredLifeTimeSeconds: number | null;
 }
 
+/** Guarded configuration capabilities for one interface. Reasons are advisory UI text; the API re-validates every staged change. */
+export interface InterfaceConfigInfo {
+  /** Positively identified management interface or member of a management bridge/bond. */
+  management: boolean;
+  /** Whether the current admin transition (enable when down, disable when up) may be staged. */
+  admin: boolean;
+  adminReason?: string;
+  /** Whether this dummy/bridge may be deleted. */
+  delete: boolean;
+  deleteReason?: string;
+  /** Whether this disabled, address-less Ethernet port may be added to a bridge. */
+  bridgeMember: boolean;
+  bridgeMemberReason?: string;
+}
+
 export interface InterfaceInfo {
   name: string;
   type: string;
@@ -237,6 +258,10 @@ export interface InterfaceInfo {
   origin?: InterfaceOrigin | string;
   addressesSource?: InterfaceAddressesSource | string;
   configuredAddresses?: string[];
+  /** Configured bridge member interfaces (bridges only). */
+  members?: string[];
+  /** Guarded configuration capabilities and refusal reasons from the API. */
+  config?: InterfaceConfigInfo;
   runtimeAddresses?: InterfaceAddress[];
   configuredMac?: string | null;
   /** Lower-case kernel operstate (up/down/unknown/dormant/lowerlayerdown/notpresent/testing) or null when not observed. */
@@ -261,7 +286,7 @@ export interface TrafficPoint {
   up: number;
 }
 
-/** statfs reading for one mount point (live only). Null values mean "not collected", never zero. */
+/** statfs reading for one mount point (live only). Null values mean unknown, never zero. */
 export interface DiskUsage {
   path: string;
   totalBytes: number | null;
@@ -294,13 +319,18 @@ export interface EdacHealth {
 }
 
 export interface HealthData {
-  /** CPU utilisation %. Live hostfacts does not sample it, so it stays null there. */
+  /**
+   * Overall CPU utilisation % from the delta of /proc/stat busy/total jiffies between
+   * two live collections. Null until a second sample exists, after a counter reset
+   * or CPU hotplug, and when /proc/stat is unavailable. Never a fabricated 0.
+   */
   cpu: number | null;
   memory: number | null;
   disk: number | null;
   temperature: number | null;
+  /** Linux load averages (1 / 5 / 15 min). Zero is a real idle reading; null means unknown. */
   load: number[] | null;
-  // ── Live-only additions; null/absent means "未采集", never 0 ──
+  // ── Live-only additions; null/absent means unknown, never 0 ──
   cpuCores?: number | null;
   memoryTotalBytes?: number | null;
   memoryUsedBytes?: number | null;
@@ -902,6 +932,42 @@ export interface AlertChannelView {
   hasQuery: boolean;
 }
 
+/** One admin-managed (or read-only env) webhook channel; url is redacted and the signing secret is never returned. */
+export interface AlertChannelConfig {
+  id: string;
+  name: string;
+  source: 'env' | 'configured' | string;
+  type: string;
+  scheme: string;
+  host: string;
+  url: string;
+  hasQuery: boolean;
+  enabled: boolean;
+  secretConfigured: boolean;
+  editable: boolean;
+  createdAt: number | null;
+  updatedAt: number | null;
+}
+
+/** GET /api/alerts/channels response. encryptionAvailable is false when VANTAGE_DATA_KEY is missing. */
+export interface AlertChannelList {
+  channels: AlertChannelConfig[];
+  encryptionAvailable: boolean;
+  envConfigured: boolean;
+}
+
+/** Per-channel state of one alert delivery (or one target of a test event). */
+export interface AlertDeliveryTarget {
+  channelId: string;
+  channelName: string;
+  source: 'env' | 'configured' | string;
+  status: AlertDeliveryStatus;
+  attempts: number;
+  lastError: string | null;
+  httpStatus: number | null;
+  deliveredAt: number | null;
+}
+
 export interface AlertThresholds {
   memoryPercent: number;
   diskPercent: number;
@@ -942,6 +1008,8 @@ export interface AlertDelivery {
   attemptedAt: number | null;
   deliveredAt: number | null;
   nextAttemptAt: number | null;
+  /** Per-channel breakdown; empty for legacy rows recorded before per-channel targets existed. */
+  targets?: AlertDeliveryTarget[];
 }
 
 /** GET /api/alerts/status and POST /api/alerts/check response. */
@@ -987,6 +1055,8 @@ export interface AlertStatusView {
   enabled: boolean;
   configured: boolean;
   channel: AlertChannelView;
+  /** All channels (env + persisted). Absent on older backends. */
+  channels?: AlertChannelConfig[];
   minSeverity: AlertSeverity;
   thresholds: AlertThresholds;
   cooldownSeconds: number;
@@ -1003,7 +1073,18 @@ export interface AlertStatusView {
   signals: AlertSignalsView;
 }
 
-/** POST /api/alerts/test response (HTTP 200 even when delivery failed; 503 when not configured). */
+/** Per-channel outcome included in AlertTestResult.channels. */
+export interface AlertTestChannelResult {
+  channelId: string;
+  channelName: string;
+  source: 'env' | 'configured' | string;
+  status: AlertDeliveryStatus;
+  attempts: number;
+  lastError: string | null;
+  httpStatus: number | null;
+}
+
+/** POST /api/alerts/test and POST /api/alerts/channels/{id}/test response (HTTP 200 even when delivery failed; 503 when not configured). */
 export interface AlertTestResult {
   ok: boolean;
   delivered: boolean;
@@ -1015,6 +1096,8 @@ export interface AlertTestResult {
   lastError: string | null;
   httpStatus: number | null;
   createdAt: number;
+  /** Per-channel outcomes; absent on older backends. */
+  channels?: AlertTestChannelResult[];
 }
 
 // ── Configuration changes ───────────────────────────────────────────────────
@@ -1124,6 +1207,13 @@ export type ChangeInput =
   | { type: 'route.toggle'; payload: { destination: string; enabled: boolean } }
   | { type: 'route.delete'; payload: { destination: string } }
   | { type: 'interface.description.set'; payload: { name: string; description: string } }
+  | { type: 'interface.admin.set'; payload: { name: string; enabled: boolean } }
+  | {
+      type: 'interface.virtual.create';
+      payload: { type: 'dummy' | 'bridge'; name: string; address?: string; description?: string; members?: string[]; enabled?: boolean };
+    }
+  | { type: 'interface.virtual.delete'; payload: { type: 'dummy' | 'bridge'; name: string } }
+  | { type: 'interface.bridge.member.set'; payload: { bridge: string; member: string; attached: boolean } }
   | { type: 'client.block'; payload: { clientId: string } }
   | { type: 'client.unblock'; payload: { clientId: string } }
   | { type: 'security.block_source'; payload: { ip: string; reason: string; eventId?: string } }
@@ -1215,6 +1305,67 @@ export interface WolResult {
   durationMs: number;
   summary: string;
   warning: string | null;
+}
+
+/**
+ * Saved Wake-on-LAN device (GET /api/wol/targets). A target may be bound to a discovered client
+ * (`clientId`/`clientName` snapshot): the server resolves the binding and is authoritative for
+ * the bound MAC/IP. Timestamps are Unix milliseconds.
+ */
+export interface WolTarget {
+  id: number;
+  name: string;
+  /** Normalized colon-separated uppercase unicast MAC. */
+  mac: string;
+  /** Optional IP address or hostname; informational, never used for packet delivery. */
+  host: string | null;
+  /** Optional directed broadcast override; null uses 255.255.255.255. */
+  broadcast: string | null;
+  /** Optional interface label; informational. */
+  interface: string | null;
+  note: string | null;
+  clientId: string | null;
+  clientName: string | null;
+  enabled: boolean;
+  lastWakeAt: number | null;
+  lastWakeOk: boolean | null;
+  lastWakeSimulated: boolean | null;
+  lastWakeBytes: number | null;
+  lastWakeSummary: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** GET /api/wol/targets payload; readable by every authenticated role. */
+export interface WolTargetList {
+  targets: WolTarget[];
+}
+
+/**
+ * Create/update payload for POST /api/wol/targets and PUT /api/wol/targets/{id}.
+ * When `clientId` is set the server ignores `mac` and resolves name/MAC/IP from discovered clients;
+ * omitting `clientId` on update unbinds the target and `mac` becomes required.
+ */
+export interface WolTargetPayload {
+  name?: string;
+  mac?: string;
+  host?: string;
+  broadcast?: string;
+  interface?: string;
+  note?: string;
+  clientId?: string;
+  enabled?: boolean;
+}
+
+/** POST/PUT /api/wol/targets response. */
+export interface WolTargetResponse {
+  target: WolTarget;
+}
+
+/** POST /api/wol/targets/{id}/wake response: the updated target plus the packet result. */
+export interface WolTargetWakeResult {
+  target: WolTarget;
+  result: WolResult;
 }
 
 // ── Container engine (Podman-first, Docker-compatible) / App Center / declarative plugins ──
@@ -1799,7 +1950,7 @@ export interface WanSessionCreateDraft {
   mru?: number;
 }
 
-/** Admin-only encrypted backup management (GET /api/backups/status, POST /run, POST /verify, GET /download/{name}). */
+/** Admin-only backup management (GET /api/backups/status, POST /run, POST /verify, GET /download/{name}). */
 export interface BackupEntry {
   name: string;
   size: number;
@@ -1808,6 +1959,12 @@ export interface BackupEntry {
   snapshot: string;
   hostname: string;
   formatVersion: number;
+  /** Consolidated archive (.tar.gz, current default) or legacy .vngbak envelope. */
+  container?: 'tar.gz' | 'vngbak' | string;
+  /** Optional WebDAV upload outcome recorded in the manifest. */
+  uploadStatus?: 'ok' | 'failed' | string;
+  uploadCode?: string;
+  uploadedAt?: string | null;
 }
 
 export interface BackupLastOperation {
@@ -1815,7 +1972,7 @@ export interface BackupLastOperation {
   startedAt: string;
   finishedAt: string;
   ok: boolean;
-  code?: 'OK' | 'FAILED' | 'BUSY' | 'TIMEOUT' | 'CANCELED' | string;
+  code?: 'OK' | 'FAILED' | 'BUSY' | 'TIMEOUT' | 'CANCELED' | 'UPLOAD_FAILED' | string;
   name?: string;
   size?: number;
   kept?: number;
@@ -1823,12 +1980,30 @@ export interface BackupLastOperation {
   skipped?: number;
   verified?: number;
   failed?: number;
+  uploadStatus?: 'ok' | 'failed' | string;
+  uploadCode?: string;
 }
 
 export interface BackupLimits {
   maxDownloadBytes: number;
   downloadChunkBytes: number;
   jobTimeoutSeconds?: number;
+}
+
+export interface BackupWebDAVStatus {
+  configured: boolean;
+  /** Redacted scheme://host destination; never includes path or credentials. */
+  target?: string;
+  code: string;
+  notice?: string;
+}
+
+export interface BackupUploadView {
+  name: string;
+  status: 'ok' | 'failed' | string;
+  code?: string;
+  at: string;
+  target?: string;
 }
 
 export interface BackupStatus {
@@ -1846,6 +2021,8 @@ export interface BackupStatus {
   busy: boolean;
   restorePolicy: 'cli-only' | string;
   limits: BackupLimits;
+  webdav?: BackupWebDAVStatus;
+  lastUpload?: BackupUploadView | null;
 }
 
 export interface BackupRunResult {
@@ -1857,6 +2034,11 @@ export interface BackupRunResult {
   pruned: number;
   skipped: number;
   retention: number;
+  container?: 'tar.gz' | 'vngbak' | string;
+  uploadStatus?: 'ok' | 'failed' | string;
+  uploadCode?: string;
+  uploadTarget?: string;
+  uploadedAt?: string | null;
 }
 
 export interface BackupVerifyEntry {
@@ -1880,4 +2062,68 @@ export interface ApiErrorShape {
     message: string;
     details?: unknown;
   };
+}
+
+/** Global console appearance persisted by the Go API (GET/PUT /api/appearance). */
+export interface AppearanceConfig {
+  /** Custom primary color as `#rrggbb`; `null` keeps the built-in palette. */
+  primaryColor: string | null;
+  /** Login wallpaper: an http(s) URL or `/api/appearance/assets/<id>`; `null` means none. */
+  loginWallpaper: string | null;
+  /** Application background: an http(s) URL or `/api/appearance/assets/<id>`; `null` means none. */
+  pageBackground: string | null;
+  /** Background dimming strength, 0–85 percent. */
+  overlay: number;
+  /** Background blur radius in pixels, 0–40. */
+  blurPx: number;
+  /** Whether the background follows the mouse with a subtle parallax offset. */
+  mouseFollow: boolean;
+  /** Server update time in epoch milliseconds; `null` until first saved. */
+  updatedAt: number | null;
+}
+
+/** Writable appearance fields accepted by PUT /api/appearance. */
+export type AppearanceUpdate = Omit<AppearanceConfig, 'updatedAt'>;
+
+/** Response of POST /api/appearance/assets (admin-only upload stored in SQLite). */
+export interface AppearanceAsset {
+  id: string;
+  url: string;
+  mime: 'image/png' | 'image/jpeg' | 'image/webp';
+  size: number;
+}
+
+/** Lifecycle state of an admin-managed API key; only `active` keys authenticate requests. */
+export type ApiKeyStatus = 'active' | 'revoked' | 'expired';
+
+/** Redacted API key metadata returned by GET /api/auth/api-keys. Never contains the token or its hash. */
+export interface ApiKeyMetadata {
+  id: number;
+  name: string;
+  /** Non-secret display prefix (`vnt_` + first 8 random characters). */
+  prefix: string;
+  role: Role;
+  /** Snapshot of explicit grants captured at creation; admins hold every permission implicitly. */
+  permissions: Permission[];
+  createdBy: number | null;
+  createdAt: number;
+  lastUsedAt: number | null;
+  expiresAt: number | null;
+  revokedAt: number | null;
+  status: ApiKeyStatus;
+}
+
+/** Response of GET /api/auth/api-keys (admin browser session only). */
+export interface ApiKeyListResult {
+  apiKeys: ApiKeyMetadata[];
+  maxActive: number;
+}
+
+/**
+ * Response of POST /api/auth/api-keys. `token` is the plaintext API key and is returned
+ * exactly once; it is never persisted or retrievable again.
+ */
+export interface ApiKeyCreateResult {
+  apiKey: ApiKeyMetadata;
+  token: string;
 }

@@ -132,7 +132,7 @@ export function DhcpPage() {
     ? !summary.available
       ? '租约数据不可用'
       : summary.active === null || summary.active === undefined
-        ? '活动租约数未采集'
+        ? '活动租约数未知'
         : summary.capacity === null || summary.capacity === undefined || summary.capacity <= 0
           ? '无可用地址池容量'
           : undefined
@@ -245,11 +245,11 @@ export function DhcpPage() {
               <strong>
                 {activeCountKnown
                   ? <>{summaryActive !== null ? summaryActive : activeLeases.length}<small>{data.mode === 'live' ? ' 条' : ` / ${leases.length} 条`}</small></>
-                  : '未采集'}
+                  : '未知'}
               </strong>
               {summary ? (
                 summary.available && (summary.expired !== null || summary.declined !== null) ? (
-                  <em>已过期 {summary.expired ?? '未采集'} · 已拒绝 {summary.declined ?? '未采集'}</em>
+                  <em>已过期 {summary.expired ?? '未知'} · 已拒绝 {summary.declined ?? '未知'}</em>
                 ) : !summary.available ? (
                   <em>租约数据不可用</em>
                 ) : null
@@ -261,7 +261,7 @@ export function DhcpPage() {
             </span>
             <span className="sec-stat">
               <span>地址池利用率</span>
-              <strong>{utilizationKnown ? `${utilizationPercent.toFixed(1)}%` : '未采集'}</strong>
+              <strong>{utilizationKnown ? `${utilizationPercent.toFixed(1)}%` : '未知'}</strong>
               {utilizationKnown ? (
                 <em>{utilizationValue} / {utilizationCapacity} 已租用</em>
               ) : utilizationHint ? (
@@ -320,7 +320,7 @@ export function DhcpPage() {
                     description={
                       summary.available
                         ? `已读取租约数据（来源 ${summary.source}），当前没有活动租约${summary.expired !== null && summary.expired !== undefined && summary.expired > 0 ? `；另有 ${summary.expired} 条已过期或回收记录未列出` : ''}。`
-                        : '未读取到租约数据，利用率显示为“未采集”。'
+                        : '未读取到租约数据，利用率显示为“未知”。'
                     }
                   />
                 ) : (
@@ -336,7 +336,7 @@ export function DhcpPage() {
                   title={filter === 'expired' && summary ? '已过期租约仅计数' : '没有匹配的租约'}
                   description={
                     filter === 'expired' && summary
-                      ? `已过期或回收 ${summary.expired ?? '未采集'} 条，仅显示活动租约。`
+                      ? `已过期或回收 ${summary.expired ?? '未知'} 条，仅显示活动租约。`
                       : '可更换关键字或切换筛选。'
                   }
                   compact
@@ -376,7 +376,7 @@ export function DhcpPage() {
                     : summary
                       ? summary.available
                         ? `共 ${leases.length} 条当前活动租约${summary.collectedAt !== null && summary.collectedAt !== undefined ? ` · 采集于 ${formatDateTime(summary.collectedAt, true)}` : ''}`
-                        : '租约数据未采集。'
+                        : '租约数据未知。'
                       : `共 ${leases.length} 条租约记录`}
                 </span>
               </div>
@@ -399,7 +399,7 @@ export function DhcpPage() {
                           <strong>{pool.networkName}</strong>
                           <span className="mono">{pool.subnet}</span>
                         </div>
-                        <span className="pool-count"><strong>{active === null ? '未采集' : active}</strong> / {capacity ?? '—'} 已租用</span>
+                        <span className="pool-count"><strong>{active === null ? '未知' : active}</strong> / {capacity ?? '—'} 已租用</span>
                       </div>
                       <div className="pool-bar"><span style={{ width: `${percent === null ? 0 : Math.max(percent > 0 ? 2 : 0, percent)}%` }} /></div>
                       <div className="pool-meta">
@@ -481,11 +481,11 @@ export function DhcpPage() {
                     <div className="dns-stats">
                       <div>
                         <span>响应延迟</span>
-                        <strong>{latencyKnown ? `${upstream.latencyMs} ms` : upstream.status === 'unknown' ? '未探测' : '未采集'}</strong>
+                        <strong>{latencyKnown ? `${upstream.latencyMs} ms` : upstream.status === 'unknown' ? '未探测' : '未知'}</strong>
                       </div>
                       <div>
                         <span>24h 查询量</span>
-                        <strong>{upstream.queries24h === null || upstream.queries24h === undefined ? '未采集' : formatNumber(upstream.queries24h)}</strong>
+                        <strong>{upstream.queries24h === null || upstream.queries24h === undefined ? '未知' : formatNumber(upstream.queries24h)}</strong>
                       </div>
                     </div>
                     {latencyKnown && (

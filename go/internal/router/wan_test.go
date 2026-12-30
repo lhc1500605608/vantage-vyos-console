@@ -463,7 +463,7 @@ func TestLiveWanWithoutFactsFallsBackToUnknown(t *testing.T) {
 	}
 
 	joined := strings.Join(data.Notices, "\n")
-	for _, want := range []string{"未采集到接口运行态", "多 WAN：否", "内核路由表不可用"} {
+	for _, want := range []string{"接口运行态未知", "多 WAN：否", "内核路由表不可用"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("fallback notices missing %q:\n%s", want, joined)
 		}
@@ -500,8 +500,8 @@ func TestWanHealthRules(t *testing.T) {
 		wantReasonContain string
 	}{
 		{name: "disabled", enabled: false, runtimeAvailable: true, infos: nil, wantHealth: WanHealthDisabled, wantRuntimeAvail: false, wantDisconnected: 0, wantReasonContain: "禁用"},
-		{name: "runtime unavailable", enabled: true, runtimeAvailable: false, infos: nil, wantHealth: WanHealthUnknown, wantRuntimeAvail: false, wantDisconnected: 0, wantReasonContain: "未采集到接口运行态"},
-		{name: "interface absent", enabled: true, runtimeAvailable: true, infos: nil, wantHealth: WanHealthUnknown, wantRuntimeAvail: false, wantDisconnected: 0, wantReasonContain: "未观测"},
+		{name: "runtime unavailable", enabled: true, runtimeAvailable: false, infos: nil, wantHealth: WanHealthUnknown, wantRuntimeAvail: false, wantDisconnected: 0, wantReasonContain: "接口运行态未知"},
+		{name: "interface absent", enabled: true, runtimeAvailable: true, infos: nil, wantHealth: WanHealthUnknown, wantRuntimeAvail: false, wantDisconnected: 0, wantReasonContain: "接口运行态未知"},
 		{name: "link up linklocal only", enabled: true, runtimeAvailable: true, infos: []InterfaceInfo{linkLocalOnly}, wantHealth: WanHealthDialingOrDown, wantRuntimeAvail: true, wantUp: changes.Ptr(true), wantDisconnected: 1, wantReasonContain: "全局"},
 		{name: "link up global ipv6", enabled: true, runtimeAvailable: true, infos: []InterfaceInfo{globalV6}, wantHealth: WanHealthConnected, wantRuntimeAvail: true, wantUp: changes.Ptr(true), wantDisconnected: 0},
 		{name: "link up global ipv4", enabled: true, runtimeAvailable: true, infos: []InterfaceInfo{globalV4}, wantHealth: WanHealthConnected, wantRuntimeAvail: true, wantUp: changes.Ptr(true), wantDisconnected: 0},

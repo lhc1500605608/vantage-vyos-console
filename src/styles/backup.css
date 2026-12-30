@@ -413,11 +413,19 @@
 }
 
 .backup-time,
-.backup-snapshot {
+.backup-snapshot,
+.backup-container {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
+  align-items: flex-start;
   min-width: 0;
+}
+
+.backup-container .backup-fact-note {
+  display: block;
+  margin-top: 0;
+  white-space: normal;
 }
 
 .backup-time time {

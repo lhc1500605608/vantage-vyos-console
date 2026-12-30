@@ -15,6 +15,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Smartphone,
+  UserRound,
 } from 'lucide-react';
 import { api, ApiRequestError, errorMessage } from '../api';
 import { useAuth } from '../context/AuthContext';
@@ -23,10 +24,12 @@ import { useApi } from '../hooks/useApi';
 import { useDocumentTitle } from '../components/AppShell';
 import { RecoveryCodesPanel } from '../components/RecoveryCodesPanel';
 import { PasskeyPanel } from '../components/PasskeyPanel';
+import { ApiKeysPanel } from '../components/ApiKeysPanel';
+import { AvatarBadge, AvatarPicker, type AvatarChange } from '../components/AvatarPicker';
 import { QRCodeSVG } from 'qrcode.react';
-import { formatCountdown, formatDateTime, initials, roleLabel } from '../lib/format';
+import { formatCountdown, formatDateTime, roleLabel } from '../lib/format';
 import type { IdentityMfaStatus } from '../lib/passkeys';
-import type { MfaDisableResult, MfaEnableResult, MfaSetupResult } from '../../shared/types';
+import type { MfaDisableResult, MfaEnableResult, MfaSetupResult, SessionUser } from '../../shared/types';
 import '../styles/identity.css';
 
 function groupSecret(secret: string): string {
@@ -58,9 +61,16 @@ export function AccountSecurityPage() {
   const [disableBusy, setDisableBusy] = useState(false);
   const [disableError, setDisableError] = useState<string | null>(null);
 
+  const [profileName, setProfileName] = useState('');
+  const [profileEmail, setProfileEmail] = useState('');
+  const [avatarChange, setAvatarChange] = useState<AvatarChange>(null);
+  const [profileBusy, setProfileBusy] = useState(false);
+  const [profileError, setProfileError] = useState<string | null>(null);
+
   const setupBusyRef = useRef(false);
   const enableBusyRef = useRef(false);
   const disableBusyRef = useRef(false);
+  const profileBusyRef = useRef(false);
   const enableInputRef = useRef<HTMLInputElement>(null);
   const copiedTimerRef = useRef<number | null>(null);
 
@@ -94,6 +104,62 @@ export function AccountSecurityPage() {
     },
     [],
   );
+
+  useEffect(() => {
+    setProfileName(user?.displayName ?? '');
+    setProfileEmail(user?.email ?? '');
+    setAvatarChange(null);
+    setProfileError(null);
+  }, [user?.id, user?.displayName, user?.email]);
+
+  const profileDirty = Boolean(
+    user && (
+      profileName.trim() !== (user.displayName ?? '')
+      || profileEmail.trim() !== (user.email ?? '')
+      || avatarChange !== null
+    ),
+  );
+
+  const handleProfileSave = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!user || profileBusyRef.current) return;
+    const name = profileName.trim();
+    const mail = profileEmail.trim();
+    if (!name) {
+      setProfileError('请填写显示名称。');
+      return;
+    }
+    if ([...name].length > 64) {
+      setProfileError('显示名称不能超过 64 个字符。');
+      return;
+    }
+    if (mail && (mail.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mail))) {
+      setProfileError('邮箱地址格式无效。');
+      return;
+    }
+    const body: Record<string, unknown> = {};
+    if (name !== (user.displayName ?? '')) body.displayName = name;
+    if (mail !== (user.email ?? '')) body.email = mail;
+    if (avatarChange?.kind === 'set') body.avatarDataUrl = avatarChange.dataUrl;
+    else if (avatarChange?.kind === 'remove') body.avatarDataUrl = '';
+    if (Object.keys(body).length === 0) return;
+    profileBusyRef.current = true;
+    setProfileBusy(true);
+    setProfileError(null);
+    try {
+      const updated = await api<SessionUser>('/auth/profile', { method: 'PUT', body });
+      setProfileName(updated.displayName);
+      setProfileEmail(updated.email ?? '');
+      setAvatarChange(null);
+      await refreshUser().catch(() => undefined);
+      toast.success('个人资料已保存。', '已保存');
+    } catch (err) {
+      setProfileError(errorMessage(err));
+    } finally {
+      profileBusyRef.current = false;
+      setProfileBusy(false);
+    }
+  };
 
   const issueRecoveryCodes = (codes: string[], remaining = codes.length) => {
     if (!codes.length) return;
@@ -350,7 +416,7 @@ export function AccountSecurityPage() {
         <aside className="identity-account-aside" aria-label="账号与认证方式概览">
           <section className="identity-panel identity-account-summary">
             <div className="identity-account-person">
-              <span className="identity-avatar" aria-hidden="true">{initials(user?.displayName ?? user?.username ?? 'U')}</span>
+              <AvatarBadge name={user?.displayName ?? user?.username ?? 'U'} url={user?.avatarUrl} className="identity-avatar" />
               <div className="identity-account-identity">
                 <strong>{user?.displayName}</strong>
                 <span>@{user?.username} · {user ? roleLabel(user.role) : ''}</span>
@@ -413,6 +479,75 @@ export function AccountSecurityPage() {
         </aside>
 
         <div className="identity-account-main">
+          <section className="identity-panel identity-section account-profile-section" aria-labelledby="account-profile-title">
+            <header className="identity-section-head">
+              <div className="identity-section-title">
+                <span className="identity-section-icon" aria-hidden="true"><UserRound size={18} /></span>
+                <div>
+                  <h2 id="account-profile-title">个人资料</h2>
+                  <p>显示名称、邮箱与头像，保存后立即生效。</p>
+                </div>
+              </div>
+            </header>
+            {user && (
+              <form id="account-profile-form" className="account-profile-form" onSubmit={(event) => void handleProfileSave(event)} noValidate>
+                <AvatarPicker
+                  name={profileName || user.username}
+                  currentUrl={user.avatarUrl}
+                  change={avatarChange}
+                  onChange={(next) => { setAvatarChange(next); if (profileError) setProfileError(null); }}
+                  disabled={profileBusy}
+                />
+                <div className="account-profile-fields">
+                  <label className="id-field" htmlFor="profile-display-name">
+                    <span className="id-field-label">显示名称 <em>*</em></span>
+                    <input
+                      id="profile-display-name"
+                      className="id-input"
+                      name="displayName"
+                      value={profileName}
+                      onChange={(event) => { setProfileName(event.target.value); if (profileError) setProfileError(null); }}
+                      placeholder="例如 陈默"
+                      maxLength={64}
+                      autoComplete="name"
+                      disabled={profileBusy}
+                    />
+                    <span className="id-field-hint">最长 64 个字符，会显示在控制台与审计记录中。</span>
+                  </label>
+                  <label className="id-field" htmlFor="profile-email">
+                    <span className="id-field-label">邮箱 <span className="account-profile-optional">选填</span></span>
+                    <input
+                      id="profile-email"
+                      className="id-input"
+                      type="email"
+                      name="email"
+                      value={profileEmail}
+                      onChange={(event) => { setProfileEmail(event.target.value); if (profileError) setProfileError(null); }}
+                      placeholder="name@example.com"
+                      maxLength={254}
+                      autoComplete="email"
+                      spellCheck={false}
+                      disabled={profileBusy}
+                    />
+                    <span className="id-field-hint">仅用于资料展示，不用于登录或找回密码。</span>
+                  </label>
+                </div>
+                {profileError && (
+                  <div className="identity-inline-alert is-danger" role="alert">
+                    <AlertTriangle size={15} aria-hidden="true" />
+                    <div>{profileError}</div>
+                  </div>
+                )}
+                <div className="identity-actions">
+                  <button type="submit" className="id-btn primary" disabled={profileBusy || !profileDirty}>
+                    {profileBusy ? <LoaderCircle size={15} className="identity-spin" aria-hidden="true" /> : <Check size={15} aria-hidden="true" />}
+                    {profileBusy ? '正在保存…' : '保存资料'}
+                  </button>
+                </div>
+              </form>
+            )}
+          </section>
+
           {statusLoading && !status && (
             <div className="identity-panel identity-status-placeholder" role="status">
               <div className="identity-loading-row">
@@ -685,29 +820,21 @@ export function AccountSecurityPage() {
                 onIdentityChanged={syncIdentity}
               />
 
+              <ApiKeysPanel />
+
               <section className="identity-panel identity-section identity-recovery-guide" aria-labelledby="mfa-recovery-title">
                 <header className="identity-section-head">
                   <div className="identity-section-title">
                     <span className="identity-section-icon" aria-hidden="true"><LifeBuoy size={18} /></span>
                     <div>
                       <h2 id="mfa-recovery-title">恢复与重置</h2>
-                      <p>恢复流程不会找回旧凭据；工作人员不会向你索要动态码、恢复码或绑定密钥。</p>
                     </div>
                   </div>
                 </header>
                 <ul className="identity-guide-list">
-                  <li>
-                    <strong>使用恢复码登录：</strong>在登录页选择“使用恢复码”。每枚仅可使用一次，可在本页重新生成。
-                  </li>
-                  <li>
-                    <strong>由其他管理员重置：</strong>在“用户与权限”中重置 MFA，会清除原认证方式和全部会话。之后重新登录并绑定。
-                  </li>
-                  <li>
-                    <strong>没有其他可用管理员：</strong>在服务器上按引导密码轮换流程恢复访问。
-                  </li>
-                  <li>
-                    <strong>更换认证方式：</strong>更换验证器先停用 TOTP，再绑定新设备；更换通行密钥先添加新密钥，再移除旧设备。
-                  </li>
+                  <li><strong>恢复码：</strong>登录页选“使用恢复码”，每枚仅一次，可在此重新生成。</li>
+                  <li><strong>管理员重置：</strong>其他管理员在“用户与权限”重置 MFA，原认证与全部会话失效。</li>
+                  <li><strong>无其他管理员：</strong>在服务器轮换管理员引导密码并重启。</li>
                 </ul>
                 {user?.role === 'admin' && (
                   <div className="identity-actions">

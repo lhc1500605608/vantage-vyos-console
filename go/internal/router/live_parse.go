@@ -346,7 +346,7 @@ func parseWireGuard(config configMap, mode string) *changes.WireGuardData {
 	sort.SliceStable(interfaces, func(i, j int) bool { return interfaces[i].Name < interfaces[j].Name })
 	return &changes.WireGuardData{
 		Mode: mode, Interfaces: interfaces,
-		Notices: []string{"WireGuard 接口与对等端来自配置；握手与流量遥测尚未采集。"},
+		Notices: []string{"WireGuard 接口与对等端来自配置；握手与流量未知。"},
 	}
 }
 

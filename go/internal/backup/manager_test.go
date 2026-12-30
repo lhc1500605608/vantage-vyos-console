@@ -43,7 +43,7 @@ func backupFilesIn(t *testing.T, dir string) []string {
 	t.Helper()
 	names := []string{}
 	for _, name := range dirEntries(t, dir) {
-		if strings.HasSuffix(name, BackupExtension) {
+		if IsManagedBackupName(name) {
 			names = append(names, name)
 		}
 	}
@@ -376,7 +376,7 @@ func TestPruneNeverDeletesForeignOrUntrackedFiles(t *testing.T) {
 	if err != nil || len(manifest.Entries) != 2 {
 		t.Fatalf("tracked symlink entry should remain in manifest: %+v err=%v", manifest, err)
 	}
-	if !slices.Contains(manifest.Entries, ManifestEntry{Name: second.Name, Size: int64(second.Backup.FileBytes), CreatedAt: second.Backup.CreatedAt, Snapshot: second.Backup.Snapshot, Fingerprint: second.Backup.Fingerprint, Hostname: second.Backup.Hostname, FormatVersion: FormatVersion}) {
+	if !slices.Contains(manifest.Entries, ManifestEntry{Name: second.Name, Size: int64(second.Backup.FileBytes), CreatedAt: second.Backup.CreatedAt, Snapshot: second.Backup.Snapshot, Fingerprint: second.Backup.Fingerprint, Hostname: second.Backup.Hostname, FormatVersion: FormatVersion, Container: ContainerArchive}) {
 		t.Fatalf("unexpected entries after symlink skip: %+v", manifest.Entries)
 	}
 }
@@ -646,7 +646,7 @@ func TestListBackupsAndVerifyAll(t *testing.T) {
 	for _, entry := range verified.Entries {
 		if !entry.OK {
 			failedName = entry.Name
-			if !strings.Contains(entry.Err, "decryption failed") || strings.Contains(entry.Err, testPassphrase) || strings.Contains(entry.Err, configCanary) {
+			if entry.Err == "" || strings.Contains(entry.Err, testPassphrase) || strings.Contains(entry.Err, configCanary) || strings.Contains(entry.Err, otherPassphrase) {
 				t.Fatalf("unexpected failure detail: %q", entry.Err)
 			}
 		}
@@ -660,7 +660,7 @@ func TestListBackupsAndVerifyAll(t *testing.T) {
 		t.Fatalf("verify-all with wrong passphrase: %+v err=%v", verified, err)
 	}
 	for _, entry := range verified.Entries {
-		if entry.OK || entry.Metadata != nil || !strings.Contains(entry.Err, "decryption failed") {
+		if entry.OK || entry.Metadata != nil || entry.Err == "" || strings.Contains(entry.Err, otherPassphrase) || strings.Contains(entry.Err, testPassphrase) {
 			t.Fatalf("wrong-passphrase entry unexpected: %+v", entry)
 		}
 	}
@@ -770,7 +770,7 @@ func TestManifestValidationAndPermissions(t *testing.T) {
 		"bad name":      func() ManifestEntry { e := validEntry; e.Name = "../evil.vngbak"; return e }(),
 		"short name":    func() ManifestEntry { e := validEntry; e.Name = "backup.vngbak"; return e }(),
 		"negative size": func() ManifestEntry { e := validEntry; e.Size = -1; return e }(),
-		"huge size":     func() ManifestEntry { e := validEntry; e.Size = int64(MaxBackupBytes) + 1; return e }(),
+		"huge size":     func() ManifestEntry { e := validEntry; e.Size = int64(MaxManagedBackupBytes) + 1; return e }(),
 		"zero created":  func() ManifestEntry { e := validEntry; e.CreatedAt = time.Time{}; return e }(),
 		"bad snapshot":  func() ManifestEntry { e := validEntry; e.Snapshot = "../x.boot"; return e }(),
 		"bad fp":        func() ManifestEntry { e := validEntry; e.Fingerprint = "ABCD"; return e }(),

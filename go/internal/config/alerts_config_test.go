@@ -136,6 +136,30 @@ func TestAlertsGuardSocketResolution(t *testing.T) {
 	}
 }
 
+func TestValidateWebhookURL(t *testing.T) {
+	for _, raw := range []string{"", "  ", "https://hooks.example.test/hook", "http://127.0.0.1:9999/hook", "http://localhost:8080/hook", "http://[::1]:8080/hook"} {
+		if err := ValidateWebhookURL(raw); err != nil {
+			t.Errorf("ValidateWebhookURL(%q) = %v, want nil", raw, err)
+		}
+	}
+	cases := map[string]string{
+		"http://hooks.example.test/hook":                          "必须使用 https://",
+		"ftp://hooks.example.test/hook":                           "仅支持 https://",
+		"https://user:pass@hooks.example.test/hook":               "用户名或密码",
+		"https:///hook":                                           "不是有效的 URL",
+		"https://hooks.example.test/" + strings.Repeat("a", 2050): "过长",
+	}
+	for raw, want := range cases {
+		err := ValidateWebhookURL(raw)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("ValidateWebhookURL(%q) = %v, want substring %q", raw, err, want)
+		}
+		if err != nil && (strings.Contains(err.Error(), "user:pass") || strings.Contains(err.Error(), "hooks.example.test")) {
+			t.Errorf("ValidateWebhookURL error echoed the URL: %v", err)
+		}
+	}
+}
+
 func TestAlertsConfigValidateDirect(t *testing.T) {
 	cfg := DefaultAlertsConfig()
 	if cfg.Configured() {

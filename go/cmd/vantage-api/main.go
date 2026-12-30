@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"vantage/internal/alerts"
+	"vantage/internal/appearance"
 	"vantage/internal/apps"
 	"vantage/internal/backupweb"
 	"vantage/internal/config"
@@ -56,6 +57,9 @@ func main() {
 	}
 	if err := ops.Register(srv); err != nil {
 		log.Fatalf("[vantage] diagnostics/WoL/Tailscale registration failed: %v", err)
+	}
+	if err := appearance.Register(srv); err != nil {
+		log.Fatalf("[vantage] appearance registration failed: %v", err)
 	}
 	// Admin-only encrypted backup management: guardd owns the passphrase and
 	// backup files; the API reaches it only through the restricted API socket.

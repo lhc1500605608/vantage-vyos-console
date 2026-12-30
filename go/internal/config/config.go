@@ -66,8 +66,10 @@ type RegistryConfig struct {
 	TimeoutMs int
 }
 
-// AlertsConfig configures the outbound alert webhook. Only root-writable API
-// environment variables feed it; the webhook URL is never user-controlled.
+// AlertsConfig configures alert thresholds, delivery policy and the optional
+// environment-configured outbound webhook. Only root-writable API environment
+// variables feed this struct; administrators can additionally manage encrypted
+// webhook channels persisted in SQLite by the alerts package.
 // WebhookSecret is optional and must never be returned by any API or log.
 type AlertsConfig struct {
 	WebhookURL       string
@@ -198,28 +200,38 @@ func (c AlertsConfig) Validate() error {
 			return errors.New("ALERT_GUARD_SOCKET 必须是绝对路径（或 off 禁用）。")
 		}
 	}
-	rawURL := strings.TrimSpace(c.WebhookURL)
+	return validateWebhookURL(c.WebhookURL, "ALERT_WEBHOOK_URL")
+}
+
+// ValidateWebhookURL applies the ALERT_WEBHOOK_URL safety rules to an
+// admin-managed webhook channel URL: https:// is required except for loopback
+// hosts (http:// allowed for local tests), userinfo is rejected and the raw
+// URL is bounded to 2048 bytes.
+func ValidateWebhookURL(raw string) error { return validateWebhookURL(raw, "Webhook URL") }
+
+func validateWebhookURL(rawURL, label string) error {
+	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {
 		return nil
 	}
 	if len(rawURL) > 2048 {
-		return errors.New("ALERT_WEBHOOK_URL 过长。")
+		return errors.New(label + " 过长。")
 	}
 	parsed, err := url.Parse(rawURL)
 	if err != nil || parsed.Host == "" || parsed.Hostname() == "" {
-		return errors.New("ALERT_WEBHOOK_URL 不是有效的 URL。")
+		return errors.New(label + " 不是有效的 URL。")
 	}
 	if parsed.User != nil {
-		return errors.New("ALERT_WEBHOOK_URL 不得包含用户名或密码，请使用请求签名或查询凭据。")
+		return errors.New(label + " 不得包含用户名或密码，请使用请求签名或查询凭据。")
 	}
 	switch strings.ToLower(parsed.Scheme) {
 	case "https":
 	case "http":
 		if !isLoopbackHost(parsed.Hostname()) {
-			return errors.New("ALERT_WEBHOOK_URL 必须使用 https://（仅回环地址允许 http:// 用于本地测试）。")
+			return errors.New(label + " 必须使用 https://（仅回环地址允许 http:// 用于本地测试）。")
 		}
 	default:
-		return errors.New("ALERT_WEBHOOK_URL 仅支持 https://（回环地址允许 http://）。")
+		return errors.New(label + " 仅支持 https://（回环地址允许 http://）。")
 	}
 	return nil
 }

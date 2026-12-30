@@ -4,10 +4,11 @@
 //
 // # Configuration
 //
-// Alerts are configured only through root-writable API environment variables
-// (config.AlertsConfig): ALERT_WEBHOOK_URL (empty disables the channel; https://
-// required, loopback http:// only for local tests), ALERT_WEBHOOK_SECRET
-// (optional HMAC-SHA256 signing key, never returned by the API or logs),
+// Thresholds, retry policy and the optional environment channel come from
+// root-writable API environment variables (config.AlertsConfig):
+// ALERT_WEBHOOK_URL (empty disables the env channel; https:// required,
+// loopback http:// only for local tests), ALERT_WEBHOOK_SECRET (optional
+// HMAC-SHA256 signing key, never returned by the API or logs),
 // ALERT_MIN_SEVERITY, ALERT_MEMORY_PERCENT, ALERT_DISK_PERCENT, ALERT_TEMP_C,
 // ALERT_COOLDOWN_SECONDS, ALERT_TIMEOUT_MS, ALERT_INTERVAL_SECONDS,
 // ALERT_RETRY_BASE_SECONDS, ALERT_RETRY_MAX_SECONDS, ALERT_MAX_ATTEMPTS,
@@ -15,8 +16,32 @@
 // API socket used for the read-only `status` operation; empty/unset falls back
 // to VANTAGE_GUARD_SOCKET when it names a socket, then to
 // /run/vantage/guardd-api.sock. off/disabled/none (or VANTAGE_GUARD_SOCKET
-// direct/off) disables direct guardd status sampling. The webhook URL is never
-// influenced by an API request.
+// direct/off) disables direct guardd status sampling.
+//
+// # Admin-configured webhook channels
+//
+// Administrators can additionally manage webhook channels through the
+// admin-only API: GET/POST /api/alerts/channels, PUT/PATCH/DELETE
+// /api/alerts/channels/{id} and POST /api/alerts/channels/{id}/test. Each
+// channel has a name, URL, enabled flag and optional HMAC signing secret. URLs
+// obey the ALERT_WEBHOOK_URL rules (https:// required, loopback http:// allowed
+// for local tests, embedded userinfo rejected). The URL and secret are stored
+// encrypted at rest with VANTAGE_DATA_KEY (AES-256-GCM via the auth package);
+// without a valid key persistent writes are rejected and startup fails closed
+// if undecryptable channel rows exist. API responses only expose the redacted
+// URL (scheme://host/…) and secretConfigured; a blank secret on edit keeps the
+// stored secret unless clearSecret is true.
+//
+// Every event (and POST /api/alerts/test) is delivered to all enabled channels
+// plus the env channel when configured. Per-channel delivery state lives in
+// alerts_delivery_targets; the alerts_deliveries row aggregates it (pending if
+// any target is pending, delivered only when all delivered, failed otherwise).
+// Retries only touch the failed target, so already-delivered channels are not
+// duplicated. Disabling or deleting a channel terminally fails its pending
+// targets so it receives nothing further; POST /api/alerts/channels/{id}/test
+// sends a one-off test only to that channel (allowed while disabled). The
+// worker stays alive for runtime channel changes and reports workerRunning
+// only while at least one channel is enabled.
 //
 // # Webhook signing and replay protection
 //

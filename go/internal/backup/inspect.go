@@ -12,23 +12,31 @@ import (
 // BackupInfo is the unauthenticated metadata read from a backup file header
 // without any passphrase. Header fields are bound to the ciphertext by AAD,
 // but they are only proven authentic after VerifyFile/VerifyAll succeeds.
+// Container is "vngbak" for legacy envelopes and "tar.gz" for consolidated
+// archives; Payloads lists the logical payload names (this build only has
+// "router-config" and never reports the Vantage database as included).
 type BackupInfo struct {
-	File        string    `json:"file"`
-	Name        string    `json:"name"`
-	Size        int64     `json:"size"`
-	Version     int       `json:"version"`
-	Cipher      string    `json:"cipher"`
-	KDF         KDFParams `json:"kdf"`
-	Snapshot    string    `json:"snapshot"`
-	Fingerprint string    `json:"fingerprint"`
-	Hostname    string    `json:"hostname"`
-	CreatedAt   time.Time `json:"createdAt"`
+	File             string    `json:"file"`
+	Name             string    `json:"name"`
+	Size             int64     `json:"size"`
+	Container        string    `json:"container"`
+	Version          int       `json:"version"`
+	Cipher           string    `json:"cipher"`
+	KDF              KDFParams `json:"kdf"`
+	Snapshot         string    `json:"snapshot"`
+	Fingerprint      string    `json:"fingerprint"`
+	Hostname         string    `json:"hostname"`
+	CreatedAt        time.Time `json:"createdAt"`
+	DatabaseIncluded bool      `json:"databaseIncluded"`
+	Payloads         []string  `json:"payloads"`
 }
 
-// InspectFile reads the plaintext header of a backup file without decrypting
-// it and without needing a passphrase. It never follows symlinks and never
-// exposes ciphertext. The returned metadata is not authenticated until a
-// verification succeeds.
+// InspectFile reads the plaintext header of a backup file (legacy .vngbak or
+// consolidated .tar.gz) without decrypting it and without needing a passphrase.
+// It never follows symlinks and never exposes ciphertext. For archives it also
+// validates the tar/gzip structure, fixed member allowlist, manifest limits,
+// payload checksum and header/manifest metadata agreement. The returned
+// metadata is not authenticated until a verification succeeds.
 func InspectFile(path string) (BackupInfo, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
@@ -40,6 +48,41 @@ func InspectFile(path string) (BackupInfo, error) {
 	data, err := readBackupFile(path)
 	if err != nil {
 		return BackupInfo{}, err
+	}
+	if err := checkBackupContainerExtension(path, data); err != nil {
+		return BackupInfo{}, err
+	}
+	container := ContainerLegacy
+	if isGzipData(data) {
+		contents, err := parseArchiveData(data)
+		if err != nil {
+			return BackupInfo{}, err
+		}
+		header, _, _, err := parseEnvelope(contents.Payload)
+		if err != nil {
+			return BackupInfo{}, err
+		}
+		if header.Version != FormatVersion {
+			return BackupInfo{}, fmt.Errorf("unsupported backup version %d (this build supports version %d)", header.Version, FormatVersion)
+		}
+		if err := validateHeaderFields(header); err != nil {
+			return BackupInfo{}, err
+		}
+		return BackupInfo{
+			File:             path,
+			Name:             filepath.Base(path),
+			Size:             info.Size(),
+			Container:        ContainerArchive,
+			Version:          ArchiveVersion,
+			Cipher:           header.Cipher,
+			KDF:              header.KDFParams,
+			Snapshot:         contents.Manifest.Snapshot,
+			Fingerprint:      contents.Manifest.SourceFingerprint,
+			Hostname:         contents.Manifest.Hostname,
+			CreatedAt:        contents.Manifest.CreatedAt.UTC(),
+			DatabaseIncluded: false,
+			Payloads:         []string{PayloadTypeRouterConfig},
+		}, nil
 	}
 	header, _, _, err := parseEnvelope(data)
 	if err != nil {
@@ -53,16 +96,19 @@ func InspectFile(path string) (BackupInfo, error) {
 	}
 	createdAt, _ := time.Parse(time.RFC3339Nano, header.CreatedAt)
 	return BackupInfo{
-		File:        path,
-		Name:        filepath.Base(path),
-		Size:        info.Size(),
-		Version:     header.Version,
-		Cipher:      header.Cipher,
-		KDF:         header.KDFParams,
-		Snapshot:    header.Snapshot,
-		Fingerprint: header.SourceFingerprint,
-		Hostname:    header.Hostname,
-		CreatedAt:   createdAt,
+		File:             path,
+		Name:             filepath.Base(path),
+		Size:             info.Size(),
+		Container:        container,
+		Version:          header.Version,
+		Cipher:           header.Cipher,
+		KDF:              header.KDFParams,
+		Snapshot:         header.Snapshot,
+		Fingerprint:      header.SourceFingerprint,
+		Hostname:         header.Hostname,
+		CreatedAt:        createdAt,
+		DatabaseIncluded: false,
+		Payloads:         []string{PayloadTypeRouterConfig},
 	}, nil
 }
 

@@ -380,3 +380,89 @@ echo "verify-all exit=$?"   # 0=全部通过；1=有失败/没有任何备份；
 - 同一端到端套件另覆盖：guardd 无口令时 `available/configured=false`、`run/verify/download` 均 `503 BACKUP_DISABLED` 且不创建目录、失败尝试写审计；并发 `run` 阻塞在快照源时第二个 `run`、`verify`、`download` 立即 `409 BACKUP_BUSY`，首个任务完成后可继续 `verify` 成功；旧 guardd 拒绝备份 op 时 status `reachable:true,supported:false,code:"UNSUPPORTED"`、写操作 `503 BACKUP_UNAVAILABLE`；socket 不存在 → status `GUARD_UNREACHABLE`；`VANTAGE_GUARD_SOCKET=off` → 路由保留但 `GUARD_UNREACHABLE` 且写操作 `503`；未授权 peer 在 `ipc.Server` 层即被 `FORBIDDEN` 拒绝且拿不到任何状态/下载数据（直接连接读取拒绝行恒为 `FORBIDDEN`；客户端在服务端读取请求前即关闭连接时，完整请求可能因 RST 竞态表现为 `GUARD_IO`，Windows 上更常见，同样不产生任何操作或数据）；直接 IPC 请求验证未知字段、参数走私、`restore/delete/prune` 拒绝、穿越名 `INVALID_NAME`、未跟踪托管名 `NOT_FOUND`、超大 length `INVALID_REQUEST`；客户端对篡改的整文件摘要返回 `INTEGRITY`、对 chunk 名称不符返回 `GUARD_PROTOCOL`，均不返回部分数据。
 - `go/internal/config` 新增：`VANTAGE_GUARD_SOCKET` 默认值、显式覆盖、`off/disabled/none/direct` 禁用、相对/`..`/控制字符/超长拒绝；`ALERT_GUARD_SOCKET` 不影响备份模块。
 - 未在真实 VyOS 上部署或运行；所有测试使用临时目录、临时 Unix socket 与快速 KDF（`N=16384`）加速，真实默认 KDF 为既有 `N=32768,R=8,P=1`。Windows 测试跳过 POSIX 权限位与符号链接部分；Linux 上这些断言生效。真实环境需在实验机验证：guardd.env 中口令文件权限（root:root 0600）、备份目录 `0700`、`vantage-api` 对 socket 的访问、以及通过反向代理打开 Web 下载后浏览器保存的密文字节与磁盘一致。
+
+
+## 9. 整合归档（.tar.gz）、WebDAV 目的地与离线 TUI 导入（2026-12-30）
+
+本轮把正常备份改为**每次一个整合的 `.tar.gz` 归档**，本地目录为默认目的地，新增可选的 root-only WebDAV 上传目的地，并在离线救援 TUI 加入紧急导入（仅路由配置）。旧的 `.vngbak` 密文文件继续可被 list/verify/verify-all/prune/restore/import 读取与恢复。
+
+### 9.1 归档内容与格式（v1）
+
+```text
+<prefix>-YYYYMMDDTHHMMSSZ-<12 hex>.tar.gz   (当前托管备份默认命名；mode 0600，临时文件 + fsync + 原子 rename + 目录 fsync)
+└── gzip(tar, USTAR)
+    ├── manifest.json           有界明文清单（≤ 16 KiB，非敏感元数据，无凭据/明文配置/口令）
+    └── router-config.vngbak    旧版 AES-256-GCM/scrypt 加密信封（明文路由配置仅存在于 GCM 密文内）
+```
+
+- **包含什么**：guardd LKG 原生路由配置快照（critical emergency restore payload）以及一份有界清单。**不包含** Vantage SQLite 数据库、设置、用户、WebAuthn/TOTP、审计记录、`VANTAGE_DATA_KEY`、Vault、租约或前端产物；清单明确记录 `databaseIncluded:false`、`restorePolicy:"router-config-only"`、`payloads:[{name:"router-config.vngbak",type:"router-config",encrypted:true}]`。因此本归档**不是**整机/整套 Vantage 灾备；数据库与主密钥仍按既有运维流程备份。
+- **manifest.json 字段**：`kind:"vantage-consolidated-backup"`、`formatVersion:1`、`createdAt`、`hostname`、`snapshot`、`sourceFingerprint`、`encryption:"AES-256-GCM/scrypt"`、`databaseIncluded:false`、`restorePolicy:"router-config-only"`、`payloads[{name,type,size,sha256,encrypted:true}]`。解析使用严格 JSON（未知字段拒绝），版本必须为 1；若声明 `databaseIncluded:true`、未知 payload 类型或未加密 payload 一律拒绝（旧二进制不会误当数据库已恢复）。
+- **认证与校验**：manifest 为明文（与旧格式 header 同级，仅非敏感元数据），真正机密性与完整性来自内层 `.vngbak` 的 AES-256-GCM + AAD scrypt 密钥派生。读取/校验/恢复时：先检查 gzip magic 与上限 → 只接受固定白名单成员名的**普通文件**（禁止目录/符号链接/硬链接/设备/PAX 异常成员；不落盘、不做路径拼接，因此 `../`、绝对路径等直接拒绝）→ 校验 manifest 严格字段/上限 → 核对 payload 实际大小与 SHA-256 → 用口令解密内层信封并验证 GCM tag、header/payload 一致性、内嵌 fingerprint 与配置 SHA-256 → 交叉核对 manifest 的 snapshot/fingerprint/hostname/createdAt 与内层明文 header 完全一致。gzip CRC/长度 trailer 会被完整读取校验，tar end marker 之后的多余数据或 gzip 尾部之后的垃圾数据也会被拒绝。
+- **上限**：manifest ≤ 16 KiB；payload ≤ 旧格式上限（原生配置 ≤ 32 MiB）；gzip 文件 ≤ `MaxArchiveBytes = MaxBackupBytes + 16 KiB + 64 KiB`（约 33.66 MB，托管文件/下载/服务统一使用 `MaxManagedBackupBytes`）；解压后的 tar 流同样有硬上限（防 gzip bomb）；成员数 ≤ 4 且 v1 实际固定为 2。
+- **创建**：`backup create --output FILE` 在 FILE 以 `.tar.gz` 结尾时写归档，否则写旧 `.vngbak`（保持脚本兼容）；`backup run`、guardd 服务/Web “立即备份”与定时任务始终写 `.tar.gz` 归档。明文配置只在内存中用于构造内层密文，不产生明文临时文件。
+- **扩展边界**：为未来把 Vantage DB 等加密 payload 纳入归档，格式已预留 `payloads` 列表；新增 payload 类型需要提升 `formatVersion` 并实现对应恢复语义与运行中一致性/主密钥检查。本版本不实现 DB 归档，也不会把缺失的 DB 报告为已备份。
+
+### 9.2 CLI 恢复与导入
+
+```sh
+# 先停止 guardd
+systemctl stop vantage-guardd
+
+# 恢复/导入（root，必须 --yes）；两种文件均接受，扩展名必须与内容 magic 一致
+vantage-ctl backup restore /config/vantage/backups/vantage-backup-20261230T120000Z-0123456789ab.tar.gz --yes --passphrase-file /root/vantage-backup.pass
+vantage-ctl backup import  /root/old-legacy.vngbak --yes --passphrase-file /root/vantage-backup.pass
+```
+
+- `backup import FILE --yes` 是 `backup restore FILE --yes` 的等价别名；成功输出包含 `container: tar.gz`（或 `vngbak`）、`payloads: router-config`、`Vantage database NOT included or restored`、`outcome: RESTORED`。
+- 恢复流程不变：root + Linux + `--yes` + guardd 离线（WAL 无活跃事务、admin socket 不应答；不确定则 fail-closed）→ 捕获当前配置写紧急快照 → 解密归档并验证 → 暂存 0600 文件 → `LoadCommit` → 实时指纹比对 → 仅匹配时 `Confirm` → `Save`；不匹配时重新加载并验证紧急快照，绝不确认未验证目标。恢复失败/取消不改配置。
+- 恢复只替换路由配置；**不触碰** Vantage SQLite 数据库、用户、设置、审计、`VANTAGE_DATA_KEY`、guardd LKG 清单或 WAL。
+- 扩展名/魔数检查：gzip 内容的文件必须命名为 `.tar.gz`；`.tar.gz` 文件若内容不是归档则拒绝；旧 `.vngbak`（以及历史 `.vngbk` 等任何非 `.tar.gz` 后缀）保持兼容。
+
+### 9.3 离线救援 TUI 导入（纯 ASCII，本地 root 控制台）
+
+1. 先停止 guardd；以 root 启动离线控制台：`vantage-ctl --direct`（或在线 TUI 失去 guardd 连接自动切换离线）。
+2. 进入 **Snapshots** 视图（键 `2`）。提示行显示 `i Import`，空 Diff 区域提示 `Press i to import a backup (.tar.gz or .vngbak) and restore router config.`。
+3. 按 `i` 打开有界路径输入（≤ 512 个可打印 ASCII 字符；不支持浏览器/远程上传，只读本机文件路径），输入 `.tar.gz` 或旧 `.vngbak` 路径并回车。
+4. TUI 调用 `backup.InspectFile` 校验归档结构/manifest/载荷校验和/内层 header 一致性并读取元数据（无需口令），然后显示二次确认：`CONFIRM: Restore router config only (DB NOT restored) from <file> [<container>, snapshot <snap>, host <host>]?`。确认前不会调用任何恢复动作；按 `n`/Esc 取消。
+5. 按 `y` 后：若已提供 `--passphrase-file` 或 `VANTAGE_BACKUP_PASSPHRASE` 则直接使用；否则进入**掩码口令输入** `PASSPHRASE (hidden): ****`（只显示星号，口令保存在独立缓冲区，不进入 `ScreenState.Input`，回车提交后清零；Esc 取消并清零）。TUI 中不接受 `--passphrase-file -`（stdin 读取）。
+6. 提交后调用与 `backup restore` 相同的 `backup.Restore` 管线（root 检查、guardd 离线探测、紧急快照、LoadCommit、指纹校验、Confirm、Save）；成功显示 `Backup imported: router config restored and saved (DB not restored).`，失败显示错误且不宣称成功。
+7. 在线（guardd 正在运行）时按 `i` 会被拒绝并提示先停止 guardd 再使用 `vantage-ctl --direct`；因为无法安全占用运行中的系统。TUI 渲染保持 80×24 纯 ASCII、无 ANSI 转义。
+
+### 9.4 本地目录、manifest 与保留
+
+- `backup run` / guardd `Service.Run` 仍使用同一受管目录（guardd 默认 `/config/vantage/backups`，0700 root-only）与目录锁；每次生成一个 `.tar.gz` 归档并记录到 `.vantage-backup-manifest.json`（0600，原子写）。
+- manifest 条目新增可选字段：`container`（`"tar.gz"`/`"vngbak"`，旧 manifest 无此字段时按文件名后缀推断）、`uploadStatus`（`"ok"`/`"failed"`）、`uploadCode`（静态错误码，仅失败时）、`uploadedAt`。manifest version 仍为 1，旧条目仍可读；新字段被严格校验。
+- 保留规则不变：只删除 **manifest 已记录 + 严格托管命名 + 磁盘上普通文件非符号链接 + 内容 magic 与容器匹配**（`.tar.gz` → gzip magic `1f 8b`；`.vngbak` → `VNGBKUP1`）且超出最新 `--keep` 的本地归档；外来文件、未跟踪文件、坏 magic、符号链接/目录/设备一律不删。混合目录（旧 `.vngbak` + 新 `.tar.gz`）可一起 list/verify-all/prune/restore。
+- 失败语义不变：创建失败不 prune、不改 manifest；上传失败只把上传状态记为 `failed`，**不删除或破坏本地归档**。
+
+### 9.5 WebDAV 目的地（可选，root-only 配置）
+
+| 变量 | 说明 |
+| --- | --- |
+| `VANTAGE_BACKUP_WEBDAV_URL` | 目录 URL（末尾自动补 `/`）。必须 `https://`；仅回环主机（`localhost`、`127.0.0.0/8`、`::1`）允许 `http://`（测试/本地）。禁止 URL 内嵌用户名口令、query、fragment、`..`/`.` 路径段、控制字符；长度 ≤ 2048。 |
+| `VANTAGE_BACKUP_WEBDAV_USERNAME` | Basic Auth 用户名（非空、≤255、无控制字符、不含 `:`）。 |
+| `VANTAGE_BACKUP_WEBDAV_PASSWORD_FILE` | 推荐。仅属主可读的 0600 普通文件（非符号链接/目录/设备），去除末尾 CR/LF；空文件拒绝。 |
+| `VANTAGE_BACKUP_WEBDAV_PASSWORD` | 环境变量替代（root-only env）；与 `_FILE` 同时设置视为配置冲突。 |
+
+- guardd 启动时由 `loadGuardBackupService` 读取上述 root-only env；CLI `backup run` 读取进程环境。**Web/API/前端不接收、不保存、不回显** URL 路径、用户名、口令或口令文件路径。
+- 配置非法（URL 非 HTTPS、缺用户名、缺口令、口令文件权限过宽/缺失、同时设置两个口令来源等）**不会禁用本地备份**：本地归档照常创建与保留；本次运行的上传状态记为 `failed`，`uploadCode` 为静态码（如 `WEBDAV_INSECURE_URL`、`WEBDAV_INVALID_URL`、`WEBDAV_MISSING_PASSWORD`、`WEBDAV_PASSWORD_FILE`、`WEBDAV_AMBIGUOUS_PASSWORD` 等）。CLI 输出 `webdav upload: FAILED (code=...); local backup kept` 并退出 1；guardd `lastOperation` 记为 `ok:false`/`UPLOAD_FAILED`，HTTP `POST /api/backups/run` 仍返回 200 与本地 `RunSummary`（含 `uploadStatus/uploadCode`）。
+- 上传：本地归档写入并记录 manifest 之后，按 `PUT <目录URL><归档文件名>` 发送，仅设置 `Authorization: Basic ...`（`req.SetBasicAuth`）、`Content-Type: application/gzip`、固定 `User-Agent` 与 `Content-Length`；**不接受任意自定义 header**。使用独立 `http.Transport`：`Proxy:nil`（不走环境代理，避免凭据被代理看到）、`TLS MinVersion 1.2` 且强制证书校验（不跳过）、连接/握手/响应头超时、整体上下文超时（默认 60s 且不超过 60s，同时受 guardd 90s 任务超时约束）。`CheckRedirect` 返回 `http.ErrUseLastResponse`，任何 3xx 记为 `WEBDAV_REDIRECT` 失败且不向重定向目标发送凭据。响应体最多丢弃 4 KiB。2xx 视为成功；401/403 → `WEBDAV_AUTH`；其它非 2xx → `WEBDAV_HTTP_STATUS`；超时 → `WEBDAV_TIMEOUT`；网络/TLS 错误 → `WEBDAV_NETWORK`。**上传结果与日志/错误只含静态码，不含 URL、路径、用户名、口令或原始网络错误**。
+- **保留**：只上传新归档，不向 WebDAV 发送 DELETE/MOVE；远端保留（例如配合 NAS 快照/版本化/object lock）由管理员手工或外部工具管理。若旧本地归档被 prune，远端副本不会随之删除。
+- 上传是 `backup run`/`Service.Run` 同步流程的一部分（在目录锁内），失败不回滚本地归档；不实现断点续传、重试队列或后台重传。远端目录需已存在且支持对目标路径 PUT。
+
+### 9.6 Web API 与管理员界面变化
+
+- `GET /api/backups/status` 新增：`entries[].container`、`entries[].uploadStatus/uploadCode/uploadedAt`、`webdav:{configured,target,code,notice}`（`target` 仅 `scheme://host[:port]`，不含路径/凭据）、`lastUpload:{name,status,code,at,target?}`、`lastOperation.uploadStatus/uploadCode`；`limits.maxDownloadBytes` 更新为 `MaxManagedBackupBytes`。原有字段保持兼容；状态、校验、下载响应仍不含口令、明文、路径、指纹或密文。
+- `POST /api/backups/run` 返回 `RunSummary` 新增 `container`、`uploadStatus`、`uploadCode`、`uploadTarget`（脱敏）、`uploadedAt`；上传失败仍 HTTP 200 并带 `uploadStatus:"failed"`，本地备份已保留，审计详情标注上传失败码。
+- `POST /api/backups/verify` 对 `.tar.gz` 与 `.vngbak` 均执行完整校验（归档结构/清单/载荷校验和 + 内层 GCM 解密认证）；失败 `reason` 仍为固定码：归档结构/校验损坏 → `invalid_file`；口令错或内层 GCM 认证失败 → `decrypt_failed`。
+- `GET /api/backups/download/{name}` 接受托管命名的 `.tar.gz` 与 `.vngbak`：归档返回 `Content-Type: application/gzip`，旧文件返回 `application/octet-stream`；`Content-Disposition` 文件名与所选一致。仍通过 256 KiB IPC 分块 + 整文件 SHA-256 + 容器 magic（gzip `1f 8b` 或 `VNGBKUP1`）校验后才在 API 内存中拼出完整文件；上限为 `MaxManagedBackupBytes`。前端下载前按后缀校验对应 magic。
+- 管理面板（`BackupManagerPanel`）：事实区展示“WebDAV 目的地”（已配置时显示脱敏 `scheme://host` 与启用/异常状态，未配置显示仅本地）与“最近 WebDAV 上传”（成功/失败码/时间/归档名）；条目列表显示容器徽标（`tar.gz`/`vngbak`）与上传结果；创建成功/上传失败提示区分“本地归档已保留”；下载按钮为“下载归档”；恢复说明改为“主机 CLI 或离线 TUI `i` 导入，仅恢复路由配置，不恢复数据库”。**仍不提供 Web restore/prune/delete**；不接收口令或 WebDAV 凭据。
+- CLI 参考卡片补充 `.tar.gz` 归档、WebDAV env、`backup import` 与离线 TUI `i` 导入说明。
+
+### 9.7 测试与边界（本轮）
+
+- `go/internal/backup` 新增：归档创建/格式成员/清单字段/权限/无明文与口令/InspectFile 免口令/VerifyFile 与 openBackupData 往返/错误口令 `ErrDecrypt`/旧 `.vngbak` 兼容/扩展名与 magic 不一致拒绝；归档 Restore 成功顺序与结果；归档 ciphertext 篡改（连同 manifest 校验和更新）、载荷校验和不符、manifest 元数据与内层 header 不一致、截断/尾部垃圾/gzip trailer 损坏；路径穿越/绝对路径/符号链接/硬链接/目录/设备/重复 manifest/成员顺序/未知字段/版本 2/数据库声明/数据库 payload/未加密 payload/超大 payload/坏校验和/坏快照名/空 payload/重复 payload 声明等恶意归档全部拒绝且不落盘；混合 `.vngbak`+`.tar.gz` 的 list/verify-all/prune 与容器字段校验；WebDAV env 校验（HTTPS 强制、回环 http、URL userinfo/query/fragment/`..`、用户名/口令文件权限/空文件/双来源等）；httptest 伪 WebDAV：PUT 成功（方法/路径/Basic Auth/Content-Type/无额外 header/字节一致/无明文或口令）、401、507、3xx 拒绝（重定向目标零请求、零 Authorization）、超时、自签名 TLS 校验失败、本地文件/名称守卫、错误文本不泄漏用户名/口令/URL 路径/原始网络错误；`Run` 成功/失败/配置非法时的 manifest 上传字段与本地保留；`Service.Status/Run` 的 WebDAV 脱敏与 `lastUpload`/`UPLOAD_FAILED`、状态 JSON 不泄漏凭据/路径/口令。
+- `go/cmd/vantage-ctl` 新增：`backup create --output x.tar.gz` 归档创建与 `verify`；`backup import` 无 `--yes` 守卫、归档导入成功（fake 后端事件顺序、暂存清理）、篡改归档在触碰后端前拒绝、`.vngbak` 改名 `.tar.gz` 扩展名不一致拒绝；`backup run` 配合 WebDAV env 成功/失败/配置非法（退出码、stdout/stderr 不泄漏、本地归档保留且可 verify、manifest 上传状态）；TUI `i` 键完整状态机：提示/路径输入/头部校验/二次确认/掩码口令输入（仅星号、不写入 Input、提交/取消清零）/配置口令（env 与文件）直通/在线拒绝/无效归档拒绝/恢复失败不宣称成功/渲染纯 ASCII 80×24。`go/internal/rescue` 新增 Snapshots 视图 `i Import` 提示与 `PromptSecret` 掩码渲染/长掩码截断测试。
+- `go/internal/backupweb` 端到端测试更新为归档默认（`Content-Type: application/gzip`、gzip magic、`application/gzip` 下载头、`MaxManagedBackupBytes` 限额）且继续覆盖 RBAC/CSRF/审计/穿越/符号链接/并发等。
+- 未部署、未 SSH 生产或 Lab、未在真实 VyOS 上执行 TUI/vbash 恢复；所有测试为临时目录、httptest、fake 后端与快速 KDF。
+- 已知边界：归档不含 Vantage DB/用户/审计/主密钥；WebDAV 仅上传新归档，不删除远端旧文件、不重试、不处理远端目录自动创建；导入仅恢复路由配置，数据库恢复不在本次范围；旧 `.vngbak` 可继续被新二进制读取，但旧二进制不能读取新 `.tar.gz` 归档。

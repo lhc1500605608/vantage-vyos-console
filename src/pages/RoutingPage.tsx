@@ -227,7 +227,7 @@ export function RoutingPage() {
             </span>
             <span className="sec-stat">
               <span>内核实际路由</span>
-              <strong>{demoMode ? '演示不采集' : kernelAvailable ? <>{kernelRoutes.length}<small> 条</small></> : '未采集'}</strong>
+              <strong>{demoMode ? '演示不采集' : kernelAvailable ? <>{kernelRoutes.length}<small> 条</small></> : '未知'}</strong>
               {kernelAvailable && <em>其中默认路由 {kernelStats.defaults} 条</em>}
             </span>
           </section>

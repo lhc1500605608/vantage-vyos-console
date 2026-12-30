@@ -142,6 +142,7 @@ CREATE TABLE IF NOT EXISTS users (
   username TEXT NOT NULL UNIQUE,
   password_hash TEXT NOT NULL,
   display_name TEXT NOT NULL,
+  email TEXT NOT NULL DEFAULT '',
   role TEXT NOT NULL CHECK (role IN ('admin', 'operator', 'viewer')),
   created_at INTEGER NOT NULL,
   enabled INTEGER NOT NULL DEFAULT 1,
@@ -151,6 +152,13 @@ CREATE TABLE IF NOT EXISTS users (
   totp_pending_expires_at INTEGER,
   totp_last_step INTEGER,
   totp_enabled INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS user_avatars (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  mime TEXT NOT NULL CHECK (mime IN ('image/png', 'image/jpeg', 'image/webp')),
+  data BLOB NOT NULL,
+  updated_at INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS mfa_challenges (
@@ -305,6 +313,26 @@ CREATE TABLE IF NOT EXISTS oidc_identities (
   last_login_at INTEGER,
   PRIMARY KEY(issuer, subject)
 );
+
+CREATE TABLE IF NOT EXISTS wol_targets (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  mac TEXT NOT NULL UNIQUE,
+  host TEXT,
+  broadcast TEXT,
+  "interface" TEXT,
+  note TEXT,
+  client_id TEXT,
+  client_name TEXT,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  last_wake_at INTEGER,
+  last_wake_ok INTEGER,
+  last_wake_simulated INTEGER,
+  last_wake_bytes INTEGER,
+  last_wake_summary TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
 `
 
 // EnsureSchema is idempotent and matches Node's db.ts schema plus legacy user-column migrations.
@@ -357,6 +385,9 @@ func migrateUserSchema(db *sql.DB) error {
 			return nil
 		}
 		_, err := db.Exec("ALTER TABLE users ADD COLUMN " + ddl)
+		return err
+	}
+	if err := add("email", "email TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
 	if err := add("enabled", "enabled INTEGER NOT NULL DEFAULT 1"); err != nil {

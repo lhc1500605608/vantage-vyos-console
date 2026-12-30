@@ -586,6 +586,8 @@ func OperationsForAction(action Action, dialect OperationDialect) ([]VyosOp, err
 			return nil, err
 		}
 		return []VyosOp{deleteOp([]string{"protocols", "static", "route", p.Destination})}, nil
+	case ActInterfaceAdminSet, ActInterfaceVirtualCreate, ActInterfaceVirtualDelete, ActInterfaceBridgeMemberSet:
+		return interfaceWriteOps(action)
 	case ActInterfaceDescSet:
 		var p InterfaceDescriptionPayload
 		if err := action.Decode(&p); err != nil {
@@ -923,6 +925,8 @@ func DiffForAction(action Action, dialect OperationDialect) (string, error) {
 			return "", err
 		}
 		lines = append(lines, "- delete protocols static route "+p.Destination)
+	case ActInterfaceAdminSet, ActInterfaceVirtualCreate, ActInterfaceVirtualDelete, ActInterfaceBridgeMemberSet:
+		return interfaceWriteDiff(action)
 	case ActInterfaceDescSet:
 		var p InterfaceDescriptionPayload
 		if err := action.Decode(&p); err != nil {

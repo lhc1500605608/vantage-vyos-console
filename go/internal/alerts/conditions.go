@@ -152,7 +152,7 @@ func (s *Service) applyConditionLocked(ctx context.Context, spec conditionSpec, 
 			return nil
 		}
 		var recoveryEventID *string
-		if existing.Notified && s.cfg.Configured() {
+		if existing.Notified && s.deliveryAvailable(ctx) {
 			eventID := fmt.Sprintf("%s.recovered:%s:%d", spec.EventType, spec.Key, nowMs)
 			metadata := mergeMetadata(map[string]any{"condition": spec.Key, "metric": spec.EventType, "state": "recovered"}, spec.RecoveryMetadata)
 			event := s.buildEvent(now, eventID, spec.EventType+".recovered", SeverityInfo, spec.RecoveryTitle, spec.RecoveryMessage, metadata)
@@ -198,7 +198,7 @@ func (s *Service) applyConditionLocked(ctx context.Context, spec conditionSpec, 
 		nowMs-*existing.LastNotified >= int64(s.cfg.CooldownSeconds)*1000:
 		needsNotify = true
 	}
-	if needsNotify && s.cfg.Configured() && severityAtLeast(spec.Severity, s.cfg.MinSeverity) {
+	if needsNotify && s.deliveryAvailable(ctx) && severityAtLeast(spec.Severity, s.cfg.MinSeverity) {
 		eventID := fmt.Sprintf("%s.high:%s:%d", spec.EventType, spec.Key, nowMs)
 		metadata := mergeMetadata(map[string]any{"condition": spec.Key, "metric": spec.EventType, "state": "active"}, spec.Metadata)
 		event := s.buildEvent(now, eventID, spec.EventType+".high", spec.Severity, spec.Title, spec.Message, metadata)

@@ -128,16 +128,22 @@ type payloadMeta struct {
 }
 
 // Metadata describes a verified backup without exposing the configuration.
+// Container is "vngbak" for the legacy encrypted envelope and "tar.gz" for the
+// consolidated archive. Payloads lists the logical payload names contained in
+// the backup; this build only ever creates and restores "router-config".
 type Metadata struct {
-	Version     int       `json:"version"`
-	Cipher      string    `json:"cipher"`
-	KDF         KDFParams `json:"kdf"`
-	Snapshot    string    `json:"snapshot"`
-	Fingerprint string    `json:"fingerprint"`
-	Hostname    string    `json:"hostname"`
-	CreatedAt   time.Time `json:"createdAt"`
-	ConfigBytes int       `json:"configBytes"`
-	FileBytes   int       `json:"fileBytes"`
+	Version          int       `json:"version"`
+	Container        string    `json:"container"`
+	Cipher           string    `json:"cipher"`
+	KDF              KDFParams `json:"kdf"`
+	Snapshot         string    `json:"snapshot"`
+	Fingerprint      string    `json:"fingerprint"`
+	Hostname         string    `json:"hostname"`
+	CreatedAt        time.Time `json:"createdAt"`
+	ConfigBytes      int       `json:"configBytes"`
+	FileBytes        int       `json:"fileBytes"`
+	DatabaseIncluded bool      `json:"databaseIncluded"`
+	Payloads         []string  `json:"payloads"`
 }
 
 // VerifyResult is returned by VerifyFile after successful decryption and
@@ -153,6 +159,8 @@ type openedBackup struct {
 	Config    []byte
 	KDF       KDFParams
 	FileBytes int
+	Container string
+	Archive   *ArchiveManifest
 }
 
 // ValidFingerprint reports whether value is a lower-case SHA-256 hex digest.
@@ -396,8 +404,22 @@ func parsePayload(payload []byte) (payloadMeta, []byte, error) {
 	return meta, config, nil
 }
 
-// openBackupData decrypts and fully validates one backup file in memory.
+// openBackupData decrypts and fully validates one backup file in memory. Both
+// the legacy .vngbak envelope and the consolidated .tar.gz archive are
+// accepted; the container is detected from the content magic, never from the
+// file name.
 func openBackupData(data, passphrase []byte) (*openedBackup, error) {
+	if isGzipData(data) {
+		return openArchiveData(data, passphrase)
+	}
+	return openLegacyBackupData(data, passphrase)
+}
+
+// openLegacyBackupData decrypts and fully validates one legacy envelope.
+func openLegacyBackupData(data, passphrase []byte) (*openedBackup, error) {
+	if len(data) > MaxBackupBytes {
+		return nil, fmt.Errorf("backup file exceeds the safety limit of %d bytes", MaxBackupBytes)
+	}
 	header, rawHeader, ciphertext, err := parseEnvelope(data)
 	if err != nil {
 		return nil, err
@@ -438,7 +460,7 @@ func openBackupData(data, passphrase []byte) (*openedBackup, error) {
 		return nil, errors.New("backup metadata mismatch between header and encrypted payload")
 	}
 	// config aliases plain, which is zeroed by defer: keep an independent copy.
-	return &openedBackup{Header: header, Meta: meta, Config: append([]byte(nil), config...), KDF: params, FileBytes: len(data)}, nil
+	return &openedBackup{Header: header, Meta: meta, Config: append([]byte(nil), config...), KDF: params, FileBytes: len(data), Container: ContainerLegacy}, nil
 }
 
 func readBackupFile(path string) ([]byte, error) {
@@ -452,36 +474,43 @@ func readBackupFile(path string) ([]byte, error) {
 	if info.Size() <= 0 {
 		return nil, errors.New("backup file is empty")
 	}
-	if info.Size() > int64(MaxBackupBytes) {
-		return nil, fmt.Errorf("backup file exceeds the safety limit of %d bytes", MaxBackupBytes)
+	if info.Size() > int64(MaxManagedBackupBytes) {
+		return nil, fmt.Errorf("backup file exceeds the safety limit of %d bytes", MaxManagedBackupBytes)
 	}
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("open backup file: %w", err)
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, int64(MaxBackupBytes)+1))
+	data, err := io.ReadAll(io.LimitReader(f, int64(MaxManagedBackupBytes)+1))
 	if err != nil {
 		return nil, fmt.Errorf("read backup file: %w", err)
 	}
-	if int64(len(data)) > int64(MaxBackupBytes) {
-		return nil, fmt.Errorf("backup file exceeds the safety limit of %d bytes", MaxBackupBytes)
+	if int64(len(data)) > int64(MaxManagedBackupBytes) {
+		return nil, fmt.Errorf("backup file exceeds the safety limit of %d bytes", MaxManagedBackupBytes)
 	}
 	return data, nil
 }
 
 func metadataFromOpened(opened *openedBackup) Metadata {
 	createdAt, _ := time.Parse(time.RFC3339Nano, opened.Header.CreatedAt)
+	container := opened.Container
+	if container == "" {
+		container = ContainerLegacy
+	}
 	return Metadata{
-		Version:     opened.Header.Version,
-		Cipher:      opened.Header.Cipher,
-		KDF:         opened.KDF,
-		Snapshot:    opened.Header.Snapshot,
-		Fingerprint: opened.Header.SourceFingerprint,
-		Hostname:    opened.Header.Hostname,
-		CreatedAt:   createdAt,
-		ConfigBytes: len(opened.Config),
-		FileBytes:   opened.FileBytes,
+		Version:          opened.Header.Version,
+		Container:        container,
+		Cipher:           opened.Header.Cipher,
+		KDF:              opened.KDF,
+		Snapshot:         opened.Header.Snapshot,
+		Fingerprint:      opened.Header.SourceFingerprint,
+		Hostname:         opened.Header.Hostname,
+		CreatedAt:        createdAt,
+		ConfigBytes:      len(opened.Config),
+		FileBytes:        opened.FileBytes,
+		DatabaseIncluded: false,
+		Payloads:         []string{PayloadTypeRouterConfig},
 	}
 }
 
@@ -520,6 +549,9 @@ func VerifyFile(path string, passphrase []byte) (VerifyResult, error) {
 	}
 	data, err := readBackupFile(path)
 	if err != nil {
+		return VerifyResult{}, err
+	}
+	if err := checkBackupContainerExtension(path, data); err != nil {
 		return VerifyResult{}, err
 	}
 	opened, err := openBackupData(data, passphrase)

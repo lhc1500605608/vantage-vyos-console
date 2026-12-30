@@ -363,6 +363,9 @@ func TestWorkerDeliversPendingRowOnStart(t *testing.T) {
 	if result, err := manual.SendTest(context.Background()); err != nil || result.Status != StatusPending {
 		t.Fatalf("seed pending delivery: %+v err=%v", result, err)
 	}
+	if _, err := server.Store.DB().Exec(`UPDATE alerts_delivery_targets SET next_attempt_at = 0 WHERE status = 'pending'`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := server.Store.DB().Exec(`UPDATE alerts_deliveries SET next_attempt_at = 0 WHERE status = 'pending'`); err != nil {
 		t.Fatal(err)
 	}

@@ -22,7 +22,7 @@ import {
 } from 'lucide-react';
 import { PageHeader, Badge, EmptyState, ErrorState, Segmented } from '../components/ui';
 import { RadialGauge, TrafficChart } from '../components/charts';
-import { HostHealthDetails, formatBytePair } from '../components/hostHealth';
+import { HostHealthDetails, UNKNOWN_TEXT, formatBytePair } from '../components/hostHealth';
 import { useApi } from '../hooks/useApi';
 import { useChanges } from '../context/ChangesContext';
 import { useDocumentTitle } from '../components/AppShell';
@@ -60,6 +60,15 @@ function deltaPct(values: number[]): number | null {
   const end = average(values.slice(-quarter));
   if (start <= 0) return null;
   return ((end - start) / start) * 100;
+}
+
+function isFiniteNumber(value: number | null | undefined): value is number {
+  return value !== null && value !== undefined && Number.isFinite(value);
+}
+
+function loadIsIdle(load: number[] | null | undefined): boolean {
+  if (!Array.isArray(load) || load.length < 3) return false;
+  return load.slice(0, 3).every((value) => isFiniteNumber(value) && value < 0.05);
 }
 
 function interfaceStatus(iface: InterfaceInfo) {
@@ -226,20 +235,57 @@ export function OverviewPage() {
     : downCount > 0 || unknownCount > 0
       ? `${upCount} 个在线${downCount > 0 ? ` · ${downCount} 个离线` : ''}${unknownCount > 0 ? ` · ${unknownCount} 个未知` : ''}`
       : `${upCount} 个在线`;
-  const hasTelemetry = health.cpu !== null && health.cpu !== undefined
-    || health.memory !== null && health.memory !== undefined
-    || health.disk !== null && health.disk !== undefined
-    || health.temperature !== null && health.temperature !== undefined
+  const cpuPercent = isFiniteNumber(health.cpu) ? health.cpu : null;
+  const memoryPercent = isFiniteNumber(health.memory) ? health.memory : null;
+  const diskPercent = isFiniteNumber(health.disk) ? health.disk : null;
+  const temperatureValue = isFiniteNumber(health.temperature) ? health.temperature : null;
+  const cpuCores = isFiniteNumber(health.cpuCores) && health.cpuCores > 0 ? health.cpuCores : null;
+  const loadValues = Array.isArray(health.load) ? health.load.slice(0, 3) : null;
+  const loadKnown = loadValues !== null
+    && loadValues.length === 3
+    && loadValues.every((value) => Number.isFinite(value));
+  const loadText = loadKnown && loadValues ? loadValues.map((value) => value.toFixed(2)).join(' / ') : UNKNOWN_TEXT;
+  const loadPerCore = loadKnown && loadValues && cpuCores !== null ? (loadValues[0] / cpuCores).toFixed(2) : null;
+  const loadIdle = loadIsIdle(health.load);
+  const memoryPairKnown = isFiniteNumber(health.memoryUsedBytes) && isFiniteNumber(health.memoryTotalBytes);
+  const memoryFact = memoryPairKnown
+    ? `${formatBytePair(health.memoryUsedBytes, health.memoryTotalBytes)}${memoryPercent !== null ? `（${memoryPercent.toFixed(0)}%）` : ''}`
+    : UNKNOWN_TEXT;
+  const disks = Array.isArray(health.disks) ? health.disks : [];
+  const rootDisk = disks.find((disk) => disk.path === '/') ?? disks[0];
+  const memoryAvailable = isFiniteNumber(health.memoryAvailableBytes)
+    ? `可用 ${formatBytes(health.memoryAvailableBytes, 1)}`
+    : '可用量未知';
+  const rootDiskAvailable = rootDisk && isFiniteNumber(rootDisk.availableBytes)
+    ? `可用 ${formatBytes(rootDisk.availableBytes, 1)}`
+    : '可用量未知';
+  const temperatures = Array.isArray(health.temperatures) ? health.temperatures : [];
+  const hottestSensor = temperatures.length > 0
+    ? [...temperatures].sort((a, b) => b.celsius - a.celsius)[0]
+    : null;
+  const hottestSensorLabel = hottestSensor
+    ? hottestSensor.label || hottestSensor.chip || hottestSensor.source || '传感器未知'
+    : '传感器未知';
+  const rxRates = interfaces.map((iface) => iface.rxBps).filter(isFiniteNumber);
+  const txRates = interfaces.map((iface) => iface.txBps).filter(isFiniteNumber);
+  const totalRxBps = rxRates.reduce((sum, value) => sum + value, 0);
+  const totalTxBps = txRates.reduce((sum, value) => sum + value, 0);
+  const ratesComplete = interfaces.length > 0
+    && interfaces.every((iface) => isFiniteNumber(iface.rxBps) && isFiniteNumber(iface.txBps));
+  const hasTelemetry = cpuPercent !== null
+    || memoryPercent !== null
+    || diskPercent !== null
+    || temperatureValue !== null
     || health.collectedAt !== null && health.collectedAt !== undefined;
-  const coreHealthKnown = health.cpu !== null && health.cpu !== undefined
-    && health.memory !== null && health.memory !== undefined
-    && health.disk !== null && health.disk !== undefined
-    && health.temperature !== null && health.temperature !== undefined;
+  const coreHealthKnown = cpuPercent !== null
+    && memoryPercent !== null
+    && diskPercent !== null
+    && temperatureValue !== null;
   const healthBadge = coreHealthKnown
     ? { label: '运行良好', tone: 'success' }
     : hasTelemetry
-      ? { label: '部分未采集', tone: 'info' }
-      : { label: '未采集', tone: 'info' };
+      ? { label: '部分未知', tone: 'info' }
+      : { label: '未知', tone: 'info' };
   const blockedEventTypes = recentEvents.filter((event) => event.action === 'blocked').length;
 
   if (liveEmpty) {
@@ -690,8 +736,10 @@ export function OverviewPage() {
           <div className="card-body health-body">
             <div className="health-top">
               <div className="health-main-gauge">
-                <RadialGauge value={health.cpu ?? null} color="var(--accent)" size={134} thickness={10} />
-                <span className="gauge-caption">CPU 使用率{health.cpu === null || health.cpu === undefined ? '（未采集）' : ''}</span>
+                <RadialGauge value={cpuPercent} color="var(--accent)" size={134} thickness={10} />
+                <span className="gauge-caption" title="基于 /proc/stat 两次采样间的忙/总 jiffies 差值">
+                  CPU 使用率{cpuPercent === null ? '（未知）' : ''}
+                </span>
               </div>
               <div className="health-facts">
                 <div className="health-fact">
@@ -699,31 +747,42 @@ export function OverviewPage() {
                   <strong>{formatUptime(router.uptimeSeconds)}</strong>
                 </div>
                 <div className="health-fact">
-                  <span>1 / 5 / 15 分钟负载</span>
-                  <strong className="mono">{health.load && health.load.length >= 3 ? health.load.slice(0, 3).map((value) => value.toFixed(2)).join('  /  ') : '未采集'}</strong>
+                  <span title="Linux 1 / 5 / 15 分钟平均负载（可运行与不可中断任务数）；空闲时可接近 0.00">
+                    系统负载（1 / 5 / 15 分钟）
+                  </span>
+                  <strong className="mono">
+                    {loadText}
+                    {loadIdle && <small className="health-note">空闲</small>}
+                  </strong>
+                  {loadPerCore !== null && (
+                    <small className="health-fact-note">{cpuCores} 核 · 每核 {loadPerCore}</small>
+                  )}
                 </div>
                 <div className="health-fact">
                   <span>CPU 核心</span>
-                  <strong>{health.cpuCores !== null && health.cpuCores !== undefined ? `${health.cpuCores} 核` : '未采集'}</strong>
+                  <strong>{cpuCores !== null ? `${cpuCores} 核` : UNKNOWN_TEXT}</strong>
                 </div>
                 <div className="health-fact">
                   <span>内存用量</span>
-                  <strong className="mono">{formatBytePair(health.memoryUsedBytes, health.memoryTotalBytes)}</strong>
+                  <strong className="mono">{memoryFact}</strong>
                 </div>
               </div>
             </div>
             <div className="health-mini-grid">
               <div className="health-mini">
-                <RadialGauge value={health.memory ?? null} color="var(--blue)" size={72} thickness={6} />
+                <RadialGauge value={memoryPercent} color="var(--blue)" size={72} thickness={6} />
                 <span><MemoryStick size={13} />内存</span>
+                <em className="health-mini-note">{memoryAvailable}</em>
               </div>
               <div className="health-mini">
-                <RadialGauge value={health.disk ?? null} color="var(--amber)" size={72} thickness={6} />
-                <span><Gauge size={13} />存储</span>
+                <RadialGauge value={diskPercent} color="var(--amber)" size={72} thickness={6} />
+                <span><Gauge size={13} />根分区</span>
+                <em className="health-mini-note">{rootDiskAvailable}</em>
               </div>
               <div className="health-mini">
-                <RadialGauge value={health.temperature ?? null} color="var(--orange)" size={72} thickness={6} unit="°" />
-                <span><Thermometer size={13} />核心温度</span>
+                <RadialGauge value={temperatureValue} color="var(--orange)" size={72} thickness={6} unit="°" />
+                <span><Thermometer size={13} />最高温度</span>
+                <em className="health-mini-note">{hottestSensorLabel}</em>
               </div>
             </div>
             <HostHealthDetails health={health} compact />
@@ -743,6 +802,25 @@ export function OverviewPage() {
             </button>
           </div>
           <div className="card-body interfaces-compact">
+            {interfaces.length > 0 && (
+              <div className="iface-traffic">
+                <div className="iface-traffic-item">
+                  <em>实时下行合计</em>
+                  <strong className="mono">{rxRates.length > 0 ? formatBits(totalRxBps) : UNKNOWN_TEXT}</strong>
+                </div>
+                <div className="iface-traffic-item">
+                  <em>实时上行合计</em>
+                  <strong className="mono">{txRates.length > 0 ? formatBits(totalTxBps) : UNKNOWN_TEXT}</strong>
+                </div>
+                <span className="iface-traffic-note">
+                  {rxRates.length === 0 && txRates.length === 0
+                    ? '速率未知'
+                    : ratesComplete
+                      ? `${interfaces.length} 个接口`
+                      : '部分接口速率未知'}
+                </span>
+              </div>
+            )}
             {interfaces.length === 0 && (
               <EmptyState compact icon={Cable} title="未发现接口配置" description="运行配置中没有接口。" />
             )}
@@ -751,7 +829,7 @@ export function OverviewPage() {
               const Icon = interfaceIcon(iface);
               const active = iface.adminUp && iface.operStatus === 'up';
               const maxRate = iface.speedMbps ? iface.speedMbps * 1_000_000 : null;
-              const utilization = active && maxRate && iface.rxBps !== null ? Math.min(100, (iface.rxBps / maxRate) * 100) : null;
+              const utilization = active && maxRate && isFiniteNumber(iface.rxBps) ? Math.min(100, (iface.rxBps / maxRate) * 100) : null;
               return (
                 <button key={iface.name} type="button" className="iface-compact-row" onClick={() => navigate(`/interfaces?iface=${encodeURIComponent(iface.name)}`)}>
                   <span className={cx('iface-icon', !active && 'is-muted')}><Icon size={17} /></span>
@@ -764,9 +842,15 @@ export function OverviewPage() {
                     <div className="iface-compact-line secondary">
                       <span className="mono iface-ip">{iface.addresses[0] ?? '未配置地址'}</span>
                       <span className="iface-rates">
-                        {iface.rxBps === null || iface.txBps === null
-                          ? '速率未采集'
-                          : <>↓ {formatBits(iface.rxBps)} <i>·</i> ↑ {formatBits(iface.txBps)}</>}
+                        {isFiniteNumber(iface.rxBps) || isFiniteNumber(iface.txBps)
+                          ? (
+                            <>
+                              ↓ {formatBits(isFiniteNumber(iface.rxBps) ? iface.rxBps : null)}
+                              <i>·</i>
+                              ↑ {formatBits(isFiniteNumber(iface.txBps) ? iface.txBps : null)}
+                            </>
+                          )
+                          : '速率未知'}
                       </span>
                     </div>
                     <div className="iface-util-track" aria-hidden="true">

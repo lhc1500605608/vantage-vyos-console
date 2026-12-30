@@ -52,6 +52,10 @@ func TestHealthFromFixture(t *testing.T) {
 		t.Fatalf("unexpected health errors: %v", health.Errors)
 	}
 
+	if health.CPU != nil {
+		t.Fatalf("CPU on first sample = %v, want nil (no delta yet)", *health.CPU)
+	}
+
 	if health.Load == nil {
 		t.Fatal("load average missing")
 	}
@@ -159,6 +163,9 @@ func TestHealthAllUnknown(t *testing.T) {
 	c := New(Options{FS: fstest.MapFS{}, Runner: missingRunner(), StatFS: statfs})
 	health := c.Health(context.Background())
 
+	if health.CPU != nil {
+		t.Errorf("CPU = %v, want nil", health.CPU)
+	}
 	if health.Load != nil {
 		t.Errorf("Load = %+v, want nil", health.Load)
 	}
@@ -183,7 +190,7 @@ func TestHealthAllUnknown(t *testing.T) {
 	if health.CPUCores < 1 {
 		t.Errorf("CPUCores = %d, want >= 1", health.CPUCores)
 	}
-	wantErrPrefixes := []string{"proc/loadavg: ", "proc/meminfo: ", "proc/uptime: ", "statfs /: ", "statfs /config: "}
+	wantErrPrefixes := []string{"proc/stat: ", "proc/loadavg: ", "proc/meminfo: ", "proc/uptime: ", "statfs /: ", "statfs /config: "}
 	for _, prefix := range wantErrPrefixes {
 		found := false
 		for _, msg := range health.Errors {
@@ -293,6 +300,172 @@ func TestHealthLoadAndMeminfoMalformed(t *testing.T) {
 		fsys := fstest.MapFS{"proc/loadavg": {Data: []byte("0.1 0.2\n")}}
 		h := New(Options{FS: fsys, Runner: missingRunner(), StatFS: fixtureStatFS(t)}).Health(context.Background())
 		wantNil(t, "Load", h.Load == nil)
+	})
+}
+
+// procStatContent builds a /proc/stat body with one aggregate line and the
+// requested number of per-CPU lines. Per-CPU counters are irrelevant to the
+// aggregate calculation; only their count (hotplug detection) matters.
+func procStatContent(user, nice, system, idle, iowait, irq, softirq, steal uint64, cpus int) string {
+	lines := []string{fmt.Sprintf("cpu  %d %d %d %d %d %d %d %d 0 0", user, nice, system, idle, iowait, irq, softirq, steal)}
+	for i := 0; i < cpus; i++ {
+		lines = append(lines, fmt.Sprintf("cpu%d 0 0 0 0 0 0 0 0 0 0", i))
+	}
+	lines = append(lines, "intr 1 0 0 0", "ctxt 1", "btime 1700000000", "processes 1", "procs_running 1", "procs_blocked 0")
+	return strings.Join(lines, "\n") + "\n"
+}
+
+func TestHealthCPUDelta(t *testing.T) {
+	fsys := fstest.MapFS{}
+	setStat := func(content string) {
+		fsys["proc/stat"] = &fstest.MapFile{Data: []byte(content)}
+	}
+	// Baseline: busy = 100+100 = 200, total = 200+800 = 1000.
+	setStat(procStatContent(100, 0, 100, 800, 0, 0, 0, 0, 2))
+	c := New(Options{FS: fsys, Runner: missingRunner(), StatFS: fixtureStatFS(t)})
+
+	first := c.Health(context.Background())
+	if first.CPU != nil {
+		t.Fatalf("first sample CPU = %v, want nil", *first.CPU)
+	}
+
+	// busy delta = (150-100) + (150-100) = 100; idle +100 and iowait +100
+	// are non-busy, so total delta = 300 and utilisation = 33.333...%.
+	setStat(procStatContent(150, 0, 150, 900, 100, 0, 0, 0, 2))
+	second := c.Health(context.Background())
+	if second.CPU == nil {
+		t.Fatal("second sample CPU missing after a valid delta")
+	}
+	wantFloatNear(t, "second sample cpu", second.CPU, 100.0/3.0)
+	if *second.CPU < 0 || *second.CPU > 100 {
+		t.Fatalf("cpu%% out of range: %v", *second.CPU)
+	}
+
+	// No jiffy progress reuses the last real value instead of flapping to nil.
+	third := c.Health(context.Background())
+	wantFloatNear(t, "unchanged counters cpu", third.CPU, 100.0/3.0)
+
+	// A fully idle interval is a real 0%, not unknown.
+	setStat(procStatContent(150, 0, 150, 1000, 100, 0, 0, 0, 2))
+	idle := c.Health(context.Background())
+	if idle.CPU == nil || *idle.CPU != 0 {
+		t.Fatalf("idle interval CPU = %v, want real 0", idle.CPU)
+	}
+
+	// A fully busy interval is reported as 100%.
+	setStat(procStatContent(250, 0, 150, 1000, 100, 0, 0, 0, 2))
+	full := c.Health(context.Background())
+	wantFloatNear(t, "fully busy cpu", full.CPU, 100)
+}
+
+func TestHealthCPUReset(t *testing.T) {
+	fsys := fstest.MapFS{}
+	setStat := func(content string) {
+		fsys["proc/stat"] = &fstest.MapFile{Data: []byte(content)}
+	}
+	setStat(procStatContent(100, 0, 100, 800, 0, 0, 0, 0, 2))
+	c := New(Options{FS: fsys, Runner: missingRunner(), StatFS: fixtureStatFS(t)})
+	if h := c.Health(context.Background()); h.CPU != nil {
+		t.Fatalf("baseline CPU = %v, want nil", *h.CPU)
+	}
+	setStat(procStatContent(150, 0, 150, 900, 100, 0, 0, 0, 2))
+	if h := c.Health(context.Background()); h.CPU == nil || math.Abs(*h.CPU-100.0/3.0) > 1e-6 {
+		t.Fatalf("pre-reset CPU = %v, want ~33.33", h.CPU)
+	}
+
+	// Counters went backwards (reboot / reset): unknown, never a negative or
+	// clamped fake percentage.
+	setStat(procStatContent(10, 0, 10, 100, 0, 0, 0, 0, 2))
+	if h := c.Health(context.Background()); h.CPU != nil {
+		t.Fatalf("post-reset CPU = %v, want nil", *h.CPU)
+	}
+	// The reset sample became the new baseline, so the next coherent delta is
+	// measured only over the new interval: busy +50, total +100 => 50%.
+	setStat(procStatContent(60, 0, 10, 150, 0, 0, 0, 0, 2))
+	wantFloatNear(t, "cpu after reset baseline", c.Health(context.Background()).CPU, 50)
+}
+
+func TestHealthCPUHotplug(t *testing.T) {
+	fsys := fstest.MapFS{}
+	setStat := func(content string) {
+		fsys["proc/stat"] = &fstest.MapFile{Data: []byte(content)}
+	}
+	setStat(procStatContent(100, 0, 100, 800, 0, 0, 0, 0, 2))
+	c := New(Options{FS: fsys, Runner: missingRunner(), StatFS: fixtureStatFS(t)})
+	if h := c.Health(context.Background()); h.CPU != nil {
+		t.Fatalf("baseline CPU = %v, want nil", *h.CPU)
+	}
+
+	// A third CPU came online: the aggregate total jumps by the new CPU's
+	// counters, so the old baseline must be discarded rather than inflated.
+	setStat(procStatContent(110, 0, 110, 880, 0, 0, 0, 0, 3))
+	if h := c.Health(context.Background()); h.CPU != nil {
+		t.Fatalf("CPU right after hotplug = %v, want nil", *h.CPU)
+	}
+	// Next interval on the new 3-CPU baseline: busy +50, total +100 => 50%.
+	setStat(procStatContent(160, 0, 110, 930, 0, 0, 0, 0, 3))
+	wantFloatNear(t, "cpu after hotplug baseline", c.Health(context.Background()).CPU, 50)
+
+	// A CPU went offline: the counter sum shrinks and must reset again.
+	setStat(procStatContent(10, 0, 10, 90, 0, 0, 0, 0, 2))
+	if h := c.Health(context.Background()); h.CPU != nil {
+		t.Fatalf("CPU right after offlining a CPU = %v, want nil", *h.CPU)
+	}
+}
+
+func TestHealthCPUMalformedAndOverflow(t *testing.T) {
+	t.Run("missing aggregate line", func(t *testing.T) {
+		fsys := fstest.MapFS{"proc/stat": {Data: []byte("cpu0 1 2 3 4 5 6 7 8 0 0\nintr 1\n")}}
+		h := New(Options{FS: fsys, Runner: missingRunner(), StatFS: fixtureStatFS(t)}).Health(context.Background())
+		if h.CPU != nil {
+			t.Fatalf("CPU = %v, want nil", *h.CPU)
+		}
+		if !slices.Contains(h.Errors, "proc/stat: malformed cpu counters") {
+			t.Errorf("missing malformed proc/stat diagnostic in %v", h.Errors)
+		}
+	})
+	t.Run("too few aggregate fields", func(t *testing.T) {
+		fsys := fstest.MapFS{"proc/stat": {Data: []byte("cpu 1 2 3\n")}}
+		h := New(Options{FS: fsys, Runner: missingRunner(), StatFS: fixtureStatFS(t)}).Health(context.Background())
+		if h.CPU != nil {
+			t.Fatalf("CPU = %v, want nil", *h.CPU)
+		}
+		if !slices.Contains(h.Errors, "proc/stat: malformed cpu counters") {
+			t.Errorf("missing malformed proc/stat diagnostic in %v", h.Errors)
+		}
+	})
+	t.Run("busy sum overflow", func(t *testing.T) {
+		fsys := fstest.MapFS{"proc/stat": {Data: []byte("cpu 18446744073709551615 1 0 0 0 0 0 0 0 0\ncpu0 0 0 0 0 0 0 0 0 0 0\n")}}
+		h := New(Options{FS: fsys, Runner: missingRunner(), StatFS: fixtureStatFS(t)}).Health(context.Background())
+		if h.CPU != nil {
+			t.Fatalf("CPU = %v, want nil", *h.CPU)
+		}
+		if !slices.Contains(h.Errors, "proc/stat: malformed cpu counters") {
+			t.Errorf("missing malformed proc/stat diagnostic in %v", h.Errors)
+		}
+	})
+}
+
+func TestHealthLoadAverageNonZeroAndIdle(t *testing.T) {
+	t.Run("nonzero values preserved", func(t *testing.T) {
+		fsys := fstest.MapFS{"proc/loadavg": {Data: []byte("1.75 0.90 0.35 3/812 4455\n")}}
+		h := New(Options{FS: fsys, Runner: missingRunner(), StatFS: fixtureStatFS(t)}).Health(context.Background())
+		if h.Load == nil {
+			t.Fatal("Load missing")
+		}
+		wantFloat(t, "load1", h.Load.Load1, 1.75)
+		wantFloat(t, "load5", h.Load.Load5, 0.90)
+		wantFloat(t, "load15", h.Load.Load15, 0.35)
+	})
+	t.Run("idle zeros are real zeros", func(t *testing.T) {
+		fsys := fstest.MapFS{"proc/loadavg": {Data: []byte("0.00 0.00 0.00 1/250 991\n")}}
+		h := New(Options{FS: fsys, Runner: missingRunner(), StatFS: fixtureStatFS(t)}).Health(context.Background())
+		if h.Load == nil || h.Load.Load1 == nil || h.Load.Load5 == nil || h.Load.Load15 == nil {
+			t.Fatalf("idle load average must be parsed, got %+v", h.Load)
+		}
+		if *h.Load.Load1 != 0 || *h.Load.Load5 != 0 || *h.Load.Load15 != 0 {
+			t.Fatalf("idle load = %v/%v/%v, want zeros", *h.Load.Load1, *h.Load.Load5, *h.Load.Load15)
+		}
 	})
 }
 

@@ -29,19 +29,39 @@ type RunOptions struct {
 	Rand  io.Reader
 	// KDF overrides default scrypt parameters (tests/library); nil = default.
 	KDF *KDFParams
+	// WebDAV optionally uploads the new archive after the local backup has
+	// been created and recorded. An upload failure is recorded in the manifest
+	// and RunResult.Upload but never removes or invalidates the local backup.
+	WebDAV *WebDAVConfig
+	// WebDAVCode is a static misconfiguration code recorded as a failed upload
+	// without a network attempt (guardd sets it when its WebDAV environment is
+	// configured but invalid). Ignored when WebDAV is nil and code is empty.
+	WebDAVCode string
+}
+
+// UploadResult summarizes the optional WebDAV upload of one archive. Target is
+// the redacted scheme://host destination; Code is a static failure token and
+// never contains credentials, paths or raw network errors.
+type UploadResult struct {
+	Status string    `json:"status"`
+	Code   string    `json:"code,omitempty"`
+	At     time.Time `json:"at"`
+	Target string    `json:"target,omitempty"`
 }
 
 // RunResult summarizes one managed backup run. It contains no plaintext,
 // passphrase or ciphertext.
 type RunResult struct {
-	Backup         CreateResult `json:"backup"`
-	File           string       `json:"file"`
-	Name           string       `json:"name"`
-	ManifestPath   string       `json:"manifestPath"`
-	Kept           int          `json:"kept"`
-	Pruned         []string     `json:"pruned"`
-	Skipped        []string     `json:"skipped"`
-	PruneRequested bool         `json:"pruneRequested"`
+	Backup         CreateResult  `json:"backup"`
+	File           string        `json:"file"`
+	Name           string        `json:"name"`
+	Container      string        `json:"container"`
+	ManifestPath   string        `json:"manifestPath"`
+	Kept           int           `json:"kept"`
+	Pruned         []string      `json:"pruned"`
+	Skipped        []string      `json:"skipped"`
+	PruneRequested bool          `json:"pruneRequested"`
+	Upload         *UploadResult `json:"upload,omitempty"`
 }
 
 // PruneOptions configures standalone Prune.
@@ -125,7 +145,7 @@ func runLocked(ctx context.Context, opts RunOptions, dir, prefix string) (RunRes
 		return RunResult{}, fmt.Errorf("%w; nothing was created or pruned", err)
 	}
 	output := filepath.Join(dir, name)
-	createResult, err := Create(ctx, CreateOptions{
+	createResult, err := CreateArchive(ctx, CreateOptions{
 		Store:      opts.Store,
 		Snapshot:   opts.Snapshot,
 		Output:     output,
@@ -145,6 +165,7 @@ func runLocked(ctx context.Context, opts RunOptions, dir, prefix string) (RunRes
 		Fingerprint:   createResult.Fingerprint,
 		Hostname:      createResult.Hostname,
 		FormatVersion: createResult.Version,
+		Container:     createResult.Container,
 	})
 	pruned := []string{}
 	skipped := []string{}
@@ -158,6 +179,7 @@ func runLocked(ctx context.Context, opts RunOptions, dir, prefix string) (RunRes
 		Backup:         createResult,
 		File:           output,
 		Name:           name,
+		Container:      createResult.Container,
 		ManifestPath:   filepath.Join(dir, ManifestFileName),
 		Kept:           len(manifest.Entries),
 		Pruned:         pruned,
@@ -169,6 +191,44 @@ func runLocked(ctx context.Context, opts RunOptions, dir, prefix string) (RunRes
 			return result, fmt.Errorf("backup created at %s, manifest update failed: %v; prune errors: %v", output, err, pruneErr)
 		}
 		return result, fmt.Errorf("backup created at %s but updating the manifest failed: %w", output, err)
+	}
+	// The local backup is complete and recorded from here on. The optional
+	// WebDAV upload never removes or invalidates it; its outcome is recorded
+	// in the manifest entry and RunResult.Upload.
+	if opts.WebDAV != nil || opts.WebDAVCode != "" {
+		upload := &UploadResult{Status: "failed", At: now().UTC()}
+		switch {
+		case opts.WebDAVCode != "":
+			upload.Code = opts.WebDAVCode
+			if !uploadCodeRe.MatchString(upload.Code) {
+				upload.Code = UploadCodeConfig
+			}
+		case opts.WebDAV != nil:
+			upload.Target = opts.WebDAV.Target()
+			if err := opts.WebDAV.uploadArchive(ctx, output, name); err != nil {
+				upload.Code = uploadCodeForError(err)
+			} else {
+				upload.Status = "ok"
+				upload.Code = ""
+			}
+		}
+		result.Upload = upload
+		for i := range manifest.Entries {
+			if manifest.Entries[i].Name != name {
+				continue
+			}
+			manifest.Entries[i].UploadStatus = upload.Status
+			manifest.Entries[i].UploadCode = upload.Code
+			at := upload.At
+			manifest.Entries[i].UploadedAt = &at
+		}
+		manifest.UpdatedAt = now().UTC()
+		if err := writeManifest(dir, manifest, now()); err != nil {
+			if pruneErr != nil {
+				return result, fmt.Errorf("backup created at %s, recording the WebDAV upload result failed: %v; prune errors: %v", output, err, pruneErr)
+			}
+			return result, fmt.Errorf("backup created at %s but recording the WebDAV upload result failed: %w", output, err)
+		}
 	}
 	if pruneErr != nil {
 		return result, fmt.Errorf("backup created and recorded, but retention was incomplete: %w", pruneErr)
@@ -280,7 +340,7 @@ func pruneEntries(dir string, entries []ManifestEntry, keep int, protect string)
 			continue
 		}
 		path := filepath.Join(dir, entry.Name)
-		magicOK, magicErr := hasBackupMagic(path)
+		magicOK, magicErr := hasBackupMagicFor(path, entry.Name)
 		if magicErr != nil || !magicOK {
 			skipped = appendUnique(skipped, entry.Name)
 			kept = append(kept, entry)

@@ -88,7 +88,7 @@ func unavailableStatus(code, notice string) StatusResponse {
 			Entries:       []backup.ManifestEntryView{},
 			RestorePolicy: "cli-only",
 			Limits: backup.LimitsView{
-				MaxDownloadBytes:   int64(backup.MaxBackupBytes),
+				MaxDownloadBytes:   int64(backup.MaxManagedBackupBytes),
 				DownloadChunkBytes: backup.MaxDownloadChunkBytes,
 			},
 		},
@@ -136,7 +136,15 @@ func (m *Module) handleRun(srv *httpapi.Server) http.HandlerFunc {
 			httpapi.WriteError(w, httpErrorFor(cerr))
 			return
 		}
-		srv.AuditResult(r, "backups.run", "加密备份", fmt.Sprintf("已创建加密备份 %s（%d 字节），保留 %d 份，清理 %d 份，跳过 %d 份", summary.Name, summary.Size, summary.Kept, summary.Pruned, summary.Skipped), "success")
+		detail := fmt.Sprintf("已创建加密备份归档 %s（%d 字节，%s），保留 %d 份，清理 %d 份，跳过 %d 份", summary.Name, summary.Size, summary.Container, summary.Kept, summary.Pruned, summary.Skipped)
+		result := "success"
+		if summary.UploadStatus == "failed" {
+			result = "failure"
+			detail += fmt.Sprintf("；WebDAV 上传失败（%s），本地归档已保留", auditCode(summary.UploadCode))
+		} else if summary.UploadStatus == "ok" {
+			detail += "；WebDAV 上传成功"
+		}
+		srv.AuditResult(r, "backups.run", "加密备份", detail, result)
 		httpapi.WriteJSON(w, http.StatusOK, summary)
 	}
 }
@@ -177,7 +185,11 @@ func (m *Module) handleDownload(srv *httpapi.Server) http.HandlerFunc {
 			return
 		}
 		header := w.Header()
-		header.Set("Content-Type", "application/octet-stream")
+		contentType := "application/octet-stream"
+		if backup.IsArchiveManagedName(name) {
+			contentType = "application/gzip"
+		}
+		header.Set("Content-Type", contentType)
 		header.Set("Content-Disposition", `attachment; filename="`+name+`"`)
 		header.Set("Content-Length", strconv.Itoa(len(data)))
 		header.Set("Cache-Control", "no-store")

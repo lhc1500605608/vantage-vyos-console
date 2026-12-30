@@ -1,6 +1,7 @@
 import { BrowserRouter, Link, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { Compass, Network, RefreshCw, ShieldCheck } from 'lucide-react';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { AppearanceProvider } from './context/AppearanceContext';
 import { ToastProvider } from './context/ToastContext';
 import { ChangesProvider } from './context/ChangesContext';
 import { AppShell } from './components/AppShell';
@@ -122,9 +123,11 @@ export default function App() {
     <BrowserRouter>
       <AuthProvider>
         <ToastProvider>
-          <ErrorBoundary>
-            <AppRoutes />
-          </ErrorBoundary>
+          <AppearanceProvider>
+            <ErrorBoundary>
+              <AppRoutes />
+            </ErrorBoundary>
+          </AppearanceProvider>
         </ToastProvider>
       </AuthProvider>
     </BrowserRouter>

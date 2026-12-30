@@ -76,13 +76,13 @@ type attemptOutcome struct {
 	retryAfter time.Duration
 }
 
-func (s *Service) postWebhook(ctx context.Context, eventID string, body []byte) attemptOutcome {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.cfg.WebhookURL, bytes.NewReader(body))
+func (s *Service) postWebhook(ctx context.Context, channel channelRecord, eventID string, body []byte) attemptOutcome {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, channel.URL, bytes.NewReader(body))
 	if err != nil {
 		return attemptOutcome{permanent: true, errText: "invalid webhook request"}
 	}
 	at := s.now()
-	for key, value := range signatureHeaders(s.cfg.WebhookSecret, eventID, at, body) {
+	for key, value := range signatureHeaders(channel.Secret, eventID, at, body) {
 		req.Header.Set(key, value)
 	}
 	resp, err := s.client.Do(req)

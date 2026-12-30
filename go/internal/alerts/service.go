@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"vantage/internal/auth"
 	"vantage/internal/config"
 	"vantage/internal/hostfacts"
 )
@@ -35,6 +36,10 @@ type Options struct {
 	// GuardStatus injects the read-only guardd status sampler. When nil the
 	// service uses cfg.GuardSocket (disabled when empty).
 	GuardStatus func(context.Context) (*GuardStatus, error)
+	// DataKey is VANTAGE_DATA_KEY, used to encrypt admin-configured webhook
+	// channels at rest and decrypt them for delivery. Empty disables
+	// persistent channel writes (the env channel keeps working).
+	DataKey string
 }
 
 // Service owns the persistent alert queue, condition state and webhook client.
@@ -47,6 +52,9 @@ type Service struct {
 	hostname string
 	instance string
 	health   func(context.Context) hostfacts.Health
+	// key is the parsed VANTAGE_DATA_KEY (nil when not configured). It is never
+	// derived from request data and never logged or returned.
+	key []byte
 
 	guardStatus func(context.Context) (*GuardStatus, error)
 	guardMu     sync.RWMutex
@@ -102,6 +110,10 @@ func NewService(cfg config.AlertsConfig, db *sql.DB, opts Options) (*Service, er
 			guardFn = newSocketGuardStatusClient(cfg.GuardSocket).Status
 		}
 	}
+	key, err := auth.ParseDataKey(opts.DataKey)
+	if err != nil {
+		return nil, fmt.Errorf("alerts: %w", err)
+	}
 	s := &Service{
 		cfg:         cfg,
 		db:          db,
@@ -111,6 +123,10 @@ func NewService(cfg config.AlertsConfig, db *sql.DB, opts Options) (*Service, er
 		instance:    instance,
 		health:      healthFn,
 		guardStatus: guardFn,
+		key:         key,
+	}
+	if err := s.verifyStoredChannels(context.Background()); err != nil {
+		return nil, err
 	}
 	if guardDisabled {
 		supported := false
@@ -120,8 +136,9 @@ func NewService(cfg config.AlertsConfig, db *sql.DB, opts Options) (*Service, er
 	return s, nil
 }
 
-// Configured reports whether an outbound webhook URL is configured.
-func (s *Service) Configured() bool { return s != nil && s.cfg.Configured() }
+// Configured reports whether the env webhook or at least one enabled persisted
+// channel is configured.
+func (s *Service) Configured() bool { return s != nil && s.deliveryAvailable(context.Background()) }
 
 // ── Views ──────────────────────────────────────────────────────────────────
 
@@ -176,6 +193,9 @@ type DeliveryView struct {
 	AttemptedAt   *int64  `json:"attemptedAt"`
 	DeliveredAt   *int64  `json:"deliveredAt"`
 	NextAttemptAt *int64  `json:"nextAttemptAt"`
+	// Targets is the per-channel breakdown of this event. It is empty for
+	// legacy rows recorded before per-channel targets existed.
+	Targets []DeliveryTargetView `json:"targets"`
 }
 
 // SignalsView reports which read-only sources feed change/rollback alerts and
@@ -200,6 +220,7 @@ type StatusView struct {
 	Enabled          bool                  `json:"enabled"`
 	Configured       bool                  `json:"configured"`
 	Channel          ChannelView           `json:"channel"`
+	Channels         []ChannelConfigView   `json:"channels"`
 	MinSeverity      string                `json:"minSeverity"`
 	Thresholds       ThresholdsView        `json:"thresholds"`
 	CooldownSeconds  int                   `json:"cooldownSeconds"`
@@ -216,18 +237,33 @@ type StatusView struct {
 	Signals          SignalsView           `json:"signals"`
 }
 
-// TestResult is the response of POST /api/alerts/test.
+// TestChannelResult is the per-channel outcome of a test event.
+type TestChannelResult struct {
+	ChannelID   string  `json:"channelId"`
+	ChannelName string  `json:"channelName"`
+	Source      string  `json:"source"`
+	Status      string  `json:"status"`
+	Attempts    int     `json:"attempts"`
+	LastError   *string `json:"lastError"`
+	HTTPStatus  *int    `json:"httpStatus"`
+}
+
+// TestResult is the response of POST /api/alerts/test and
+// POST /api/alerts/channels/{id}/test. The top-level fields aggregate all
+// targets: delivered only when every target delivered, pending while any target
+// may still be retried, failed otherwise.
 type TestResult struct {
-	OK         bool    `json:"ok"`
-	Delivered  bool    `json:"delivered"`
-	EventID    string  `json:"eventId"`
-	Event      string  `json:"event"`
-	Severity   string  `json:"severity"`
-	Status     string  `json:"status"`
-	Attempts   int     `json:"attempts"`
-	LastError  *string `json:"lastError"`
-	HTTPStatus *int    `json:"httpStatus"`
-	CreatedAt  int64   `json:"createdAt"`
+	OK         bool                `json:"ok"`
+	Delivered  bool                `json:"delivered"`
+	EventID    string              `json:"eventId"`
+	Event      string              `json:"event"`
+	Severity   string              `json:"severity"`
+	Status     string              `json:"status"`
+	Attempts   int                 `json:"attempts"`
+	LastError  *string             `json:"lastError"`
+	HTTPStatus *int                `json:"httpStatus"`
+	CreatedAt  int64               `json:"createdAt"`
+	Channels   []TestChannelResult `json:"channels"`
 }
 
 func (s *Service) channelView() ChannelView {
@@ -251,10 +287,20 @@ func (s *Service) Status(ctx context.Context) (*StatusView, error) {
 	if s == nil {
 		return nil, errors.New("alerts: nil service")
 	}
+	activeChannels, err := s.activeDeliveryChannels(ctx)
+	if err != nil {
+		return nil, err
+	}
+	channelViews, err := s.channelConfigViews(ctx)
+	if err != nil {
+		return nil, err
+	}
+	enabled := len(activeChannels) > 0
 	view := &StatusView{
-		Enabled:          s.cfg.Configured(),
-		Configured:       s.cfg.Configured(),
+		Enabled:          enabled,
+		Configured:       enabled,
 		Channel:          s.channelView(),
+		Channels:         channelViews,
 		MinSeverity:      s.cfg.MinSeverity,
 		Thresholds:       ThresholdsView{MemoryPercent: s.cfg.MemoryPercent, DiskPercent: s.cfg.DiskPercent, TemperatureC: s.cfg.TemperatureC},
 		CooldownSeconds:  s.cfg.CooldownSeconds,
@@ -304,7 +350,7 @@ func (s *Service) Status(ctx context.Context) (*StatusView, error) {
 
 	deliveryRows, err := s.db.QueryContext(ctx, `SELECT event_id, event, severity, title, message, status, attempts, last_error, http_status,
 		created_at, attempted_at, delivered_at, next_attempt_at
-		FROM alerts_deliveries ORDER BY created_at DESC, event_id DESC LIMIT ?`, recentDeliveryLimit)
+		FROM alerts_deliveries ORDER BY created_at DESC, rowid DESC LIMIT ?`, recentDeliveryLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -321,6 +367,13 @@ func (s *Service) Status(ctx context.Context) (*StatusView, error) {
 		return nil, err
 	}
 	deliveryRows.Close()
+	for i := range view.RecentDeliveries {
+		targets, err := s.deliveryTargetViewsLocked(ctx, view.RecentDeliveries[i].EventID)
+		if err != nil {
+			return nil, err
+		}
+		view.RecentDeliveries[i].Targets = targets
+	}
 
 	if err := s.db.QueryRowContext(ctx, `SELECT
 		COALESCE(SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0),
@@ -401,15 +454,11 @@ func (s *Service) buildEvent(now time.Time, id, eventType, severity, title, mess
 	}
 }
 
-// enqueueLocked persists a pending delivery unless the channel is disabled, the
-// event is below the minimum severity (and not forced) or the event id was
-// already recorded. Event ids are the dedupe key that prevents repeated polls
-// from creating duplicate deliveries.
-func (s *Service) enqueueLocked(ctx context.Context, ev StoredEvent, force bool) (bool, error) {
-	if !s.cfg.Configured() {
-		return false, nil
-	}
-	if !force && !severityAtLeast(ev.Severity, s.cfg.MinSeverity) {
+// enqueueWithChannelsLocked persists the aggregate delivery row (event id is
+// the dedupe key that prevents repeated polls from creating duplicates) and one
+// pending target per channel. A duplicate event id inserts nothing.
+func (s *Service) enqueueWithChannelsLocked(ctx context.Context, ev StoredEvent, channels []channelRecord) (bool, error) {
+	if len(channels) == 0 {
 		return false, nil
 	}
 	if ev.Metadata == nil {
@@ -430,7 +479,34 @@ func (s *Service) enqueueLocked(ctx context.Context, ev StoredEvent, force bool)
 		return false, err
 	}
 	affected, _ := res.RowsAffected()
-	return affected > 0, nil
+	if affected == 0 {
+		return false, nil
+	}
+	for _, ch := range channels {
+		if _, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO alerts_delivery_targets(
+			event_id, channel_id, channel_name, status, attempts, next_attempt_at
+		) VALUES(?, ?, ?, 'pending', 0, ?)`, ev.ID, ch.ID, ch.Name, ev.Timestamp); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// enqueueLocked persists pending targets for every active channel unless no
+// channel is configured, the event is below the minimum severity (and not
+// forced) or the event id was already recorded.
+func (s *Service) enqueueLocked(ctx context.Context, ev StoredEvent, force bool) (bool, error) {
+	if !force && !severityAtLeast(ev.Severity, s.cfg.MinSeverity) {
+		return false, nil
+	}
+	channels, err := s.activeDeliveryChannels(ctx)
+	if err != nil {
+		return false, err
+	}
+	if len(channels) == 0 {
+		return false, nil
+	}
+	return s.enqueueWithChannelsLocked(ctx, ev, channels)
 }
 
 type deliveryRow struct {
@@ -466,23 +542,30 @@ func loadDeliveryRow(ctx context.Context, db *sql.DB, eventID string) (*delivery
 	return row, nil
 }
 
-// deliverEventLocked performs one delivery attempt for a pending event and
+// resolveChannelForDelivery looks up the current configuration of a target's
+// channel. A nil record means the channel is disabled from delivery (deleted,
+// or the env channel was removed across a restart).
+func (s *Service) resolveChannelForDelivery(ctx context.Context, channelID string) (*channelRecord, error) {
+	if channelID == EnvChannelID {
+		if env, ok := s.envChannelRecord(); ok {
+			return &env, nil
+		}
+		return nil, nil
+	}
+	return s.loadChannelByID(ctx, channelID)
+}
+
+// attemptTargetLocked performs one delivery attempt for a pending target and
 // records the outcome (delivered, failed-permanent or pending with backoff).
-func (s *Service) deliverEventLocked(ctx context.Context, eventID string) error {
-	row, err := loadDeliveryRow(ctx, s.db, eventID)
-	if err != nil {
-		return err
-	}
-	if row == nil || row.Status != StatusPending {
-		return nil
-	}
-	outcome := s.postWebhook(ctx, eventID, []byte(row.PayloadJSON))
+// Error text never contains the URL, query string or signing secret.
+func (s *Service) attemptTargetLocked(ctx context.Context, eventID, payload string, target *deliveryTargetRow, ch channelRecord) error {
+	outcome := s.postWebhook(ctx, ch, eventID, []byte(payload))
 	nowMs := s.now().UnixMilli()
-	attempts := row.Attempts + 1
+	attempts := target.Attempts + 1
 	if outcome.success {
-		_, err := s.db.ExecContext(ctx, `UPDATE alerts_deliveries SET status = ?, attempts = ?, last_error = NULL, http_status = ?,
-			attempted_at = ?, delivered_at = ?, next_attempt_at = NULL WHERE event_id = ? AND status = 'pending'`,
-			StatusDelivered, attempts, nullableIntPtr(outcome.httpStatus), nowMs, nowMs, eventID)
+		_, err := s.db.ExecContext(ctx, `UPDATE alerts_delivery_targets SET status = ?, attempts = ?, last_error = NULL, http_status = ?,
+			attempted_at = ?, delivered_at = ?, next_attempt_at = NULL WHERE event_id = ? AND channel_id = ? AND status = 'pending'`,
+			StatusDelivered, attempts, nullableIntPtr(outcome.httpStatus), nowMs, nowMs, eventID, target.ChannelID)
 		return err
 	}
 	errText := outcome.errText
@@ -490,46 +573,98 @@ func (s *Service) deliverEventLocked(ctx context.Context, eventID string) error 
 		errText = "delivery failed"
 	}
 	if outcome.permanent || attempts >= s.cfg.MaxAttempts {
-		_, err := s.db.ExecContext(ctx, `UPDATE alerts_deliveries SET status = ?, attempts = ?, last_error = ?, http_status = ?,
-			attempted_at = ?, next_attempt_at = NULL WHERE event_id = ? AND status = 'pending'`,
-			StatusFailed, attempts, errText, nullableIntPtr(outcome.httpStatus), nowMs, eventID)
+		_, err := s.db.ExecContext(ctx, `UPDATE alerts_delivery_targets SET status = ?, attempts = ?, last_error = ?, http_status = ?,
+			attempted_at = ?, next_attempt_at = NULL WHERE event_id = ? AND channel_id = ? AND status = 'pending'`,
+			StatusFailed, attempts, errText, nullableIntPtr(outcome.httpStatus), nowMs, eventID, target.ChannelID)
 		return err
 	}
 	delay := s.backoffDelay(attempts, outcome.retryAfter)
 	nextAttempt := nowMs + delay.Milliseconds()
-	_, err = s.db.ExecContext(ctx, `UPDATE alerts_deliveries SET status = 'pending', attempts = ?, last_error = ?, http_status = ?,
-		attempted_at = ?, next_attempt_at = ? WHERE event_id = ? AND status = 'pending'`,
-		attempts, errText, nullableIntPtr(outcome.httpStatus), nowMs, nextAttempt, eventID)
+	_, err := s.db.ExecContext(ctx, `UPDATE alerts_delivery_targets SET status = 'pending', attempts = ?, last_error = ?, http_status = ?,
+		attempted_at = ?, next_attempt_at = ? WHERE event_id = ? AND channel_id = ? AND status = 'pending'`,
+		attempts, errText, nullableIntPtr(outcome.httpStatus), nowMs, nextAttempt, eventID, target.ChannelID)
 	return err
 }
 
-// ProcessDue attempts every pending delivery whose next_attempt_at has passed.
-// It is safe to call from the worker and from tests; attempts are serialized.
+func (s *Service) failTargetLocked(ctx context.Context, eventID, channelID, reason string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE alerts_delivery_targets SET status = ?, last_error = ?, next_attempt_at = NULL
+		WHERE event_id = ? AND channel_id = ? AND status = 'pending'`, StatusFailed, reason, eventID, channelID)
+	return err
+}
+
+// deliverPendingTargetLocked performs one delivery attempt for a due pending
+// target and then refreshes the aggregate event row. Targets of channels that
+// were disabled or deleted in the meantime fail terminally without a request.
+func (s *Service) deliverPendingTargetLocked(ctx context.Context, eventID, channelID string) error {
+	target, payload, err := s.loadTargetRowLocked(ctx, eventID, channelID)
+	if err != nil {
+		return err
+	}
+	if target == nil || target.Status != StatusPending {
+		return nil
+	}
+	ch, err := s.resolveChannelForDelivery(ctx, channelID)
+	if err != nil {
+		return err
+	}
+	if ch == nil {
+		if err := s.failTargetLocked(ctx, eventID, channelID, "channel removed"); err != nil {
+			return err
+		}
+		return s.refreshDeliveryRowLocked(ctx, eventID)
+	}
+	if !ch.Enabled {
+		if err := s.failTargetLocked(ctx, eventID, channelID, "channel disabled"); err != nil {
+			return err
+		}
+		return s.refreshDeliveryRowLocked(ctx, eventID)
+	}
+	if err := s.attemptTargetLocked(ctx, eventID, payload, target, *ch); err != nil {
+		return err
+	}
+	return s.refreshDeliveryRowLocked(ctx, eventID)
+}
+
+// ProcessDue attempts every due pending target whose next_attempt_at has
+// passed. It is safe to call from the worker and from tests; attempts are
+// serialized on opMu including admin channel edits and tests.
 func (s *Service) ProcessDue(ctx context.Context) (int, error) {
-	if s == nil || !s.cfg.Configured() {
+	if s == nil {
 		return 0, nil
 	}
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
+	channels, err := s.activeDeliveryChannels(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if len(channels) == 0 {
+		return 0, nil
+	}
+	if err := s.adoptLegacyPendingLocked(ctx, channels); err != nil {
+		return 0, err
+	}
 	return s.processDueLocked(ctx, maxDeliveriesPerPass)
 }
 
 func (s *Service) processDueLocked(ctx context.Context, limit int) (int, error) {
 	nowMs := s.now().UnixMilli()
-	rows, err := s.db.QueryContext(ctx, `SELECT event_id FROM alerts_deliveries
-		WHERE status = 'pending' AND next_attempt_at IS NOT NULL AND next_attempt_at <= ?
-		ORDER BY created_at, event_id LIMIT ?`, nowMs, limit)
+	rows, err := s.db.QueryContext(ctx, `SELECT t.event_id, t.channel_id FROM alerts_delivery_targets t
+		JOIN alerts_deliveries d ON d.event_id = t.event_id
+		WHERE t.status = 'pending' AND t.next_attempt_at IS NOT NULL AND t.next_attempt_at <= ?
+		ORDER BY d.created_at, t.event_id, t.channel_id LIMIT ?`, nowMs, limit)
 	if err != nil {
 		return 0, err
 	}
-	ids := make([]string, 0, limit)
+	type dueTarget struct{ eventID, channelID string }
+	due := make([]dueTarget, 0, limit)
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var item dueTarget
+		if err := rows.Scan(&item.eventID, &item.channelID); err != nil {
 			rows.Close()
 			return 0, err
 		}
-		ids = append(ids, id)
+		due = append(due, item)
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
@@ -538,11 +673,11 @@ func (s *Service) processDueLocked(ctx context.Context, limit int) (int, error) 
 	rows.Close()
 
 	processed := 0
-	for _, id := range ids {
+	for _, item := range due {
 		if ctx.Err() != nil {
 			break
 		}
-		if err := s.deliverEventLocked(ctx, id); err != nil {
+		if err := s.deliverPendingTargetLocked(ctx, item.eventID, item.channelID); err != nil {
 			return processed, err
 		}
 		processed++
@@ -550,36 +685,110 @@ func (s *Service) processDueLocked(ctx context.Context, limit int) (int, error) 
 	return processed, nil
 }
 
-// SendTest enqueues a test event (bypassing minimum severity) and attempts its
-// delivery synchronously so the admin API can report the concrete outcome.
-func (s *Service) SendTest(ctx context.Context) (*TestResult, error) {
-	if s == nil || !s.cfg.Configured() {
-		return nil, ErrNotConfigured
-	}
-	s.opMu.Lock()
-	defer s.opMu.Unlock()
+// sendTestLocked queues a test event (bypassing minimum severity) for exactly
+// the given channels and attempts delivery synchronously so the admin API can
+// report the concrete outcome.
+func (s *Service) sendTestLocked(ctx context.Context, channels []channelRecord, action string) (*TestResult, error) {
 	now := s.now()
 	id := fmt.Sprintf("test-%d-%s", now.UnixMilli(), randomToken(4))
 	event := s.buildEvent(now, id, "test", SeverityInfo, "Vantage 测试告警",
 		"这是一条来自 Vantage 的测试告警，用于验证 Webhook 通道、JSON 负载与签名配置。",
-		map[string]any{"source": "api", "action": "alerts.test"})
-	if _, err := s.enqueueLocked(ctx, event, true); err != nil {
+		map[string]any{"source": "api", "action": action})
+	inserted, err := s.enqueueWithChannelsLocked(ctx, event, channels)
+	if err != nil {
 		return nil, err
 	}
-	if err := s.deliverEventLocked(ctx, id); err != nil {
-		return nil, err
+	if !inserted {
+		return nil, errors.New("alerts: test event could not be queued")
 	}
-	row, err := loadDeliveryRow(ctx, s.db, id)
+	for _, ch := range channels {
+		target, payload, err := s.loadTargetRowLocked(ctx, id, ch.ID)
+		if err != nil {
+			return nil, err
+		}
+		if target == nil || target.Status != StatusPending {
+			continue
+		}
+		if err := s.attemptTargetLocked(ctx, id, payload, target, ch); err != nil {
+			return nil, err
+		}
+		if err := s.refreshDeliveryRowLocked(ctx, id); err != nil {
+			return nil, err
+		}
+	}
+	return s.loadTestResultLocked(ctx, id)
+}
+
+func (s *Service) loadTestResultLocked(ctx context.Context, eventID string) (*TestResult, error) {
+	row, err := loadDeliveryRow(ctx, s.db, eventID)
 	if err != nil {
 		return nil, err
 	}
 	if row == nil {
 		return nil, errors.New("alerts: test event disappeared")
 	}
+	targets, err := s.deliveryTargetViewsLocked(ctx, eventID)
+	if err != nil {
+		return nil, err
+	}
+	channels := make([]TestChannelResult, 0, len(targets))
+	for _, target := range targets {
+		channels = append(channels, TestChannelResult{
+			ChannelID: target.ChannelID, ChannelName: target.ChannelName, Source: target.Source,
+			Status: target.Status, Attempts: target.Attempts, LastError: target.LastError, HTTPStatus: target.HTTPStatus,
+		})
+	}
 	delivered := row.Status == StatusDelivered
 	return &TestResult{
 		OK: delivered, Delivered: delivered, EventID: row.EventID, Event: row.Event, Severity: row.Severity,
 		Status: row.Status, Attempts: row.Attempts, LastError: nullStringPtr(row.LastError),
-		HTTPStatus: nullIntPtr(row.HTTPStatus), CreatedAt: row.CreatedAt,
+		HTTPStatus: nullIntPtr(row.HTTPStatus), CreatedAt: row.CreatedAt, Channels: channels,
 	}, nil
+}
+
+// SendTest enqueues a test event (bypassing minimum severity) and delivers it
+// synchronously to every active channel (env + enabled persisted channels).
+func (s *Service) SendTest(ctx context.Context) (*TestResult, error) {
+	if s == nil {
+		return nil, ErrNotConfigured
+	}
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	channels, err := s.activeDeliveryChannels(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(channels) == 0 {
+		return nil, ErrNotConfigured
+	}
+	return s.sendTestLocked(ctx, channels, "alerts.test")
+}
+
+// SendTestChannel delivers a test event only to the selected channel. Testing a
+// disabled persisted channel is allowed as an explicit admin verification step;
+// regular alerts are still never delivered to it while disabled.
+func (s *Service) SendTestChannel(ctx context.Context, channelID string) (*TestResult, error) {
+	if s == nil {
+		return nil, ErrNotConfigured
+	}
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	if channelID == EnvChannelID {
+		env, ok := s.envChannelRecord()
+		if !ok {
+			return nil, ErrNotConfigured
+		}
+		return s.sendTestLocked(ctx, []channelRecord{env}, "alerts.test.channel")
+	}
+	if err := s.requireChannelKey(); err != nil {
+		return nil, err
+	}
+	ch, err := s.loadChannelByID(ctx, channelID)
+	if err != nil {
+		return nil, err
+	}
+	if ch == nil {
+		return nil, errChannelNotFound()
+	}
+	return s.sendTestLocked(ctx, []channelRecord{*ch}, "alerts.test.channel")
 }
