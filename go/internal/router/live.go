@@ -611,7 +611,7 @@ func (s *LiveService) PrepareChange(ctx context.Context, input json.RawMessage) 
 		Reserved:        reservedIDsFromConfig(config),
 	}
 	for _, session := range parsePppoeSessions(config) {
-		prepareCtx.PPPoeSessions = append(prepareCtx.PPPoeSessions, changes.PPPoeSessionSettings{Name: session.Name, Description: session.Description, Enabled: session.Enabled, MTU: session.MTU})
+		prepareCtx.PPPoeSessions = append(prepareCtx.PPPoeSessions, changes.PPPoeSessionSettings{Name: session.Name, Description: session.Description, Enabled: session.Enabled, MTU: session.MTU, MRU: session.MRU})
 	}
 	return changes.PrepareChange(prepareCtx, input, s.nowMs())
 }

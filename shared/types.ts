@@ -1659,6 +1659,8 @@ export interface WanSession {
   defaultRoute: string | null;
   defaultRouteDistance?: number | null;
   mtu: number | null;
+  /** Explicit PPPoE MRU when configured (read-only; preflight forbids MTU below it). */
+  mru?: number | null;
   dialOnDemandSeconds: number | null;
   holdoffSeconds?: number | null;
   ipv6Enabled: boolean | null;

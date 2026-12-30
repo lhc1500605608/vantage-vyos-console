@@ -385,7 +385,7 @@ func TestWanHTTPJSONNeverLeaksSensitiveValues(t *testing.T) {
 	allowedSession := map[string]bool{
 		"name": true, "kind": true, "description": true, "enabled": true, "sourceInterface": true,
 		"hasUsername": true, "hasPasswordConfigured": true, "authRedacted": true, "defaultRoute": true,
-		"mtu": true, "dialOnDemandSeconds": true, "holdoffSeconds": true, "defaultRouteDistance": true, "ipv6Enabled": true, "configuredIPv4": true,
+		"mtu": true, "mru": true, "dialOnDemandSeconds": true, "holdoffSeconds": true, "defaultRouteDistance": true, "ipv6Enabled": true, "configuredIPv4": true,
 		"configuredIPv6": true, "runtime": true, "defaultEgress": true, "health": true, "reasons": true,
 	}
 	allowedRuntime := map[string]bool{

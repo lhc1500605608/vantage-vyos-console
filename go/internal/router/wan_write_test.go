@@ -62,6 +62,26 @@ func TestLivePreparePPPoeEditUsesRedactedConfigAndGuardedOps(t *testing.T) {
 	}
 }
 
+func TestLivePreparePPPoeMtuBelowConfiguredMRURejected(t *testing.T) {
+	config := `{"interfaces":{"pppoe":{"pppoe0":{"source-interface":"eth0","description":"WAN1-Mobile","mtu":"1492","mru":"1492","authentication":{"username":"private-user","password":"private-pass"}}}}}`
+	svc := wanLiveForTest(t, config, nil)
+	_, err := svc.PrepareChange(t.Context(), []byte(`{"type":"pppoe.session.edit","payload":{"name":"pppoe0","description":"WAN1-Mobile","enabled":true,"mtu":1480}}`))
+	if err == nil || !strings.Contains(err.Error(), "MRU 1492") {
+		t.Fatalf("production-shaped explicit MRU must reject lower MTU in preflight, got %v", err)
+	}
+	data, err := svc.Wan(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := wanSessionByName(t, data.Sessions, "pppoe0")
+	if session.MRU == nil || *session.MRU != 1492 {
+		t.Fatalf("read-only MRU observation missing: %+v", session)
+	}
+	if strings.Contains(mustJSON(t, data), "private-") {
+		t.Fatalf("MRU projection must not leak credentials")
+	}
+}
+
 func TestLivePreparePPPoeEditRejectsForgedCredentialFields(t *testing.T) {
 	svc := wanLiveForTest(t, wanProductionConfigJSON, nil)
 	for _, field := range []string{"password", "username", "authentication", "defaultRoute", "sourceInterface"} {

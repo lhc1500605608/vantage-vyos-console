@@ -379,13 +379,19 @@ func (e *Engine) Apply(ctx context.Context, summary string, changes []vyos.Chang
 	if applyErr != nil {
 		return e.handleApplyFailureLocked(ctx, j, applyErr)
 	}
-	appliedAt := e.now().UTC()
-	postFingerprint := ""
-	if post, captureErr := e.backend.Capture(ctx); captureErr == nil {
-		postFingerprint = post.Fingerprint
-	} else {
+	post, captureErr := e.backend.Capture(ctx)
+	if captureErr != nil {
 		e.logf("event=post_capture_error tx=%s error=%q", txID, sanitizeText(captureErr.Error(), 200))
+		return e.handleApplyFailureLocked(ctx, j, fmt.Errorf("post-apply configuration capture failed: %w", captureErr))
 	}
+	if post.Fingerprint == j.PreFingerprint {
+		// VyOS' commit-confirm helper can return success even when commit scripts
+		// reject the change (ERROR_COMMIT); the authoritative postcondition is
+		// the running-config fingerprint. Never enter PROBATION for a no-op.
+		return e.handleApplyFailureLocked(ctx, j, errors.New("no effective configuration change after commit-confirm; VyOS may have rejected the commit"))
+	}
+	appliedAt := e.now().UTC()
+	postFingerprint := post.Fingerprint
 	j.State = StateApplied
 	j.PostFingerprint = postFingerprint
 	j.AppliedAt = &appliedAt

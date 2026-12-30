@@ -666,6 +666,33 @@ func TestJournalContainsNoConfigValuesOrSecrets(t *testing.T) {
 	}
 }
 
+func TestApplyRejectsMaskedCommitWhenFingerprintUnchanged(t *testing.T) {
+	h := newHarness(t, nil)
+	h.initialize(t)
+	h.backend.mu.Lock()
+	h.backend.applyFingerprint = "" // backend returns nil while VyOS commit script rejects the change
+	h.backend.mu.Unlock()
+	_, err := h.engine.Apply(context.Background(), "masked commit rejection", validChange())
+	if CodeOf(err) != "APPLY_FAILED" {
+		t.Fatalf("masked commit rejection must return APPLY_FAILED, got %v", err)
+	}
+	j := h.engine.Journal()
+	if j.State != StateRolledBack || j.IsActive() || j.PostFingerprint != "" {
+		t.Fatalf("unchanged masked commit must not enter probation: %+v", j)
+	}
+	if !strings.Contains(j.Error, "apply failed") || j.AppliedAt != nil || !j.ResolvedAt.Equal(h.clock.Now()) {
+		t.Fatalf("unexpected journal for rejected no-op: %+v", j)
+	}
+	apply, load, confirm, save := h.backend.calls()
+	if apply != 1 || load != 0 || confirm != 1 || save != 0 {
+		t.Fatalf("unexpected side effects after masked rejection: apply=%d load=%d confirm=%d save=%d", apply, load, confirm, save)
+	}
+	onDisk, exists, loadErr := h.store.LoadJournal()
+	if loadErr != nil || !exists || onDisk.State != StateRolledBack || onDisk.IsActive() {
+		t.Fatalf("WAL must persist non-active rolled-back state: %+v exists=%t err=%v", onDisk, exists, loadErr)
+	}
+}
+
 func TestApplyErrorReconciliation(t *testing.T) {
 	ctx := context.Background()
 	t.Run("unchanged pre config becomes rolled back", func(t *testing.T) {

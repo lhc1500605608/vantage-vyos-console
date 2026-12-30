@@ -172,6 +172,35 @@ func TestPPPoeSessionEditRejectsNoChangeMissingUnsupportedAndInvalid(t *testing.
 	wantAppError(t, err, 400, "UNSUPPORTED_CHANGE")
 }
 
+func TestPPPoeMtuCannotGoBelowExplicitMRU(t *testing.T) {
+	ctx := pppoeWriteContext()
+	ctx.PPPoeSessions[0].MRU = Ptr(1492)
+	_, err := PrepareChange(*ctx, pppoeEditInput(t, pppoeDraft("pppoe0", "电信主用", true, 1480)), 1000)
+	wantAppError(t, err, 400, "VALIDATION_ERROR")
+	if err == nil || !strings.Contains(err.Error(), "MRU 1492") {
+		t.Fatalf("error must explain explicit MRU constraint: %v", err)
+	}
+	// Equal to the existing value is a no-op, not an MRU validation error.
+	_, err = PrepareChange(*ctx, pppoeEditInput(t, pppoeDraft("pppoe0", "电信主用", true, 1492)), 1000)
+	wantAppError(t, err, 409, "NO_CHANGE")
+	// Increasing above the explicit MRU remains representable in preflight.
+	preparedHigher, err := PrepareChange(*ctx, pppoeEditInput(t, pppoeDraft("pppoe0", "电信主用", true, 1500)), 1000)
+	if err != nil {
+		t.Fatalf("MTU 1500 should pass preflight when explicit MRU is 1492: %v", err)
+	}
+	if len(preparedHigher.Operations) != 1 || preparedHigher.Operations[0].Path[3] != "mtu" {
+		t.Fatalf("MTU change operation must touch only mtu, never MRU: %+v", preparedHigher.Operations)
+	}
+	// Explicit MRU context must never enter the persisted action payload/JSON.
+	prepared, err := PrepareChange(*ctx, pppoeEditInput(t, pppoeDraft("pppoe0", "新说明", true, 1492)), 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(prepared.Action.Payload), "mru") || strings.Contains(string(prepared.Action.Payload), `"MRU"`) {
+		t.Fatalf("read-only MRU context leaked into action payload: %s", prepared.Action.Payload)
+	}
+}
+
 func TestPPPoeSessionOperationsDefendAgainstForgedActions(t *testing.T) {
 	previous := PPPoeSessionSettings{Name: "pppoe0", Enabled: true}
 	next := previous

@@ -1962,7 +1962,10 @@ func prepareTypedChange(ctx *PrepareContext, typ string, payload json.RawMessage
 		if existing == nil {
 			return nil, Errorf(404, "NOT_FOUND", "运行配置中未找到 PPPoE 会话 %s；当前仅支持修改已有会话。", d.Name)
 		}
-		next := PPPoeSessionSettings{Name: d.Name, Description: d.Description, Enabled: d.Enabled, MTU: d.MTU}
+		if d.MTU != nil && existing.MRU != nil && *d.MTU < *existing.MRU {
+			return nil, validationError("PPPoE MTU %d 不能小于会话已配置的 MRU %d；当前窄写入不修改 MRU，请保留满足 MTU ≥ MRU 的配置或先在 VyOS 中调整。", *d.MTU, *existing.MRU)
+		}
+		next := PPPoeSessionSettings{Name: d.Name, Description: d.Description, Enabled: d.Enabled, MTU: d.MTU, MRU: existing.MRU}
 		previous := *existing
 		if next.Description == previous.Description && next.Enabled == previous.Enabled && intPtrEqual(next.MTU, previous.MTU) {
 			return nil, Errorf(409, "NO_CHANGE", "PPPoE 会话 %s 的说明、MTU 与启用状态均未变化。", d.Name)

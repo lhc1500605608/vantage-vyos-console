@@ -97,6 +97,7 @@ type WanSession struct {
 	DefaultRoute          *string    `json:"defaultRoute"`
 	DefaultRouteDistance  *int       `json:"defaultRouteDistance"`
 	MTU                   *int       `json:"mtu"`
+	MRU                   *int       `json:"mru"`
 	DialOnDemandSeconds   *int       `json:"dialOnDemandSeconds"`
 	HoldoffSeconds        *int       `json:"holdoffSeconds"`
 	IPv6Enabled           *bool      `json:"ipv6Enabled"`
@@ -190,6 +191,7 @@ func parsePppoeSessions(config configMap) []WanSession {
 			DefaultRoute:          pppoeDefaultRoute(node),
 			DefaultRouteDistance:  pppoeNonNegativeInt(node["default-route-distance"]),
 			MTU:                   pppoePositiveInt(node["mtu"]),
+			MRU:                   pppoePositiveInt(node["mru"]),
 			DialOnDemandSeconds:   pppoeDialOnDemandSeconds(node),
 			HoldoffSeconds:        pppoePositiveInt(node["holdoff"]),
 			IPv6Enabled:           pppoeIPv6Enabled(node),

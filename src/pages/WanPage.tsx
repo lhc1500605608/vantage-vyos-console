@@ -280,7 +280,7 @@ function WanSessionEditModal({ session, onClose }: { session: WanSession | null;
         <label className="field">
           <span className="field-label">MTU <em>可选</em></span>
           <input className="input mono" type="number" inputMode="numeric" min={576} max={9000} step={1} value={mtuText} onChange={(event) => setMtuText(event.target.value)} placeholder="留空恢复 VyOS 默认（常见 PPPoE 值为 1492）" disabled={saving} />
-          <span className="field-hint">允许范围 576–9000；不会自动修改物理口、VLAN、PPPoE 对端或防火墙 MSS 策略。</span>
+          <span className="field-hint">允许范围 576–9000；若会话显式配置了 MRU，MTU 不得低于该 MRU（当前 MRU：{session?.mru ?? '未显式配置'}）。本表单不修改 MRU、物理口、VLAN、PPPoE 对端或防火墙 MSS 策略。</span>
         </label>
         <div className="wan-edit-switch-row">
           <div>
@@ -304,6 +304,7 @@ function WanSessionCard({ session, onEdit }: { session: WanSession; onEdit?: (se
   const reasons = session.reasons ?? [];
   const configured = [...(session.configuredIPv4 ?? []), ...(session.configuredIPv6 ?? [])];
   const mtu = session.mtu === null || session.mtu === undefined ? '未配置' : String(session.mtu);
+  const mru = session.mru === null || session.mru === undefined ? '未配置' : String(session.mru);
 
   return (
     <article
@@ -343,7 +344,7 @@ function WanSessionCard({ session, onEdit }: { session: WanSession; onEdit?: (se
       <div className="wan-session-body">
         <dl className="wan-facts">
           <div><dt>来源物理口</dt><dd className="mono">{session.sourceInterface || '未配置'}</dd></div>
-          <div><dt>MTU</dt><dd className="mono">{mtu}</dd></div>
+          <div><dt>MTU / MRU</dt><dd className="mono">{mtu} / {mru}</dd></div>
           <div><dt>拨号模式</dt><dd>{dialModeText(session.dialOnDemandSeconds)}</dd></div>
           <div><dt>IPv6 配置</dt><dd>{ipv6Text(session.ipv6Enabled)}</dd></div>
           <div><dt>默认路由配置</dt><dd className="mono">{defaultRouteText(session.defaultRoute)}{session.defaultRouteDistance != null ? ` · distance ${session.defaultRouteDistance}` : ''}</dd></div>

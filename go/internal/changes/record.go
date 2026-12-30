@@ -189,6 +189,9 @@ type PPPoeSessionSettings struct {
 	Description string `json:"description"`
 	Enabled     bool   `json:"enabled"`
 	MTU         *int   `json:"mtu"`
+	// MRU is read-only context used by preflight; it is never accepted from a
+	// draft, emitted into an action payload, or modified by this write slice.
+	MRU *int `json:"-"`
 }
 
 type PPPoeSessionEditPayload struct {
