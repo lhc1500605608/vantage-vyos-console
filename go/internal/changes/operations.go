@@ -624,6 +624,16 @@ func OperationsForAction(action Action, dialect OperationDialect) ([]VyosOp, err
 			"service", "dhcp-server", "shared-network-name", reservation.NetworkName,
 			"subnet", reservation.Subnet, "static-mapping", reservation.ID,
 		})}, nil
+	case ActPPPoeMTUSet:
+		var p PPPoeMTUSetPayload
+		if err := action.Decode(&p); err != nil {
+			return nil, err
+		}
+		if !validPPPoeName(p.Name) || p.MTU < 576 || p.MTU > 9000 || p.MRU < 576 || p.MRU > 9000 || p.MRU > p.MTU {
+			return nil, validationError("PPPoE MTU/MRU 无效。")
+		}
+		base := []string{"interfaces", "pppoe", p.Name}
+		return []VyosOp{setOp(appendCopy(base, "mtu"), strconv.Itoa(p.MTU)), setOp(appendCopy(base, "mru"), strconv.Itoa(p.MRU))}, nil
 	case ActPPPoeAuthSet:
 		return nil, fmt.Errorf("secret-backed PPPoE auth replacement requires apply-time secret resolution")
 	case ActPPPoeSessionDelete:
@@ -923,6 +933,16 @@ func DiffForAction(action Action, dialect OperationDialect) (string, error) {
 		}
 		r := p.Reservation
 		lines = append(lines, "- delete service dhcp-server shared-network-name "+r.NetworkName+" subnet "+r.Subnet+" static-mapping "+r.ID)
+	case ActPPPoeMTUSet:
+		var p PPPoeMTUSetPayload
+		if err := action.Decode(&p); err != nil {
+			return "", err
+		}
+		if !validPPPoeName(p.Name) || p.MTU < 576 || p.MTU > 9000 || p.MRU < 576 || p.MRU > 9000 || p.MRU > p.MTU {
+			return "", fmt.Errorf("invalid PPPoE MTU/MRU action")
+		}
+		lines = append(lines, fmt.Sprintf("~ 成对设置已禁用 PPPoE 会话 %s 的 MTU/MRU（首次/重新启用时由 pppd 重新协商）", p.Name))
+		lines = append(lines, fmt.Sprintf("~ set interfaces pppoe %s mtu %d", p.Name, p.MTU), fmt.Sprintf("~ set interfaces pppoe %s mru %d", p.Name, p.MRU))
 	case ActPPPoeAuthSet:
 		var p PPPoeAuthSetPayload
 		if err := action.Decode(&p); err != nil {

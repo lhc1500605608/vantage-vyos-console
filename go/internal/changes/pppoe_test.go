@@ -181,6 +181,34 @@ func TestPPPoeSessionEditRejectsNoChangeMissingUnsupportedAndInvalid(t *testing.
 	wantAppError(t, err, 400, "VALIDATION_ERROR")
 }
 
+func TestPPPoePairedMtuMruOnlyForDisabledSession(t *testing.T) {
+	ctx := pppoeWriteContext()
+	ctx.PPPoeSessions[1].MRU = Ptr(1492)
+	input := func(name string, mtu, mru int) []byte {
+		raw, _ := json.Marshal(map[string]any{"type": ActPPPoeMTUSet, "payload": map[string]any{"name": name, "mtu": mtu, "mru": mru}})
+		return raw
+	}
+	_, err := PrepareChange(*ctx, input("pppoe0", 1480, 1480), 1000)
+	wantAppError(t, err, 409, "SESSION_ENABLED")
+	prepared, err := PrepareChange(*ctx, input("pppoe1", 1480, 1480), 1000)
+	if err != nil || prepared.Kind != ActPPPoeMTUSet || prepared.Risk != "medium" || len(prepared.Operations) != 2 {
+		t.Fatalf("disabled paired MTU/MRU prepare mismatch: %+v %v", prepared, err)
+	}
+	if *prepared.Operations[0].Value != "1480" || *prepared.Operations[1].Value != "1480" || prepared.Operations[0].Path[3] != "mtu" || prepared.Operations[1].Path[3] != "mru" {
+		t.Fatalf("paired operations mismatch: %+v", prepared.Operations)
+	}
+	diff, err := DiffForAction(prepared.Action, OperationDialect{})
+	if err != nil || !strings.Contains(diff, "set interfaces pppoe pppoe1 mtu 1480") || !strings.Contains(diff, "set interfaces pppoe pppoe1 mru 1480") {
+		t.Fatalf("paired diff mismatch: %s %v", diff, err)
+	}
+	_, err = PrepareChange(*ctx, input("pppoe1", 1400, 1492), 1000)
+	wantAppError(t, err, 400, "VALIDATION_ERROR")
+	_, err = PrepareChange(*ctx, input("pppoe1", 1492, 1492), 1000)
+	wantAppError(t, err, 409, "NO_CHANGE")
+	_, err = PrepareChange(*ctx, []byte(`{"type":"pppoe.mtu.set","payload":{"name":"pppoe1","mtu":1480,"mru":1480,"extra":1}}`), 1000)
+	wantAppError(t, err, 400, "VALIDATION_ERROR")
+}
+
 func TestPPPoeActiveSessionCannotChangeMtuOnline(t *testing.T) {
 	ctx := pppoeWriteContext()
 	// pppoe0 is enabled and pppoe1 disabled. Increasing above MRU is still

@@ -71,7 +71,14 @@ const (
 	ActPPPoeSessionCreate  = "pppoe.session.create"
 	ActPPPoeSessionDelete  = "pppoe.session.delete"
 	ActPPPoeAuthSet        = "pppoe.authentication.set"
+	ActPPPoeMTUSet         = "pppoe.mtu.set"
 )
+
+type PPPoeMTUSetPayload struct {
+	Name string `json:"name"`
+	MTU  int    `json:"mtu"`
+	MRU  int    `json:"mru"`
+}
 
 type PPPoeAuthSetPayload struct {
 	Name           string `json:"name"`

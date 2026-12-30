@@ -89,4 +89,12 @@
 - **真实隔离 lab 闭环通过**：用两组测试 Vault 引用创建禁用 `pppoe9` 并确认；暂存认证替换 `chg-7d17589b-70d8-4ffc-bdf6-94133e5f6fc4`（kind=pppoe.authentication.set、risk=medium、operationsCount=2、summary“仅已禁用会话 · Vault 引用轮换 · 应用时解析”，diff只含新 `${SECRET:...}` 引用），API changes状态无任何旧/新测试凭据明文。apply→confirm成功无警告；真实 VyOS authentication.username/password 精确变为第二组新值、旧值已移除，disable/说明/源接口等未变；`/api/wan`仍enabled=false、disabled、authRedacted=true且不泄值。清理测试配置与四项Vault密钥、临时脚本已删除。未做独立 UI 浏览器契约。
 - 新 API/guardd/ctl/前端已部署生产，四服务active、UI200/health live ok；生产未创建测试密钥或替换任何真实线路凭据。
 
+## MTU/MRU 成对安全维护后端（新增，未部署/无 UI）
+
+- 新动作 `pppoe.mtu.set`，载荷严格 `{name, mtu, mru}`，两项必须同时提供；范围 576–9000、MRU≤MTU，>=一项与当前相同/不同也无变化返回 409 NO_CHANGE。
+- **仅已禁用会话允许**；启用中返回 409 SESSION_ENABLED，必须先受控禁用并确认，使 pppd 停止，下次启用/重拨时从新 peer 配置成对协商，避免生产之前在线只改 MTU 导致的 mru>mtu ERROR_COMMIT 或 MTU/MRU 不一致断流。
+- 生成且仅生成两条操作 `set interfaces pppoe <name> mtu` 与 `mru`，risk=medium，仍需变更中心应用与 guardd 确认/回滚；不改认证/路由/其它字段。guardd 已允许 mtu/mru 范围值。
+- 定向 Go 测试覆盖启用拒绝、禁用成对精确操作/diff、MRU>MTU、无变化、多余字段拒绝；changes/vyos/router 测试与 vet 通过。
+- **尚无前端入口、真实 lab apply/启用重新协商验收或生产部署**；生产未改动。
+
 仍不含凭据替换 UI/真机验收、真实线路启用、生产 Vault 密钥创建或自动运维。

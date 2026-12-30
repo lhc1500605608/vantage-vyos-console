@@ -843,6 +843,12 @@ func assertNotManaged(rule *FirewallRule, action string) error {
 	return nil
 }
 
+type pppoeMTUDraft struct {
+	Name string `json:"name"`
+	MTU  int    `json:"mtu"`
+	MRU  int    `json:"mru"`
+}
+
 type pppoeAuthDraft struct {
 	Name           string `json:"name"`
 	UsernameSecret string `json:"usernameSecret"`
@@ -1956,6 +1962,45 @@ func prepareTypedChange(ctx *PrepareContext, typ string, payload json.RawMessage
 		}
 		action := NewAction(ActDhcpReservationDel, DhcpReservationPayload{Reservation: *reservation})
 		return finish(action, "删除静态地址分配 "+reservation.Hostname, reservation.IP+" · "+reservation.Mac, "low")
+
+	case ActPPPoeMTUSet:
+		d, err := decodeStrict[pppoeMTUDraft](payload)
+		if err != nil {
+			return nil, err
+		}
+		if err := requireKeys(payload, "name", "mtu", "mru"); err != nil {
+			return nil, err
+		}
+		d.Name = strings.TrimSpace(d.Name)
+		if !validPPPoeName(d.Name) {
+			return nil, validationError("输入参数无效：name。")
+		}
+		var existing *PPPoeSessionSettings
+		for i := range ctx.PPPoeSessions {
+			if ctx.PPPoeSessions[i].Name == d.Name {
+				item := ctx.PPPoeSessions[i]
+				existing = &item
+				break
+			}
+		}
+		if existing == nil {
+			return nil, Errorf(404, "NOT_FOUND", "运行配置中未找到 PPPoE 会话 %s。", d.Name)
+		}
+		if existing.Enabled {
+			return nil, Errorf(409, "SESSION_ENABLED", "PPPoE 会话 %s 当前已启用；MTU/MRU 成对变更要求先通过受控变更禁用并确认，使 pppd 停止并在下次启用时重新协商，禁止在线修改。", d.Name)
+		}
+		if d.MTU < 576 || d.MTU > 9000 || d.MRU < 576 || d.MRU > 9000 {
+			return nil, validationError("PPPoE MTU/MRU 必须在 576–9000 之间。")
+		}
+		if d.MRU > d.MTU {
+			return nil, validationError("PPPoE MRU 不得大于 MTU。")
+		}
+		nextMTU, nextMRU := d.MTU, d.MRU
+		if intPtrEqual(existing.MTU, &nextMTU) && intPtrEqual(existing.MRU, &nextMRU) {
+			return nil, Errorf(409, "NO_CHANGE", "PPPoE 会话 %s 的 MTU/MRU 未变化。", d.Name)
+		}
+		action := NewAction(ActPPPoeMTUSet, PPPoeMTUSetPayload{Name: d.Name, MTU: d.MTU, MRU: d.MRU})
+		return finish(action, "成对设置 PPPoE MTU/MRU "+d.Name, fmt.Sprintf("仅已禁用会话 · MTU %d · MRU %d", d.MTU, d.MRU), "medium")
 
 	case ActPPPoeAuthSet:
 		d, err := decodeStrict[pppoeAuthDraft](payload)
