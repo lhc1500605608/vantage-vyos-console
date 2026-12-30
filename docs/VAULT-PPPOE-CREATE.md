@@ -79,17 +79,17 @@
 - **真实隔离 lab 闭环通过**：创建 Vault 引用 `pppoe9`（禁用）并确认后，暂存 `pppoe.session.delete` 得 `chg-7264d14c-5d91-4890-a36d-1e03cb0d3986`，title“删除 PPPoE 会话 pppoe9”、summary“仅允许已禁用会话”、risk=medium、operationsCount=1、diff `- delete interfaces pppoe pppoe9`；apply 后配置已不存在，confirm 成功 warnings=[]，WAN sessions=[]，历史两记录 applied；测试 Vault 密钥删除、旧二进制/脚本清理，lab API/guardd active。
 - 新版 API/guardd/前端已部署生产，四个服务 active，UI200/health live ok；生产未实际创建或删除任何会话。启用中删除的拒绝由 Go 回归覆盖，未在真实线路制造启用后删除。
 
-## Vault 引用认证替换后端（新增，未部署/无 UI）
+## Vault 引用认证替换（后端、管理员 UI、lab 验收、已部署）
 
 - 新动作 `pppoe.authentication.set`，载荷严格仅 `{name, usernameSecret, passwordSecret}`，两项必须为不同合法 Vault 名称且存在；额外 `password/username/plaintext` 字段 400。
 - 仅允许当前 `enabled=false` 的已有会话；启用中返回 409 `SESSION_ENABLED`，因为替换认证会触发 PPPoE 重协商/断线，必须先受控禁用并确认。缺失会话 404，Vault 不可用 503。
 - 暂存动作/脱敏计划/差异只含 `${SECRET:name}`，旧凭据不读取/不显示；纯 `OperationsForAction` 拒绝未解析动作。只有 `OperationsForActionWithSecrets` 在 apply 前解析两项并生成 `set ... authentication username/password` 两个操作，不删除重建整段，不返回/记录值；guardd 已有认证 set 白名单。
 - 回归测试覆盖禁用会话成功脱敏替换、启用拒绝、缺失/同名/缺失引用/额外字段拒绝、resolver 明文只在内存操作、diff 仅引用。changes/vyos/router 定向测试与 vet 通过。
 - **管理员/已禁用会话前端入口已新增**：已禁用卡片显示“更换凭据”，弹窗只列出 Vault 密钥名称并选择两个不同引用，不读取/显示旧凭据、不接收明文；启用中不显示按钮并明确提示先独立禁用。提交动作仅 `name/usernameSecret/passwordSecret`。前端 typecheck/build 通过。
-- **真实隔离 lab 闭环通过**：用两组测试 Vault 引用创建禁用 `pppoe9` 并确认；暂存认证替换 `chg-7d17589b-70d8-4ffc-bdf6-94133e5f6fc4`（kind=pppoe.authentication.set、risk=medium、operationsCount=2、summary“仅已禁用会话 · Vault 引用轮换 · 应用时解析”，diff只含新 `${SECRET:...}` 引用），API changes状态无任何旧/新测试凭据明文。apply→confirm成功无警告；真实 VyOS authentication.username/password 精确变为第二组新值、旧值已移除，disable/说明/源接口等未变；`/api/wan`仍enabled=false、disabled、authRedacted=true且不泄值。清理测试配置与四项Vault密钥、临时脚本已删除。未做独立 UI 浏览器契约。
+- **真实隔离 lab 闭环通过**：用两组测试 Vault 引用创建禁用 `pppoe9` 并确认；暂存认证替换 `chg-7d17589b-70d8-4ffc-bdf6-94133e5f6fc4`（kind=pppoe.authentication.set、risk=medium、operationsCount=2、summary“仅已禁用会话 · Vault 引用轮换 · 应用时解析”，diff只含新 `${SECRET:...}` 引用），API changes状态无任何旧/新测试凭据明文。apply→confirm成功无警告；真实 VyOS authentication.username/password 精确变为第二组新值、旧值已移除，disable/说明/源接口等未变；`/api/wan`仍enabled=false、disabled、authRedacted=true且不泄值。清理测试配置与四项Vault密钥、临时脚本已删除。浏览器契约检查通过：已禁用卡片显示“更换凭据”，提示明确不读取旧值且无密码输入框；选择两个 Vault 引用后精确暂存 `{name:"pppoe2",usernameSecret:"new_user_ref",passwordSecret:"new_pass_ref"}`，弹窗关闭、无页面错误。
 - 新 API/guardd/ctl/前端已部署生产，四服务active、UI200/health live ok；生产未创建测试密钥或替换任何真实线路凭据。
 
-## MTU/MRU 成对安全维护后端（新增，未部署/无 UI）
+## MTU/MRU 成对安全维护（后端、UI、lab 验收、已部署）
 
 - 新动作 `pppoe.mtu.set`，载荷严格 `{name, mtu, mru}`，两项必须同时提供；范围 576–9000、MRU≤MTU，>=一项与当前相同/不同也无变化返回 409 NO_CHANGE。
 - **仅已禁用会话允许**；启用中返回 409 SESSION_ENABLED，必须先受控禁用并确认，使 pppd 停止，下次启用/重拨时从新 peer 配置成对协商，避免生产之前在线只改 MTU 导致的 mru>mtu ERROR_COMMIT 或 MTU/MRU 不一致断流。
@@ -97,7 +97,7 @@
 - 定向 Go 测试覆盖启用拒绝、禁用成对精确操作/diff、MRU>MTU、无变化、多余字段拒绝；changes/vyos/router 测试与 vet 通过。
 - **真实隔离 lab 真机验收通过**：用本机 VyOS API 创建一次性禁用 `pppoe9`（1492/1492、说明 paired mtu lab、eth0、临时认证）；暂存 `pppoe.mtu.set` 得 `chg-ca9b8684-cdbc-48dd-8d54-4b1fd83d5681`，title“成对设置 PPPoE MTU/MRU pppoe9”、summary“仅已禁用会话 · MTU 1480 · MRU 1480”、risk=medium、operationsCount=2、diff仅 mtu1480/mru1480。apply→confirm成功无警告；实际配置 MTU=1480、MRU=1480、disable保持、说明/源接口/认证保持，`/api/wan` enabled=false、health=disabled、mtu/mru=1480。测试配置已删除，lab API/guardd active。
 - **前端入口已补齐并部署生产**：已禁用会话卡片显示“MTU/MRU”专用按钮，弹窗两项必填、整数576–9000、MRU≤MTU、无变化拦截，提交仅 `pppoe.mtu.set`；普通编辑弹窗 MTU 改为只读并引导先禁用再用专用入口，防止在线/单独改动。管理员或操作员可用，启用中按钮不显示/后端仍拒绝。
-- 新前端 typecheck/build 通过；成对后端与前端已部署生产，API/guardd/nginx/vyos-client active、UI200/live ok。**未单独做该新弹窗浏览器交互测试**。生产两线均启用，因此没有实际点击成对修改、未验证启用后的真实重新协商或吞吐。
+- 新前端 typecheck/build 通过；成对后端与前端已部署生产，API/guardd/nginx/vyos-client active、UI200/live ok。该弹窗浏览器契约已通过（先修正测试中的非法组合，再以合法 `MTU=1500/MRU=1480` 提交）：非法 `1400/1492` 被拦截并提示 MRU不得大于MTU；合法组合精确暂存 `{name:"pppoe2",mtu:1500,mru:1480}` 后弹窗关闭、无页面错误。生产两线均启用，因此没有实际点击成对修改、未验证启用后的真实重新协商或吞吐。
 - 真机验证只证明禁用会话成对写入真实 VyOS 接受且不触发拨号；生产两线未改动。
 
 仍不含凭据替换 UI/真机验收、真实线路启用、生产 Vault 密钥创建或自动运维。
