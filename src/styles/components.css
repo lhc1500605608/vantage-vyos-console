@@ -8,6 +8,12 @@
   transition: border-color 0.16s ease, box-shadow 0.16s ease;
 }
 
+[data-theme='dark'] .card,
+[data-theme='dark'] .stat-card,
+[data-theme='dark'] .metric-tile {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.035), var(--shadow-card);
+}
+
 .card-head {
   display: flex;
   align-items: flex-start;
@@ -990,6 +996,186 @@ body:has(.confirm-banner) .toast-viewport {
   animation: rise-in 0.18s ease both;
 }
 
+/* ── Hardware Instrument Meters (Segmented, Load Triplet, Thermal) ─────── */
+.gauge-sublabel {
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  fill: var(--muted);
+}
+
+.seg-meter {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  height: 8px;
+  align-items: stretch;
+}
+
+.seg-meter-compact {
+  height: 6px;
+  gap: 1.5px;
+}
+
+.seg-cell {
+  border-radius: 1.5px;
+  background: var(--surface-tint);
+  transition: background-color 0.2s ease;
+}
+
+.seg-tone-green .seg-cell.is-lit { background: var(--accent); }
+.seg-tone-blue .seg-cell.is-lit { background: var(--blue); }
+.seg-tone-amber .seg-cell.is-lit { background: var(--amber); }
+.seg-tone-orange .seg-cell.is-lit { background: var(--orange); }
+.seg-tone-red .seg-cell.is-lit { background: var(--red); }
+
+.load-triplet {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.load-col {
+  display: grid;
+  grid-template-columns: 62px 1fr;
+  align-items: center;
+  gap: 8px;
+}
+
+.load-col-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.load-col-top span {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.load-col-top strong {
+  font-size: 11px;
+  font-weight: 680;
+  color: var(--ink);
+}
+
+.load-col-track {
+  height: 5px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--surface-tint);
+}
+
+.load-col-fill {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--accent);
+  transition: width 0.3s ease;
+}
+
+.load-col-fill.is-warm { background: var(--amber); }
+.load-col-fill.is-hot { background: var(--red); }
+
+.host-health-visuals {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 14px;
+}
+
+.host-health-visuals.is-compact {
+  margin-top: 12px;
+}
+
+.host-health-visuals .host-facts {
+  margin-top: 0;
+}
+
+.host-visual-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-control);
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+}
+
+.host-visual-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  font-weight: 640;
+  color: var(--muted);
+}
+
+.host-visual-title em {
+  font-style: normal;
+  font-size: 10px;
+}
+
+.host-thermals {
+  gap: 9px;
+}
+
+.thermal-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.thermal-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.thermal-head strong {
+  font-size: 11px;
+  font-weight: 680;
+  color: var(--ink);
+}
+
+.thermal-track {
+  position: relative;
+  height: 5px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--surface-tint);
+}
+
+.thermal-fill {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  transition: width 0.3s ease;
+}
+
+.thermal-cool { background: var(--accent); }
+.thermal-warm { background: var(--amber); }
+.thermal-hot { background: var(--red); }
+
+.thermal-tick {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: color-mix(in srgb, var(--ink) 22%, transparent);
+}
+
+.thermal-tick.is-high {
+  background: color-mix(in srgb, var(--red) 45%, transparent);
+}
+
 .toast-icon {
   display: grid;
   place-items: center;
@@ -1697,7 +1883,13 @@ body:has(.confirm-banner) .toast-viewport {
     white-space: normal;
   }
 
-  .card-head {
+  [data-theme='dark'] .card,
+[data-theme='dark'] .stat-card,
+[data-theme='dark'] .metric-tile {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.035), var(--shadow-card);
+}
+
+.card-head {
     padding: 17px 17px 0;
   }
 

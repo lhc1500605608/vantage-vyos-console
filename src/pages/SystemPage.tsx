@@ -36,6 +36,7 @@ import { useToast } from '../context/ToastContext';
 import { useDocumentTitle } from '../components/AppShell';
 import { cx, formatCount, formatDateTime, formatTime, formatUptime, roleLabel } from '../lib/format';
 import { HostHealthDetails, UNKNOWN_TEXT, formatBytePair } from '../components/hostHealth';
+import { SegmentedMeter } from '../components/charts';
 import { AlertsOpsPanel } from '../components/AlertsOpsPanel';
 import { BackupCliCard } from '../components/BackupCliCard';
 import { BackupManagerPanel } from '../components/BackupManagerPanel';
@@ -146,7 +147,7 @@ export function SystemPage() {
   const data = system.data;
 
   // Resource bars derived from real host facts. Unknown stays "未知"/"未启用", never a fabricated 0.
-  const resourceRows: { label: string; value: number | null; unit: string; tone: string; detail?: string; display?: string }[] = [];
+  const resourceRows: { label: string; value: number | null; unit: string; tone: 'green' | 'blue' | 'amber' | 'orange'; detail?: string; display?: string }[] = [];
   if (data) {
     const health = data.health;
     const memoryPair = formatBytePair(health.memoryUsedBytes, health.memoryTotalBytes);
@@ -258,8 +259,8 @@ export function SystemPage() {
                         {metric.label}
                         {metric.detail && <em className="device-health-detail">{metric.detail}</em>}
                       </span>
-                      <div className="device-health-track"><span className={`tone-${metric.tone}`} style={{ width: `${metric.value === null ? 0 : Math.min(100, Math.max(2, metric.value))}%` }} /></div>
-                      <strong>{metric.display ?? (metric.value === null ? '未知' : `${metric.value.toFixed(metric.unit === '°C' ? 1 : 0)}${metric.unit}`)}</strong>
+                      <SegmentedMeter percent={metric.value} segments={24} tone={metric.tone} compact />
+                      <strong className="mono">{metric.display ?? (metric.value === null ? '未知' : `${metric.value.toFixed(metric.unit === '°C' ? 1 : 0)}${metric.unit}`)}</strong>
                     </div>
                   ))}
                   {Array.isArray(data.health.errors) && data.health.errors.length > 0 && (
