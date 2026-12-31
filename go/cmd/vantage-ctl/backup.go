@@ -21,6 +21,7 @@ import (
 	"vantage/internal/guard"
 	"vantage/internal/ipc"
 	"vantage/internal/rescue"
+	dbstore "vantage/internal/store"
 	"vantage/internal/vyos"
 )
 
@@ -116,11 +117,12 @@ func backupUsageText() string {
 		"vantage-ctl backup - verifiable encrypted backup of the native VyOS configuration",
 		"",
 		"USAGE",
-		"  vantage-ctl backup create --output FILE [--snapshot NAME] [--passphrase-file PATH] [--state-dir DIR] [--force]",
+		"  vantage-ctl backup create --output FILE [--snapshot NAME] [--db PATH] [--passphrase-file PATH] [--state-dir DIR] [--force]",
 		"  vantage-ctl backup verify FILE [--passphrase-file PATH]",
 		"  vantage-ctl backup restore FILE --yes [--passphrase-file PATH] [--state-dir DIR] [--socket PATH]",
+		"  vantage-ctl backup restore-db FILE --output DB_PATH --yes [--passphrase-file PATH] [--force]",
 		"  vantage-ctl backup import FILE --yes [--passphrase-file PATH] [--state-dir DIR] [--socket PATH]",
-		"  vantage-ctl backup run --output-dir DIR --keep N [--prune] [--prefix NAME] [--snapshot NAME] [--passphrase-file PATH] [--state-dir DIR]",
+		"  vantage-ctl backup run --output-dir DIR --keep N [--prune] [--prefix NAME] [--snapshot NAME] [--db PATH] [--passphrase-file PATH] [--state-dir DIR]",
 		"  vantage-ctl backup list --output-dir DIR",
 		"  vantage-ctl backup verify-all --output-dir DIR [--passphrase-file PATH]",
 		"  vantage-ctl backup prune --output-dir DIR --keep N",
@@ -239,6 +241,8 @@ func runBackupCLI(ctx context.Context, cfg guard.Config, opts cliOptions, args [
 		return runBackupVerify(ctx, opts, args[1:], deps, stdout, stderr)
 	case "restore", "import":
 		return runBackupRestore(ctx, cfg, opts, args[1:], deps, stdout, stderr)
+	case "restore-db":
+		return runBackupRestoreDB(ctx, opts, args[1:], deps, stdout, stderr)
 	case "run":
 		return runBackupRun(ctx, cfg, opts, args[1:], deps, stdout, stderr)
 	case "list":
@@ -394,6 +398,19 @@ func runBackupCreate(ctx context.Context, cfg guard.Config, opts cliOptions, arg
 		Now:        deps.now,
 		Rand:       deps.rand,
 	}
+	if strings.TrimSpace(opts.dbPath) != "" {
+		if !strings.HasSuffix(strings.ToLower(opts.output), backup.ArchiveExtension) {
+			fmt.Fprintln(stderr, "ERROR: --db requires a .tar.gz archive output")
+			return 2
+		}
+		openedDB, dbErr := dbstore.Open(opts.dbPath)
+		if dbErr != nil {
+			fmt.Fprintf(stderr, "ERROR: cannot open control-plane database: %s\n", asciiCLI(dbErr.Error()))
+			return 1
+		}
+		defer openedDB.Close()
+		createOpts.DB = openedDB.DB()
+	}
 	var result backup.CreateResult
 	if strings.HasSuffix(strings.ToLower(opts.output), backup.ArchiveExtension) {
 		result, err = backup.CreateArchive(ctx, createOpts)
@@ -412,7 +429,11 @@ func runBackupCreate(ctx context.Context, cfg guard.Config, opts cliOptions, arg
 	fmt.Fprintf(stdout, "  created: %s\n", result.CreatedAt.UTC().Format(time.RFC3339))
 	fmt.Fprintf(stdout, "  config bytes: %d  file bytes: %d\n", result.ConfigBytes, result.FileBytes)
 	fmt.Fprintf(stdout, "  format: version %d, %s, %s N=%d r=%d p=%d\n", result.Version, backup.CipherAES256GCM, backup.KDFScrypt, result.KDF.N, result.KDF.R, result.KDF.P)
-	fmt.Fprintln(stdout, "  payloads: router-config (encrypted; Vantage database is NOT included)")
+	if result.DatabaseIncluded {
+		fmt.Fprintf(stdout, "  payloads: router-config,vantage-db (encrypted; schema version %d)\n", result.SchemaVersion)
+	} else {
+		fmt.Fprintln(stdout, "  payloads: router-config (encrypted; Vantage database is NOT included)")
+	}
 	fmt.Fprintln(stdout, "Keep the passphrase separate from this encrypted file; both are required to restore.")
 	return 0
 }
@@ -438,7 +459,11 @@ func runBackupVerify(ctx context.Context, opts cliOptions, args []string, deps *
 		return 1
 	}
 	fmt.Fprintf(stdout, "Backup verified: %s\n", asciiCLI(result.File))
-	fmt.Fprintf(stdout, "  container: %s  payloads: %s (Vantage database NOT included)\n", asciiCLI(result.Container), strings.Join(result.Payloads, ","))
+	if result.DatabaseIncluded {
+		fmt.Fprintf(stdout, "  container: %s  payloads: %s (Vantage database included, schema v%d)\n", asciiCLI(result.Container), strings.Join(result.Payloads, ","), result.SchemaVersion)
+	} else {
+		fmt.Fprintf(stdout, "  container: %s  payloads: %s (Vantage database NOT included)\n", asciiCLI(result.Container), strings.Join(result.Payloads, ","))
+	}
 	fmt.Fprintf(stdout, "  snapshot: %s\n", asciiCLI(result.Snapshot))
 	fmt.Fprintf(stdout, "  fingerprint: %s\n", result.Fingerprint)
 	fmt.Fprintf(stdout, "  hostname: %s\n", asciiCLI(result.Hostname))
@@ -578,6 +603,15 @@ func runBackupRun(ctx context.Context, cfg guard.Config, opts cliOptions, args [
 		Now:        deps.now,
 		Rand:       deps.rand,
 	}
+	if strings.TrimSpace(opts.dbPath) != "" {
+		openedDB, dbErr := dbstore.Open(opts.dbPath)
+		if dbErr != nil {
+			fmt.Fprintf(stderr, "ERROR: cannot open control-plane database: %s\n", asciiCLI(dbErr.Error()))
+			return 1
+		}
+		defer openedDB.Close()
+		runOpts.DB = openedDB.DB()
+	}
 	if webdav.Ready && webdav.Config != nil {
 		runOpts.WebDAV = webdav.Config
 	} else if webdav.Configured {
@@ -594,7 +628,11 @@ func runBackupRun(ctx context.Context, cfg guard.Config, opts cliOptions, args [
 		return 1
 	}
 	fmt.Fprintf(stdout, "Backup run complete: %s\n", asciiCLI(result.File))
-	fmt.Fprintf(stdout, "  container: %s  payloads: router-config (Vantage database NOT included)\n", asciiCLI(result.Container))
+	if result.Backup.DatabaseIncluded {
+		fmt.Fprintf(stdout, "  container: %s  payloads: router-config,vantage-db (schema v%d)\n", asciiCLI(result.Container), result.Backup.SchemaVersion)
+	} else {
+		fmt.Fprintf(stdout, "  container: %s  payloads: router-config (Vantage database NOT included)\n", asciiCLI(result.Container))
+	}
 	fmt.Fprintf(stdout, "  snapshot: %s\n", asciiCLI(result.Backup.Snapshot))
 	fmt.Fprintf(stdout, "  fingerprint: %s\n", result.Backup.Fingerprint)
 	fmt.Fprintf(stdout, "  hostname: %s\n", asciiCLI(result.Backup.Hostname))
@@ -750,5 +788,42 @@ func runBackupPrune(ctx context.Context, opts cliOptions, args []string, deps *b
 	for _, name := range result.Skipped {
 		fmt.Fprintf(stdout, "  skipped (not deleted): %s\n", asciiCLI(name))
 	}
+	return 0
+}
+
+func runBackupRestoreDB(ctx context.Context, opts cliOptions, args []string, deps *backupCLIDeps, stdout, stderr io.Writer) int {
+	if !opts.yes {
+		fmt.Fprintln(stderr, "ERROR: backup restore-db requires explicit --yes; nothing was changed")
+		return 2
+	}
+	if len(args) != 1 {
+		fmt.Fprintln(stderr, "ERROR: usage: vantage-ctl backup restore-db FILE --output DB_PATH --yes [--passphrase-file PATH] [--force]")
+		return 2
+	}
+	if strings.TrimSpace(opts.output) == "" {
+		fmt.Fprintln(stderr, "ERROR: backup restore-db requires --output DB_PATH")
+		return 2
+	}
+	if !opts.force {
+		if _, statErr := os.Stat(opts.output); statErr == nil {
+			fmt.Fprintf(stderr, "ERROR: target database %s already exists (stop vantage-api and pass --force to replace)\n", asciiCLI(opts.output))
+			return 1
+		}
+	}
+	passphrase, err := resolveBackupPassphrase(opts, false, deps)
+	if err != nil {
+		fmt.Fprintf(stderr, "ERROR: %s\n", asciiCLI(err.Error()))
+		return 2
+	}
+	defer zeroBytesLocal(passphrase)
+	info, err := backup.ExtractVerifiedDatabase(ctx, args[0], passphrase, opts.output)
+	if err != nil {
+		fmt.Fprintf(stderr, "ERROR: %s\n", asciiCLI(err.Error()))
+		return 1
+	}
+	fmt.Fprintf(stdout, "Control-plane database restored: %s\n", asciiCLI(opts.output))
+	fmt.Fprintf(stdout, "  source archive: %s\n", asciiCLI(args[0]))
+	fmt.Fprintf(stdout, "  schema version: %d  size bytes: %d\n", info.SchemaVersion, info.SizeBytes)
+	fmt.Fprintln(stdout, "  integrity_check + foreign_key_check passed; ephemeral sessions were excluded during backup.")
 	return 0
 }

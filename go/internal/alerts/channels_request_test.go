@@ -674,7 +674,7 @@ func TestAlertsChannelsMigrationDefaultsLegacyRowToPostVantage(t *testing.T) {
 	server := httptest.NewServer(recorder.handler())
 	defer server.Close()
 	db, dbPath := newAlertsDBFile(t)
-	if _, err := db.Exec(`CREATE TABLE alerts_channels (
+	if _, err := db.Exec(`DROP TABLE IF EXISTS alerts_channels; CREATE TABLE alerts_channels (
 		id TEXT PRIMARY KEY,
 		name TEXT NOT NULL,
 		url_enc TEXT NOT NULL,

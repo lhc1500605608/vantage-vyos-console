@@ -424,7 +424,7 @@ func TestConfigMigratesTLSPinColumn(t *testing.T) {
 		t.Fatalf("open store: %v", err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	if _, err := st.DB().Exec(`CREATE TABLE backup_webdav_config (
+	if _, err := st.DB().Exec(`DROP TABLE IF EXISTS backup_webdav_config; CREATE TABLE backup_webdav_config (
 		id INTEGER PRIMARY KEY CHECK (id = 1),
 		enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
 		url_enc TEXT NOT NULL,

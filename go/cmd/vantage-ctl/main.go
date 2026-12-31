@@ -33,6 +33,7 @@ type cliOptions struct {
 	snapshot       string
 	passphraseFile string
 	prefix         string
+	dbPath         string
 	keep           int
 	prune          bool
 	positional     []string
@@ -140,6 +141,12 @@ func parseCLI(args []string) (cliOptions, error) {
 				return opts, err
 			}
 			opts.prefix = v
+		case "--db":
+			v, err := nextValue()
+			if err != nil {
+				return opts, err
+			}
+			opts.dbPath = v
 		case "--keep":
 			v, err := nextValue()
 			if err != nil {

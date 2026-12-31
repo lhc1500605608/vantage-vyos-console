@@ -343,7 +343,8 @@ CREATE TABLE IF NOT EXISTS client_metadata (
 );
 `
 
-// EnsureSchema is idempotent and matches Node's db.ts schema plus legacy user-column migrations.
+// EnsureSchema is idempotent and upgrades the database through the single
+// PRAGMA user_version migration registry (core + all module tables).
 func (s *Store) EnsureSchema() error {
 	hadPermissions := false
 	var present int
@@ -352,14 +353,8 @@ func (s *Store) EnsureSchema() error {
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if _, err := s.db.Exec(schema); err != nil {
+	if err := runSchemaMigrations(s.db); err != nil {
 		return fmt.Errorf("ensure schema: %w", err)
-	}
-	if err := migrateUserSchema(s.db); err != nil {
-		return err
-	}
-	if err := migrateSessionSchema(s.db); err != nil {
-		return err
 	}
 	if !hadPermissions {
 		if err := backfillDefaultPermissions(s.db); err != nil {

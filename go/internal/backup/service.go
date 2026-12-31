@@ -3,6 +3,7 @@ package backup
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -13,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"vantage/internal/store"
 )
 
 const (
@@ -56,16 +59,18 @@ func (e *DisabledError) Unwrap() error { return ErrServiceDisabled }
 // ManifestEntryView is the non-secret part of one manifest entry shown by the
 // status view. Server paths and fingerprints are deliberately excluded.
 type ManifestEntryView struct {
-	Name          string     `json:"name"`
-	Size          int64      `json:"size"`
-	CreatedAt     time.Time  `json:"createdAt"`
-	Snapshot      string     `json:"snapshot"`
-	Hostname      string     `json:"hostname"`
-	FormatVersion int        `json:"formatVersion"`
-	Container     string     `json:"container"`
-	UploadStatus  string     `json:"uploadStatus,omitempty"`
-	UploadCode    string     `json:"uploadCode,omitempty"`
-	UploadedAt    *time.Time `json:"uploadedAt,omitempty"`
+	Name             string     `json:"name"`
+	Size             int64      `json:"size"`
+	CreatedAt        time.Time  `json:"createdAt"`
+	Snapshot         string     `json:"snapshot"`
+	Hostname         string     `json:"hostname"`
+	FormatVersion    int        `json:"formatVersion"`
+	Container        string     `json:"container"`
+	DatabaseIncluded bool       `json:"databaseIncluded,omitempty"`
+	SchemaVersion    int        `json:"schemaVersion,omitempty"`
+	UploadStatus     string     `json:"uploadStatus,omitempty"`
+	UploadCode       string     `json:"uploadCode,omitempty"`
+	UploadedAt       *time.Time `json:"uploadedAt,omitempty"`
 }
 
 // WebDAVStatus is the redacted WebDAV destination state. It never contains the
@@ -200,6 +205,10 @@ type ServiceOptions struct {
 	// backups; it is reported through Status.WebDAV and recorded as a failed
 	// upload on each successful local run.
 	WebDAV WebDAVSettings
+	// DBPath optionally points to the Vantage SQLite control-plane database.
+	// When set and readable, managed backups produce v2 archives containing
+	// both router-config.vngbak and a consistent encrypted vantage-db.vngdb.
+	DBPath string
 }
 
 // Service is the single entry point for encrypted backup operations performed
@@ -223,6 +232,7 @@ type Service struct {
 	notice       string
 	dirUsable    bool
 	webdav       WebDAVSettings
+	dbPath       string
 
 	opMu    sync.RWMutex
 	stateMu sync.Mutex
@@ -238,6 +248,7 @@ func NewService(opts ServiceOptions) *Service {
 		now:        opts.Now,
 		kdf:        opts.KDF,
 		jobTimeout: opts.JobTimeout,
+		dbPath:     strings.TrimSpace(opts.DBPath),
 		webdav:     opts.WebDAV,
 	}
 	if s.webdav.Code == "" {
@@ -469,15 +480,17 @@ func (s *Service) Status() (Status, error) {
 					continue
 				}
 				view := ManifestEntryView{
-					Name:          entry.Name,
-					Size:          entry.Size,
-					CreatedAt:     entry.CreatedAt.UTC(),
-					Snapshot:      entry.Snapshot,
-					Hostname:      entry.Hostname,
-					FormatVersion: entry.FormatVersion,
-					Container:     containerFromManagedName(entry.Name),
-					UploadStatus:  entry.UploadStatus,
-					UploadCode:    entry.UploadCode,
+					Name:             entry.Name,
+					Size:             entry.Size,
+					CreatedAt:        entry.CreatedAt.UTC(),
+					Snapshot:         entry.Snapshot,
+					Hostname:         entry.Hostname,
+					FormatVersion:    entry.FormatVersion,
+					Container:        containerFromManagedName(entry.Name),
+					DatabaseIncluded: entry.DatabaseIncluded,
+					SchemaVersion:    entry.SchemaVersion,
+					UploadStatus:     entry.UploadStatus,
+					UploadCode:       entry.UploadCode,
 				}
 				if entry.UploadedAt != nil {
 					uploaded := entry.UploadedAt.UTC()
@@ -561,6 +574,17 @@ func (s *Service) runLocked(ctx context.Context, target *WebDAVConfig) (RunSumma
 	if err := s.requireSafeDir(false); err != nil {
 		return RunSummary{}, err
 	}
+	var dbConn *sql.DB
+	if s.dbPath != "" {
+		if info, statErr := os.Stat(s.dbPath); statErr == nil && info.Mode().IsRegular() {
+			opened, openErr := store.Open(s.dbPath)
+			if openErr != nil {
+				return RunSummary{}, fmt.Errorf("open control-plane database for backup: %w", openErr)
+			}
+			defer opened.Close()
+			dbConn = opened.DB()
+		}
+	}
 	runOpts := RunOptions{
 		Store:      s.source,
 		OutputDir:  s.dir,
@@ -569,6 +593,7 @@ func (s *Service) runLocked(ctx context.Context, target *WebDAVConfig) (RunSumma
 		Prune:      true,
 		Now:        s.now,
 		KDF:        s.kdf,
+		DB:         dbConn,
 	}
 	if target != nil {
 		runOpts.WebDAV = target

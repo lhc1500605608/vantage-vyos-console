@@ -143,6 +143,7 @@ type Metadata struct {
 	ConfigBytes      int       `json:"configBytes"`
 	FileBytes        int       `json:"fileBytes"`
 	DatabaseIncluded bool      `json:"databaseIncluded"`
+	SchemaVersion    int       `json:"schemaVersion,omitempty"`
 	Payloads         []string  `json:"payloads"`
 }
 
@@ -498,8 +499,21 @@ func metadataFromOpened(opened *openedBackup) Metadata {
 	if container == "" {
 		container = ContainerLegacy
 	}
+	version := opened.Header.Version
+	dbIncluded := false
+	schemaVersion := 0
+	payloads := []string{PayloadTypeRouterConfig}
+	if opened.Archive != nil {
+		version = opened.Archive.FormatVersion
+		dbIncluded = opened.Archive.DatabaseIncluded
+		schemaVersion = opened.Archive.SchemaVersion
+		payloads = make([]string, 0, len(opened.Archive.Payloads))
+		for _, p := range opened.Archive.Payloads {
+			payloads = append(payloads, p.Type)
+		}
+	}
 	return Metadata{
-		Version:          opened.Header.Version,
+		Version:          version,
 		Container:        container,
 		Cipher:           opened.Header.Cipher,
 		KDF:              opened.KDF,
@@ -509,8 +523,9 @@ func metadataFromOpened(opened *openedBackup) Metadata {
 		CreatedAt:        createdAt,
 		ConfigBytes:      len(opened.Config),
 		FileBytes:        opened.FileBytes,
-		DatabaseIncluded: false,
-		Payloads:         []string{PayloadTypeRouterConfig},
+		DatabaseIncluded: dbIncluded,
+		SchemaVersion:    schemaVersion,
+		Payloads:         payloads,
 	}
 }
 

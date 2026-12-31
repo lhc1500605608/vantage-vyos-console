@@ -2,6 +2,7 @@ package backup
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -29,6 +30,9 @@ type RunOptions struct {
 	Rand  io.Reader
 	// KDF overrides default scrypt parameters (tests/library); nil = default.
 	KDF *KDFParams
+	// DB optionally includes a consistent, ephemeral-stripped snapshot of the
+	// Vantage SQLite control-plane database (producing a v2 archive).
+	DB *sql.DB
 	// WebDAV optionally uploads the new archive after the local backup has
 	// been created and recorded. An upload failure is recorded in the manifest
 	// and RunResult.Upload but never removes or invalidates the local backup.
@@ -153,19 +157,22 @@ func runLocked(ctx context.Context, opts RunOptions, dir, prefix string) (RunRes
 		Now:        opts.Now,
 		Rand:       opts.Rand,
 		KDF:        opts.KDF,
+		DB:         opts.DB,
 	})
 	if err != nil {
 		return RunResult{}, fmt.Errorf("create backup: %w; no existing backup was pruned and the manifest was not changed", err)
 	}
 	manifest.Entries = append(manifest.Entries, ManifestEntry{
-		Name:          name,
-		Size:          int64(createResult.FileBytes),
-		CreatedAt:     createResult.CreatedAt.UTC(),
-		Snapshot:      createResult.Snapshot,
-		Fingerprint:   createResult.Fingerprint,
-		Hostname:      createResult.Hostname,
-		FormatVersion: createResult.Version,
-		Container:     createResult.Container,
+		Name:             name,
+		Size:             int64(createResult.FileBytes),
+		CreatedAt:        createResult.CreatedAt.UTC(),
+		Snapshot:         createResult.Snapshot,
+		Fingerprint:      createResult.Fingerprint,
+		Hostname:         createResult.Hostname,
+		FormatVersion:    createResult.Version,
+		Container:        createResult.Container,
+		DatabaseIncluded: createResult.DatabaseIncluded,
+		SchemaVersion:    createResult.SchemaVersion,
 	})
 	pruned := []string{}
 	skipped := []string{}

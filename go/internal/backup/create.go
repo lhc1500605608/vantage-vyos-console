@@ -2,6 +2,7 @@ package backup
 
 import (
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -41,22 +42,28 @@ type CreateOptions struct {
 	// DefaultKDFParams(); values are validated against the same bounds used
 	// when reading backups.
 	KDF *KDFParams
+	// DB, when non-nil for CreateArchive, produces a formatVersion 2 archive
+	// containing both the encrypted router configuration and an encrypted
+	// consistent snapshot of the Vantage SQLite control-plane database.
+	DB *sql.DB
 }
 
 // CreateResult summarizes a created backup. It never contains the
 // configuration plaintext, ciphertext or passphrase. Container is "vngbak"
 // for the legacy envelope and "tar.gz" for the consolidated archive.
 type CreateResult struct {
-	Output      string    `json:"output"`
-	Container   string    `json:"container"`
-	Version     int       `json:"version"`
-	Snapshot    string    `json:"snapshot"`
-	Fingerprint string    `json:"fingerprint"`
-	Hostname    string    `json:"hostname"`
-	CreatedAt   time.Time `json:"createdAt"`
-	ConfigBytes int       `json:"configBytes"`
-	FileBytes   int       `json:"fileBytes"`
-	KDF         KDFParams `json:"kdf"`
+	Output           string    `json:"output"`
+	Container        string    `json:"container"`
+	Version          int       `json:"version"`
+	Snapshot         string    `json:"snapshot"`
+	Fingerprint      string    `json:"fingerprint"`
+	Hostname         string    `json:"hostname"`
+	CreatedAt        time.Time `json:"createdAt"`
+	ConfigBytes      int       `json:"configBytes"`
+	FileBytes        int       `json:"fileBytes"`
+	KDF              KDFParams `json:"kdf"`
+	DatabaseIncluded bool      `json:"databaseIncluded,omitempty"`
+	SchemaVersion    int       `json:"schemaVersion,omitempty"`
 }
 
 // validateCreateOutput validates the output path and returns its cleaned form.

@@ -28,6 +28,7 @@ type BackupInfo struct {
 	Hostname         string    `json:"hostname"`
 	CreatedAt        time.Time `json:"createdAt"`
 	DatabaseIncluded bool      `json:"databaseIncluded"`
+	SchemaVersion    int       `json:"schemaVersion,omitempty"`
 	Payloads         []string  `json:"payloads"`
 }
 
@@ -68,20 +69,25 @@ func InspectFile(path string) (BackupInfo, error) {
 		if err := validateHeaderFields(header); err != nil {
 			return BackupInfo{}, err
 		}
+		payloadTypes := make([]string, 0, len(contents.Manifest.Payloads))
+		for _, p := range contents.Manifest.Payloads {
+			payloadTypes = append(payloadTypes, p.Type)
+		}
 		return BackupInfo{
 			File:             path,
 			Name:             filepath.Base(path),
 			Size:             info.Size(),
 			Container:        ContainerArchive,
-			Version:          ArchiveVersion,
+			Version:          contents.Manifest.FormatVersion,
 			Cipher:           header.Cipher,
 			KDF:              header.KDFParams,
 			Snapshot:         contents.Manifest.Snapshot,
 			Fingerprint:      contents.Manifest.SourceFingerprint,
 			Hostname:         contents.Manifest.Hostname,
 			CreatedAt:        contents.Manifest.CreatedAt.UTC(),
-			DatabaseIncluded: false,
-			Payloads:         []string{PayloadTypeRouterConfig},
+			DatabaseIncluded: contents.Manifest.DatabaseIncluded,
+			SchemaVersion:    contents.Manifest.SchemaVersion,
+			Payloads:         payloadTypes,
 		}, nil
 	}
 	header, _, _, err := parseEnvelope(data)

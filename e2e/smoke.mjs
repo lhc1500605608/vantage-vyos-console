@@ -32,15 +32,20 @@ let ownedServer = null;
 let tempDataDir = null;
 if (!base) {
   const port = Number(process.env.E2E_PORT || 8799);
-  const entry = path.resolve('dist-server/index.cjs');
-  if (!fs.existsSync(entry)) throw new Error('未找到生产构建，请先运行 npm run build，再运行 npm run test:e2e。');
+  const defaultBin = process.platform === 'win32' ? path.resolve('go/bin/vantage-api.exe') : path.resolve('go/bin/vantage-api');
+  const nativeBinary = process.env.VANTAGE_API_BIN ? path.resolve(process.env.VANTAGE_API_BIN) : defaultBin;
+  if (!fs.existsSync(nativeBinary)) {
+    throw new Error(`未找到 Go vantage-api 可执行文件（${nativeBinary}），请先构建 Go 后端或通过 VANTAGE_API_BIN / BASE_URL 指定。`);
+  }
+  if (!fs.existsSync(path.resolve('dist/index.html'))) {
+    throw new Error('未找到前端构建产物 dist/index.html，请先运行 npm run build。');
+  }
   base = `http://127.0.0.1:${port}`;
   const tempRoot = process.env.E2E_TEMP_ROOT ? path.resolve(process.env.E2E_TEMP_ROOT) : os.tmpdir();
   fs.mkdirSync(tempRoot, { recursive: true });
   tempDataDir = fs.mkdtempSync(path.join(tempRoot, 'vantage-e2e-'));
-  const nativeBinary = process.env.VANTAGE_API_BIN ? path.resolve(process.env.VANTAGE_API_BIN) : null;
-  ownedServer = spawn(nativeBinary || process.execPath, nativeBinary ? [] : [entry], {
-    env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', DATA_DIR: tempDataDir, CONFIRM_SECONDS: '90', DEMO_SIMULATION: 'true', INGEST_TOKEN: ingestToken, VANTAGE_DATA_KEY: process.env.E2E_DATA_KEY || 'e2e-only-not-production-master-key-2026', WEBAUTHN_ENABLED: 'true', WEBAUTHN_RP_ID: 'localhost', WEBAUTHN_ORIGINS: `http://localhost:${port}` },
+  ownedServer = spawn(nativeBinary, [], {
+    env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', STATIC_DIR: path.resolve('dist'), DATA_DIR: tempDataDir, CONFIRM_SECONDS: '90', DEMO_SIMULATION: 'true', INGEST_TOKEN: ingestToken, VANTAGE_DATA_KEY: process.env.E2E_DATA_KEY || 'e2e-only-not-production-master-key-2026', WEBAUTHN_ENABLED: 'true', WEBAUTHN_RP_ID: 'localhost', WEBAUTHN_ORIGINS: `http://localhost:${port}` },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let serverLog = '';

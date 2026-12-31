@@ -47,17 +47,19 @@ var (
 // for legacy envelopes; old manifests omit it and are interpreted by suffix.
 // UploadStatus/UploadCode/UploadedAt record the optional WebDAV upload attempt.
 type ManifestEntry struct {
-	Name          string     `json:"name"`
-	Size          int64      `json:"size"`
-	CreatedAt     time.Time  `json:"createdAt"`
-	Snapshot      string     `json:"snapshot"`
-	Fingerprint   string     `json:"fingerprint"`
-	Hostname      string     `json:"hostname"`
-	FormatVersion int        `json:"formatVersion"`
-	Container     string     `json:"container,omitempty"`
-	UploadStatus  string     `json:"uploadStatus,omitempty"`
-	UploadCode    string     `json:"uploadCode,omitempty"`
-	UploadedAt    *time.Time `json:"uploadedAt,omitempty"`
+	Name             string     `json:"name"`
+	Size             int64      `json:"size"`
+	CreatedAt        time.Time  `json:"createdAt"`
+	Snapshot         string     `json:"snapshot"`
+	Fingerprint      string     `json:"fingerprint"`
+	Hostname         string     `json:"hostname"`
+	FormatVersion    int        `json:"formatVersion"`
+	Container        string     `json:"container,omitempty"`
+	DatabaseIncluded bool       `json:"databaseIncluded,omitempty"`
+	SchemaVersion    int        `json:"schemaVersion,omitempty"`
+	UploadStatus     string     `json:"uploadStatus,omitempty"`
+	UploadCode       string     `json:"uploadCode,omitempty"`
+	UploadedAt       *time.Time `json:"uploadedAt,omitempty"`
 }
 
 // Manifest is the schema of .vantage-backup-manifest.json.

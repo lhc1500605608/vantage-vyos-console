@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"vantage/internal/store"
 )
 
 const (
@@ -44,16 +46,18 @@ const (
 	// MaxArchiveManifestBytes bounds the plaintext manifest inside the archive.
 	MaxArchiveManifestBytes = 16 << 10
 	// MaxArchiveBytes bounds a compressed archive file and therefore any
-	// managed backup file. It leaves room for the manifest, tar headers and
-	// gzip framing around the largest allowed legacy envelope.
-	MaxArchiveBytes = MaxBackupBytes + MaxArchiveManifestBytes + 64<<10
+	// managed backup file. It leaves room for the manifest, router config,
+	// optional encrypted control-plane database snapshot, tar headers and gzip
+	// framing.
+	MaxArchiveBytes = MaxBackupBytes + maxDBPayloadBytes + MaxArchiveManifestBytes + 64<<10
 	// MaxManagedBackupBytes is the largest managed backup file (either
 	// container) the service, manifest or download path will accept.
 	MaxManagedBackupBytes = MaxArchiveBytes
 
 	maxArchiveMembers        = 4
-	maxArchiveExpandedBytes  = MaxBackupBytes + MaxArchiveManifestBytes + 16<<10
+	maxArchiveExpandedBytes  = MaxBackupBytes + maxDBPayloadBytes + MaxArchiveManifestBytes + 16<<10
 	archivePayloadsPerV1Arch = 1
+	archivePayloadsPerV2Arch = 2
 )
 
 var errArchiveExpandedLimit = errors.New("backup archive expanded size exceeds the safety limit")
@@ -81,13 +85,15 @@ type ArchiveManifest struct {
 	SourceFingerprint string           `json:"sourceFingerprint"`
 	Encryption        string           `json:"encryption"`
 	DatabaseIncluded  bool             `json:"databaseIncluded"`
+	SchemaVersion     int              `json:"schemaVersion,omitempty"`
 	RestorePolicy     string           `json:"restorePolicy"`
 	Payloads          []ArchivePayload `json:"payloads"`
 }
 
 type archiveContents struct {
-	Manifest ArchiveManifest
-	Payload  []byte
+	Manifest  ArchiveManifest
+	Payload   []byte
+	DBPayload []byte
 }
 
 func isGzipData(data []byte) bool {
@@ -134,25 +140,52 @@ func validateArchiveManifest(m *ArchiveManifest) error {
 	if m.Encryption != ArchiveEncryption {
 		return errors.New("backup archive manifest encryption scheme is unsupported")
 	}
-	if m.RestorePolicy != ArchiveRestorePolicy {
-		return errors.New("backup archive manifest restore policy is unsupported")
-	}
-	if m.DatabaseIncluded {
-		return errors.New("backup archive claims a Vantage database payload, which this build does not support or restore")
-	}
-	if len(m.Payloads) != archivePayloadsPerV1Arch {
-		return errors.New("backup archive manifest payload set is unsupported")
+	if m.FormatVersion == ArchiveVersion {
+		if m.RestorePolicy != ArchiveRestorePolicy {
+			return errors.New("backup archive manifest restore policy is unsupported")
+		}
+		if m.DatabaseIncluded {
+			return errors.New("backup archive v1 cannot claim a Vantage database payload")
+		}
+		if len(m.Payloads) != archivePayloadsPerV1Arch {
+			return errors.New("backup archive manifest payload set is unsupported")
+		}
+	} else if m.FormatVersion == ArchiveVersionV2 {
+		if m.RestorePolicy != ArchiveRestorePolicyControlPlane {
+			return errors.New("backup archive manifest restore policy is unsupported")
+		}
+		if !m.DatabaseIncluded {
+			return errors.New("backup archive v2 must include the Vantage database payload")
+		}
+		if m.SchemaVersion <= 0 || m.SchemaVersion > store.CurrentSchemaVersion {
+			return fmt.Errorf("backup archive database schema version %d is unsupported (max %d)", m.SchemaVersion, store.CurrentSchemaVersion)
+		}
+		if len(m.Payloads) != archivePayloadsPerV2Arch {
+			return errors.New("backup archive v2 manifest payload set is unsupported")
+		}
 	}
 	seen := map[string]bool{}
 	for _, p := range m.Payloads {
-		if p.Type != PayloadTypeRouterConfig || p.Name != ArchiveConfigPayloadName {
+		switch p.Type {
+		case PayloadTypeRouterConfig:
+			if p.Name != ArchiveConfigPayloadName {
+				return errors.New("backup archive router-config payload name is invalid")
+			}
+			if p.Size <= 0 || p.Size > int64(MaxBackupBytes) {
+				return errors.New("backup archive payload size is invalid")
+			}
+		case PayloadTypeControlPlaneDB:
+			if m.FormatVersion != ArchiveVersionV2 || p.Name != ArchiveDBPayloadName {
+				return errors.New("backup archive contains an unsupported database payload")
+			}
+			if p.Size <= 0 || p.Size > int64(maxDBPayloadBytes) {
+				return errors.New("backup archive database payload size is invalid")
+			}
+		default:
 			return errors.New("backup archive contains an unsupported payload type")
 		}
 		if !p.Encrypted {
 			return errors.New("backup archive payload must be encrypted")
-		}
-		if p.Size <= 0 || p.Size > int64(MaxBackupBytes) {
-			return errors.New("backup archive payload size is invalid")
 		}
 		if !ValidFingerprint(p.SHA256) {
 			return errors.New("backup archive payload checksum is invalid")
@@ -161,6 +194,12 @@ func validateArchiveManifest(m *ArchiveManifest) error {
 			return errors.New("backup archive manifest lists a duplicate payload")
 		}
 		seen[p.Name] = true
+	}
+	if !seen[ArchiveConfigPayloadName] {
+		return errors.New("backup archive manifest is missing router-config payload")
+	}
+	if m.FormatVersion == ArchiveVersionV2 && !seen[ArchiveDBPayloadName] {
+		return errors.New("backup archive v2 manifest is missing vantage-db payload")
 	}
 	return nil
 }
@@ -179,8 +218,8 @@ func decodeArchiveManifest(raw []byte) (ArchiveManifest, error) {
 	if err := dec.Decode(&trailing); err != io.EOF {
 		return ArchiveManifest{}, errors.New("backup archive manifest has trailing data")
 	}
-	if manifest.FormatVersion != ArchiveVersion {
-		return ArchiveManifest{}, fmt.Errorf("unsupported backup archive version %d (this build supports version %d)", manifest.FormatVersion, ArchiveVersion)
+	if manifest.FormatVersion != ArchiveVersion && manifest.FormatVersion != ArchiveVersionV2 {
+		return ArchiveManifest{}, fmt.Errorf("unsupported backup archive version %d (this build supports versions %d and %d)", manifest.FormatVersion, ArchiveVersion, ArchiveVersionV2)
 	}
 	if err := validateArchiveManifest(&manifest); err != nil {
 		return ArchiveManifest{}, err
@@ -277,18 +316,24 @@ func parseArchiveData(data []byte) (*archiveContents, error) {
 			}
 			contents.Manifest = manifest
 			haveManifest = true
-		case ArchiveConfigPayloadName:
+		case ArchiveConfigPayloadName, ArchiveDBPayloadName:
 			if !haveManifest {
 				return nil, errors.New("backup archive payload appears before the manifest")
 			}
-			p := contents.Manifest.Payloads[0]
-			if p.Name != ArchiveConfigPayloadName || p.Type != PayloadTypeRouterConfig {
+			var declared *ArchivePayload
+			for i := range contents.Manifest.Payloads {
+				if contents.Manifest.Payloads[i].Name == hdr.Name {
+					declared = &contents.Manifest.Payloads[i]
+					break
+				}
+			}
+			if declared == nil {
 				return nil, errors.New("backup archive manifest does not declare this payload")
 			}
-			if seenPayload[p.Name] {
+			if seenPayload[declared.Name] {
 				return nil, errors.New("backup archive contains a duplicate payload")
 			}
-			if hdr.Size != p.Size {
+			if hdr.Size != declared.Size {
 				return nil, errors.New("backup archive payload size does not match the manifest")
 			}
 			payload := make([]byte, hdr.Size)
@@ -296,11 +341,15 @@ func parseArchiveData(data []byte) (*archiveContents, error) {
 				return nil, errors.New("backup archive payload is truncated")
 			}
 			sum := sha256.Sum256(payload)
-			if hex.EncodeToString(sum[:]) != p.SHA256 {
+			if hex.EncodeToString(sum[:]) != declared.SHA256 {
 				return nil, errors.New("backup archive payload checksum mismatch")
 			}
-			contents.Payload = payload
-			seenPayload[p.Name] = true
+			if hdr.Name == ArchiveConfigPayloadName {
+				contents.Payload = payload
+			} else {
+				contents.DBPayload = payload
+			}
+			seenPayload[declared.Name] = true
 		default:
 			// The allowlist means path traversal, absolute names, symlink or
 			// device names and unknown payloads can never be extracted.
@@ -373,6 +422,14 @@ func openArchiveData(data, passphrase []byte) (*openedBackup, error) {
 		zeroBytes(opened.Config)
 		return nil, err
 	}
+	if contents.Manifest.DatabaseIncluded {
+		plainDB, _, dbErr := decryptControlPlaneDB(contents.DBPayload, passphrase, &contents.Manifest)
+		if dbErr != nil {
+			zeroBytes(opened.Config)
+			return nil, dbErr
+		}
+		zeroBytes(plainDB)
+	}
 	manifest := contents.Manifest
 	opened.Container = ContainerArchive
 	opened.Archive = &manifest
@@ -402,11 +459,12 @@ func writeTarMember(tw *tar.Writer, name string, data []byte, modTime time.Time)
 // gzip-compressed tar with a bounded plaintext manifest. The only payload is
 // ciphertext; the Vantage SQLite database, VANTAGE_DATA_KEY and audit data are
 // not included (the manifest records databaseIncluded=false).
-func buildArchive(legacyData []byte, result CreateResult) ([]byte, error) {
+func buildArchive(legacyData []byte, result CreateResult, dbEnvelope []byte, schemaVersion int) ([]byte, error) {
 	if len(legacyData) == 0 || len(legacyData) > MaxBackupBytes {
 		return nil, errors.New("router-config payload is empty or exceeds the safety limit")
 	}
 	sum := sha256.Sum256(legacyData)
+	includeDB := len(dbEnvelope) > 0
 	manifest := ArchiveManifest{
 		Kind:              ArchiveKind,
 		FormatVersion:     ArchiveVersion,
@@ -425,6 +483,20 @@ func buildArchive(legacyData []byte, result CreateResult) ([]byte, error) {
 			Encrypted: true,
 		}},
 	}
+	if includeDB {
+		dbSum := sha256.Sum256(dbEnvelope)
+		manifest.FormatVersion = ArchiveVersionV2
+		manifest.DatabaseIncluded = true
+		manifest.SchemaVersion = schemaVersion
+		manifest.RestorePolicy = ArchiveRestorePolicyControlPlane
+		manifest.Payloads = append(manifest.Payloads, ArchivePayload{
+			Name:      ArchiveDBPayloadName,
+			Type:      PayloadTypeControlPlaneDB,
+			Size:      int64(len(dbEnvelope)),
+			SHA256:    hex.EncodeToString(dbSum[:]),
+			Encrypted: true,
+		})
+	}
 	manifestJSON, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
 		return nil, fmt.Errorf("encode backup archive manifest: %w", err)
@@ -441,6 +513,11 @@ func buildArchive(legacyData []byte, result CreateResult) ([]byte, error) {
 	if err := writeTarMember(tw, ArchiveConfigPayloadName, legacyData, result.CreatedAt); err != nil {
 		return nil, fmt.Errorf("write backup archive payload: %w", err)
 	}
+	if includeDB {
+		if err := writeTarMember(tw, ArchiveDBPayloadName, dbEnvelope, result.CreatedAt); err != nil {
+			return nil, fmt.Errorf("write backup archive db payload: %w", err)
+		}
+	}
 	if err := tw.Close(); err != nil {
 		return nil, fmt.Errorf("finish backup archive tar: %w", err)
 	}
@@ -453,10 +530,9 @@ func buildArchive(legacyData []byte, result CreateResult) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// CreateArchive encrypts one native VyOS configuration snapshot into the
-// consolidated .tar.gz archive format. Output must end with ".tar.gz". The
-// archive contains a bounded manifest and the encrypted router-config payload
-// only; no plaintext configuration, credential or passphrase is written.
+// CreateArchive encrypts one native VyOS configuration snapshot (and, when
+// opts.DB is set, a verified consistent SQLite snapshot of the Vantage
+// control-plane database) into the consolidated .tar.gz archive format.
 func CreateArchive(ctx context.Context, opts CreateOptions) (CreateResult, error) {
 	output, err := validateCreateOutput(opts)
 	if err != nil {
@@ -469,7 +545,21 @@ func CreateArchive(ctx context.Context, opts CreateOptions) (CreateResult, error
 	if err != nil {
 		return CreateResult{}, err
 	}
-	archiveData, err := buildArchive(legacyData, result)
+	var dbEnvelope []byte
+	var schemaVersion int
+	if opts.DB != nil {
+		dbBytes, ver, snapErr := snapshotControlPlaneDB(ctx, opts.DB)
+		if snapErr != nil {
+			return CreateResult{}, snapErr
+		}
+		defer zeroBytes(dbBytes)
+		dbEnvelope, err = encryptControlPlaneDB(opts, result, dbBytes, ver)
+		if err != nil {
+			return CreateResult{}, err
+		}
+		schemaVersion = ver
+	}
+	archiveData, err := buildArchive(legacyData, result, dbEnvelope, schemaVersion)
 	if err != nil {
 		return CreateResult{}, err
 	}
@@ -479,6 +569,12 @@ func CreateArchive(ctx context.Context, opts CreateOptions) (CreateResult, error
 	result.Output = output
 	result.Container = ContainerArchive
 	result.FileBytes = len(archiveData)
-	result.Version = ArchiveVersion
+	if len(dbEnvelope) > 0 {
+		result.Version = ArchiveVersionV2
+		result.DatabaseIncluded = true
+		result.SchemaVersion = schemaVersion
+	} else {
+		result.Version = ArchiveVersion
+	}
 	return result, nil
 }

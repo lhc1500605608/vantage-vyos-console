@@ -22,6 +22,7 @@ func loadGuardBackupService(store backup.SnapshotSource, env func(string) string
 	if dir == "" {
 		dir = defaultBackupDir
 	}
+	dbPath := strings.TrimSpace(env("VANTAGE_BACKUP_DB_PATH"))
 	keep := backup.DefaultServiceKeep
 	if raw := strings.TrimSpace(env("VANTAGE_BACKUP_KEEP")); raw != "" {
 		parsed, err := strconv.Atoi(raw)
@@ -70,6 +71,7 @@ func loadGuardBackupService(store backup.SnapshotSource, env func(string) string
 		Passphrase: passphrase,
 		Source:     store,
 		WebDAV:     webdav,
+		DBPath:     dbPath,
 	})
 	for i := range passphrase {
 		passphrase[i] = 0
