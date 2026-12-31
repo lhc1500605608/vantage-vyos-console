@@ -14,6 +14,7 @@ func (s *Server) registerCoreRoutes() {
 	s.registerAuthRoutes()
 	s.registerAdminRoutes()
 	s.registerOIDCRoutes()
+	s.registerClientMetadataRoutes()
 }
 
 func (s *Server) registerAdminRoutes() {

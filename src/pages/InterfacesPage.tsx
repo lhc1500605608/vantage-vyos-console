@@ -4,7 +4,6 @@ import {
   ArrowDown,
   ArrowUp,
   Cable,
-  Info,
   Link2,
   Lock,
   Network,
@@ -408,8 +407,6 @@ export function InterfacesPage() {
   }
   const errorsKnown = interfaces.some((iface) => iface.rxErrors !== null && iface.rxErrors !== undefined || iface.txErrors !== null && iface.txErrors !== undefined);
   const errorTotal = interfaces.reduce((sum, iface) => sum + (iface.rxErrors ?? 0) + (iface.txErrors ?? 0), 0);
-  const liveModel = interfaces.some((iface) => typeof iface.origin === 'string');
-  const demoModel = interfaces.some((iface) => iface.origin === 'demo') && !interfaces.some((iface) => typeof iface.origin === 'string' && iface.origin !== 'demo');
 
   return (
     <div className="page interfaces-page">
@@ -441,17 +438,6 @@ export function InterfacesPage() {
 
       {data && (
         <>
-          {liveModel && (
-            <div className="iface-source-note" role="note">
-              <Info size={14} aria-hidden="true" />
-              <span>
-                {demoModel
-                  ? '演示数据，不代表真实设备。'
-                  : '配置来自 VyOS，状态与流量来自实时观测；无数据时显示“未知”。'}
-              </span>
-            </div>
-          )}
-
           <section className="sec-strip" aria-label="接口汇总">
             <span className="sec-stat">
               <span>接口总数</span>

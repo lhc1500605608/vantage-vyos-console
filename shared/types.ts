@@ -718,6 +718,39 @@ export interface ClientData<T = ClientDevice> {
   collectedAt?: number | null;
 }
 
+/**
+ * Operator-maintained labels for a discovered client. Persisted independently of the client
+ * inventory so a label survives while the device is offline or temporarily missing.
+ */
+export interface ClientMetadata {
+  clientId: string;
+  group: string;
+  note: string;
+  updatedAt: number;
+}
+
+/** GET /api/clients/metadata payload. Items are ordered by canonical client id. */
+export interface ClientMetadataList {
+  items: ClientMetadata[];
+}
+
+/** POST /api/clients/metadata payload. */
+export interface ClientMetadataPayload {
+  clientId: string;
+  group: string;
+  note: string;
+}
+
+/**
+ * Response for metadata save and clear requests. A save with content returns `item`; clearing
+ * both fields (or DELETE) returns `cleared: true` without an item.
+ */
+export interface ClientMetadataSaveResponse {
+  ok: boolean;
+  cleared?: boolean;
+  item?: ClientMetadata;
+}
+
 // ── DHCP / DNS ──────────────────────────────────────────────────────────────
 
 export interface DhcpPool {
@@ -2031,20 +2064,36 @@ export interface BackupWebDAVConfigView {
   target?: string;
   usernameConfigured: boolean;
   passwordConfigured: boolean;
+  /** Optional pinned leaf-certificate SHA-256 fingerprint (64 lowercase hex); not secret. */
+  tlsPin?: string;
+  tlsPinConfigured: boolean;
   /** False when stored config cannot be read or no data key is configured. */
   available: boolean;
   /** False when VANTAGE_DATA_KEY is absent and credentials cannot be encrypted. */
   encryptionAvailable: boolean;
 }
 
-/** Full PUT body; blank URL/username/password keep existing values and clear flags remove credentials. */
+/** Full PUT body; blank URL/username/password/tlsPin keep existing values and clear flags remove fields. */
 export interface BackupWebDAVConfigInput {
   enabled: boolean;
   url: string;
   username: string;
   password: string;
+  tlsPin?: string;
   clearUsername?: boolean;
   clearPassword?: boolean;
+  clearPin?: boolean;
+}
+
+/** Presented leaf certificate returned by POST /api/backups/webdav/probe-cert (no HTTP request/credentials). */
+export interface BackupWebDAVCertificate {
+  subject: string;
+  issuer: string;
+  notBefore: string;
+  notAfter: string;
+  /** SHA-256 of the leaf certificate DER as 64 lowercase hex characters. */
+  sha256: string;
+  sans: string[];
 }
 
 export interface BackupUploadView {

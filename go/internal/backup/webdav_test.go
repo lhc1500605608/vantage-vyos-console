@@ -353,8 +353,8 @@ func TestWebDAVUploadFailuresAndNoSecretLeak(t *testing.T) {
 		err := cfg.uploadArchive(context.Background(), path, name)
 		assertNoLeak(t, err)
 		var werr *WebDAVError
-		if !errors.As(err, &werr) || werr.Code != UploadCodeNetwork {
-			t.Fatalf("error = %v, want code %s", err, UploadCodeNetwork)
+		if !errors.As(err, &werr) || werr.Code != UploadCodeTLS {
+			t.Fatalf("error = %v, want code %s", err, UploadCodeTLS)
 		}
 	})
 

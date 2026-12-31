@@ -184,6 +184,22 @@ function backupErrorNotice(error: unknown, action: ActionKind): ActionNotice {
   }
 }
 
+const UPLOAD_CODE_LABELS: Record<string, string> = {
+  WEBDAV_TLS: 'TLS 校验失败',
+  WEBDAV_TLS_PIN: '证书指纹不匹配',
+  WEBDAV_AUTH: '认证或权限失败',
+  WEBDAV_TIMEOUT: '上传超时',
+  WEBDAV_NETWORK: '网络错误',
+  WEBDAV_REDIRECT: '重定向被拒绝',
+  WEBDAV_CONFIG: '配置错误',
+};
+
+function uploadCodeDisplay(code: string | undefined): string {
+  if (!code) return '未知错误';
+  const label = UPLOAD_CODE_LABELS[code];
+  return label ? `${label}（${code}）` : code;
+}
+
 function operationMeta(operation: BackupLastOperation): { kindLabel: string; code: string; codeLabel: string; tone: string } {
   const kindLabel = operation.kind === 'run' ? '最近备份' : operation.kind === 'verify' ? '最近校验' : `最近操作（${operation.kind || '未知'}）`;
   const code = operation.code || (operation.ok ? 'OK' : 'FAILED');
@@ -208,7 +224,7 @@ function operationDetail(operation: BackupLastOperation): string {
     if (operation.pruned !== undefined && operation.pruned !== null) parts.push(`清理 ${operation.pruned} 份`);
     if (operation.skipped !== undefined && operation.skipped !== null) parts.push(`跳过 ${operation.skipped} 份`);
     if (operation.uploadStatus === 'ok') parts.push('WebDAV 上传成功');
-    else if (operation.uploadStatus === 'failed') parts.push(`WebDAV 上传失败${operation.uploadCode ? `（${operation.uploadCode}）` : ''}`);
+    else if (operation.uploadStatus === 'failed') parts.push(`WebDAV 上传失败${operation.uploadCode ? `（${uploadCodeDisplay(operation.uploadCode)}）` : ''}`);
   } else if (operation.kind === 'verify') {
     if (operation.verified !== undefined && operation.verified !== null) parts.push(`通过 ${operation.verified} 份`);
     if (operation.failed !== undefined && operation.failed !== null) parts.push(`失败 ${operation.failed} 份`);
@@ -343,14 +359,14 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
       const uploadNote = result.uploadStatus === 'ok'
         ? `；已上传 WebDAV（${result.uploadTarget || '已配置目标'}）`
         : uploadFailed
-          ? `；WebDAV 上传失败（${result.uploadCode || '未知错误'}），本地归档已保留`
+          ? `；WebDAV 上传失败（${uploadCodeDisplay(result.uploadCode)}），本地归档已保留`
           : '';
       setActionNotice({
         tone: uploadFailed ? 'warning' : 'success',
         title: uploadFailed ? '本地归档已创建，WebDAV 上传失败' : '加密备份归档已创建',
         message: `已生成 ${result.name}（${formatBytes(result.size)}，${result.container || 'tar.gz'}），快照 ${result.snapshot || '未记录'}；保留 ${result.kept} 份（策略 ${result.retention} 份），清理 ${result.pruned} 份，跳过 ${result.skipped} 份${uploadNote}。`,
       });
-      if (uploadFailed) toast.warning(`本地归档 ${result.name} 已保留；WebDAV 上传失败（${result.uploadCode || '未知错误'}）。`, 'WebDAV 上传失败');
+      if (uploadFailed) toast.warning(`本地归档 ${result.name} 已保留；WebDAV 上传失败（${uploadCodeDisplay(result.uploadCode)}）。`, 'WebDAV 上传失败');
       else toast.success(`已创建 ${result.name}：保留 ${result.kept} 份，清理 ${result.pruned} 份${result.uploadStatus === 'ok' ? '，已上传 WebDAV' : ''}。`, '加密备份归档完成');
       await fetchStatus(true);
     } catch (err) {
@@ -533,6 +549,7 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
                         {webdavConfig?.configured && (
                           <em className="backup-fact-note">
                             Web 配置{webdavConfig.enabled ? '' : '已停用'} · {webdavConfig.usernameConfigured ? '用户名已配置' : '无认证'}
+                            {webdavConfig.tlsPinConfigured ? ' · 证书已固定' : ''}
                           </em>
                         )}
                       </>
@@ -546,7 +563,7 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
                   {status.lastUpload
                     ? (
                       <>
-                        {status.lastUpload.status === 'ok' ? '成功' : `失败（${status.lastUpload.code || '未知错误'}）`}
+                        {status.lastUpload.status === 'ok' ? '成功' : `失败（${uploadCodeDisplay(status.lastUpload.code)}）`}
                         <em className="backup-fact-note">
                           {formatLocalTime(status.lastUpload.at)} · <span className="mono">{shortenMiddle(status.lastUpload.name, 28)}</span>
                         </em>
@@ -703,7 +720,7 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
                               </Badge>
                               {entry.uploadStatus === 'ok' && <em className="backup-fact-note">WebDAV 已上传</em>}
                               {entry.uploadStatus === 'failed' && (
-                                <em className="backup-fact-note">WebDAV 失败{entry.uploadCode ? `（${entry.uploadCode}）` : ''}</em>
+                                <em className="backup-fact-note">WebDAV 失败{entry.uploadCode ? `（${uploadCodeDisplay(entry.uploadCode)}）` : ''}</em>
                               )}
                             </div>
                           </td>

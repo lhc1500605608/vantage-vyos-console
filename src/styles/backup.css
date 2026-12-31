@@ -499,6 +499,67 @@
   font-size: 11.5px;
 }
 
+.backup-dialog .field-label em.backup-dialog-pin-state {
+  margin-left: 6px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.backup-dialog-pin-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.backup-dialog-pin-row .input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.backup-dialog-probe-button {
+  flex-shrink: 0;
+}
+
+.backup-dialog-cert {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  margin-top: 2px;
+  padding: 8px 10px;
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+}
+
+.backup-dialog-cert > div {
+  display: grid;
+  grid-template-columns: 58px minmax(0, 1fr);
+  gap: 8px;
+  align-items: start;
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+
+.backup-dialog-cert span {
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.backup-dialog-cert strong,
+.backup-dialog-cert code {
+  min-width: 0;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--ink-soft);
+  overflow-wrap: anywhere;
+}
+
+.backup-dialog-cert code {
+  font-family: var(--font-mono);
+}
+
 .backup-dialog-form .field-hint {
   font-size: 10.5px;
 }
@@ -543,6 +604,15 @@
 @media (max-width: 560px) {
   .backup-dialog-credentials {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .backup-dialog-pin-row {
+    flex-wrap: wrap;
+  }
+
+  .backup-dialog-probe-button {
+    flex: 1 1 auto;
+    justify-content: center;
   }
 }
 

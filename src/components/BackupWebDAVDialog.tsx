@@ -1,16 +1,21 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Cloud, Trash2 } from 'lucide-react';
+import { Cloud, ShieldCheck, Trash2 } from 'lucide-react';
 import { api, errorMessage } from '../api';
 import { useToast } from '../context/ToastContext';
 import { cx } from '../lib/format';
 import { Modal, Notice, Spinner, Switch } from './ui';
-import type { BackupWebDAVConfigInput, BackupWebDAVConfigView } from '../../shared/types';
+import type { BackupWebDAVCertificate, BackupWebDAVConfigInput, BackupWebDAVConfigView } from '../../shared/types';
 
 interface BackupWebDAVDialogProps {
   open: boolean;
   onClose: () => void;
   initialConfig: BackupWebDAVConfigView | null;
   onChanged: (view: BackupWebDAVConfigView) => void;
+}
+
+function formatCertificateTime(value: string): string {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString();
 }
 
 export function BackupWebDAVDialog({ open, onClose, initialConfig, onChanged }: BackupWebDAVDialogProps) {
@@ -23,6 +28,11 @@ export function BackupWebDAVDialog({ open, onClose, initialConfig, onChanged }: 
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [clearCredentials, setClearCredentials] = useState(false);
+  const [tlsPin, setTlsPin] = useState('');
+  const [clearPin, setClearPin] = useState(false);
+  const [probing, setProbing] = useState(false);
+  const [probeResult, setProbeResult] = useState<BackupWebDAVCertificate | null>(null);
+  const [probeError, setProbeError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
@@ -37,6 +47,11 @@ export function BackupWebDAVDialog({ open, onClose, initialConfig, onChanged }: 
     setUsername('');
     setPassword('');
     setClearCredentials(false);
+    setTlsPin(initialConfig?.tlsPin ?? '');
+    setClearPin(false);
+    setProbing(false);
+    setProbeResult(null);
+    setProbeError(null);
     setError(null);
     setLoadError(null);
     setConfirmRemove(false);
@@ -46,6 +61,7 @@ export function BackupWebDAVDialog({ open, onClose, initialConfig, onChanged }: 
         if (cancelled) return;
         setView(next);
         setEnabled(next.enabled);
+        setTlsPin(next.tlsPin ?? '');
         onChanged(next);
       })
       .catch((loadFailure) => {
@@ -65,13 +81,42 @@ export function BackupWebDAVDialog({ open, onClose, initialConfig, onChanged }: 
   const configured = Boolean(view?.configured);
   const encryptionAvailable = Boolean(view?.encryptionAvailable);
   const available = Boolean(view?.available);
+  const tlsPinConfigured = Boolean(view?.tlsPinConfigured);
   const busy = saving || removing;
-  const formDisabled = loading || busy || Boolean(loadError) || !encryptionAvailable;
+  const formDisabled = loading || busy || probing || Boolean(loadError) || !encryptionAvailable;
   const canRemove = configured && !loading && !busy && !loadError;
+  const canProbe = !loading && !busy && !probing && !loadError;
 
   const resetFeedback = () => {
     setError(null);
     setConfirmRemove(false);
+  };
+
+  const handleProbe = async () => {
+    if (!canProbe) return;
+    const probeUrl = url.trim();
+    if (probeUrl === '' && !configured) {
+      setProbeError('请填写 WebDAV 目录地址。');
+      return;
+    }
+    setProbing(true);
+    setProbeError(null);
+    setError(null);
+    setConfirmRemove(false);
+    try {
+      const cert = await api<BackupWebDAVCertificate>('/backups/webdav/probe-cert', {
+        method: 'POST',
+        body: { url: probeUrl },
+      });
+      setProbeResult(cert);
+      setTlsPin(cert.sha256);
+      setClearPin(false);
+    } catch (probeFailure) {
+      setProbeResult(null);
+      setProbeError(errorMessage(probeFailure));
+    } finally {
+      setProbing(false);
+    }
   };
 
   const handleSave = async (event: FormEvent) => {
@@ -93,8 +138,10 @@ export function BackupWebDAVDialog({ open, onClose, initialConfig, onChanged }: 
       url: trimmedUrl,
       username: trimmedUsername,
       password: nextPassword,
+      tlsPin: clearPin ? '' : tlsPin.trim(),
       clearUsername: clearCredentials,
       clearPassword: clearCredentials,
+      clearPin,
     };
     setSaving(true);
     setError(null);
@@ -179,6 +226,8 @@ export function BackupWebDAVDialog({ open, onClose, initialConfig, onChanged }: 
                 {view.usernameConfigured ? '用户名已配置' : '无用户名'}
                 {' · '}
                 {view.passwordConfigured ? '密码已配置' : '无密码'}
+                {' · '}
+                {view.tlsPinConfigured ? '证书指纹已固定' : '未固定证书指纹'}
               </em>
             )}
           </div>
@@ -278,6 +327,67 @@ export function BackupWebDAVDialog({ open, onClose, initialConfig, onChanged }: 
               <span>清除已保存的用户名和密码</span>
             </label>
           )}
+          <div className="field">
+            <span className="field-label">
+              证书指纹（SHA-256）
+              {tlsPinConfigured && <em className="backup-dialog-pin-state">已配置</em>}
+            </span>
+            <div className="backup-dialog-pin-row">
+              <input
+                className="input mono"
+                value={clearPin ? '' : tlsPin}
+                onChange={(event) => {
+                  setTlsPin(event.target.value);
+                  setProbeResult(null);
+                  setProbeError(null);
+                  resetFeedback();
+                }}
+                placeholder={tlsPinConfigured ? '已保存，留空保留' : '可选；点击读取证书自动填入'}
+                maxLength={64}
+                disabled={formDisabled || clearPin}
+                spellCheck={false}
+                autoComplete="off"
+                autoCapitalize="none"
+              />
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm backup-dialog-probe-button"
+                onClick={() => void handleProbe()}
+                disabled={!canProbe}
+                title="读取服务器当前叶子证书（不发送凭据）"
+              >
+                {probing ? <Spinner size={14} /> : <ShieldCheck size={14} aria-hidden="true" />}
+                {probing ? '读取中…' : '读取证书'}
+              </button>
+            </div>
+            <span className="field-hint">留空使用系统 CA 校验；固定指纹仅信任该叶子证书。</span>
+            {tlsPinConfigured && (
+              <label className="backup-dialog-check">
+                <input
+                  type="checkbox"
+                  checked={clearPin}
+                  onChange={(event) => {
+                    setClearPin(event.target.checked);
+                    resetFeedback();
+                  }}
+                  disabled={formDisabled}
+                />
+                <span>清除已保存的证书指纹</span>
+              </label>
+            )}
+            {probeError && <Notice tone="warning" compact>{probeError}</Notice>}
+            {probeResult && (
+              <div className="backup-dialog-cert" data-backup-cert-pin={probeResult.sha256}>
+                <div><span>主体</span><strong>{probeResult.subject || '—'}</strong></div>
+                <div><span>颁发者</span><strong>{probeResult.issuer || '—'}</strong></div>
+                <div><span>SHA-256</span><code className="mono">{probeResult.sha256}</code></div>
+                <div><span>有效期至</span><strong>{formatCertificateTime(probeResult.notAfter)}</strong></div>
+                {probeResult.sans.length > 0 && (
+                  <div><span>SAN</span><strong className="mono">{probeResult.sans.join(', ')}</strong></div>
+                )}
+              </div>
+            )}
+          </div>
           {error && <Notice tone="danger" compact>{error}</Notice>}
         </form>
       </div>

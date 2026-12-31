@@ -2,6 +2,7 @@ package backupconfig
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -304,5 +305,167 @@ func TestConfigLoopbackHTTPAndAnonymousAllowed(t *testing.T) {
 	target, configured, err := svc.Target()
 	if err != nil || !configured || target == nil || target.DirectoryURL() != "http://127.0.0.1:8080/dav/files/" || target.Username() != "" {
 		t.Fatalf("loopback/anonymous target = %v configured=%v err=%v", target, configured, err)
+	}
+}
+
+func TestConfigTLSPinKeepClearAndValidation(t *testing.T) {
+	svc, st := newTestService(t, testKey(0x77))
+	if _, err := svc.StoredURL(); !errors.Is(err, ErrNotConfigured) {
+		t.Fatalf("StoredURL without config = %v, want ErrNotConfigured", err)
+	}
+	pinA := strings.Repeat("ab", 32)
+	pinB := strings.Repeat("cd", 32)
+	saved, err := svc.Save(Input{
+		Enabled: true, URL: "https://dav.example.com/private-dav-path/", Username: "alice", Password: "secret-text",
+		TLSPin: pinA,
+	})
+	if err != nil {
+		t.Fatalf("Save with pin: %v", err)
+	}
+	if !saved.TLSPinConfigured || saved.TLSPin != pinA || !saved.Configured || saved.Target != "https://dav.example.com" {
+		t.Fatalf("saved pinned view: %+v", saved)
+	}
+	if rawView, _ := json.Marshal(saved); strings.Contains(string(rawView), "private-dav-path") || strings.Contains(string(rawView), "secret-text") {
+		t.Fatalf("view leaked secret/path: %s", rawView)
+	}
+	var dbPin, dbPassEnc string
+	if err := st.DB().QueryRow(`SELECT tls_pin, password_enc FROM backup_webdav_config WHERE id = 1`).Scan(&dbPin, &dbPassEnc); err != nil {
+		t.Fatalf("read pin row: %v", err)
+	}
+	if dbPin != pinA {
+		t.Fatalf("stored tls_pin = %q, want %q", dbPin, pinA)
+	}
+	if !auth.IsEncryptedSecret(dbPassEnc) || strings.Contains(dbPassEnc, "secret-text") {
+		t.Fatalf("password must remain encrypted with pin configured: %q", dbPassEnc)
+	}
+	target, configured, err := svc.Target()
+	if err != nil || !configured || target == nil || target.TLSPin() != pinA {
+		t.Fatalf("pinned Target = %v configured=%v err=%v", target, configured, err)
+	}
+
+	// Blank pin keeps the stored fingerprint across unrelated edits.
+	kept, err := svc.Save(Input{Enabled: true, Password: "changed-password"})
+	if err != nil || !kept.TLSPinConfigured || kept.TLSPin != pinA {
+		t.Fatalf("kept pin view: %+v err=%v", kept, err)
+	}
+	if target, _, err := svc.Target(); err != nil || target == nil || target.TLSPin() != pinA {
+		t.Fatalf("kept pin Target = %v err=%v", target, err)
+	}
+
+	// A new pin replaces the old one.
+	changed, err := svc.Save(Input{Enabled: true, TLSPin: pinB})
+	if err != nil || !changed.TLSPinConfigured || changed.TLSPin != pinB {
+		t.Fatalf("changed pin view: %+v err=%v", changed, err)
+	}
+	if target, _, err := svc.Target(); err != nil || target == nil || target.TLSPin() != pinB {
+		t.Fatalf("changed pin Target = %v err=%v", target, err)
+	}
+
+	// Invalid pins and conflicting clear+set never mutate the stored row.
+	for name, input := range map[string]Input{
+		"uppercase":         {Enabled: true, TLSPin: strings.ToUpper(pinA)},
+		"short":             {Enabled: true, TLSPin: strings.Repeat("a", 63)},
+		"non-hex":           {Enabled: true, TLSPin: strings.Repeat("z", 64)},
+		"colon-separated":   {Enabled: true, TLSPin: strings.Repeat("ab:", 21) + "a"},
+		"clear and replace": {Enabled: true, TLSPin: pinA, ClearPin: true},
+	} {
+		_, err := svc.Save(input)
+		var invalid *ValidationError
+		if !errors.As(err, &invalid) || invalid.Field != "tlsPin" {
+			t.Fatalf("%s: pin Save error = %v, want tlsPin ValidationError", name, err)
+		}
+		if err := st.DB().QueryRow(`SELECT tls_pin FROM backup_webdav_config WHERE id = 1`).Scan(&dbPin); err != nil || dbPin != pinB {
+			t.Fatalf("%s: invalid save mutated pin to %q (err=%v)", name, dbPin, err)
+		}
+	}
+
+	// Stored URL helper is available for the probe and never redacted.
+	storedURL, err := svc.StoredURL()
+	if err != nil || storedURL != "https://dav.example.com/private-dav-path/" {
+		t.Fatalf("StoredURL = %q err=%v", storedURL, err)
+	}
+
+	// The public pin stays visible even when credentials cannot be decrypted.
+	noKey, err := New(st.DB(), nil)
+	if err != nil {
+		t.Fatalf("New without key: %v", err)
+	}
+	noKeyView, err := noKey.Get()
+	if err != nil || !noKeyView.TLSPinConfigured || noKeyView.TLSPin != pinB || noKeyView.Available || noKeyView.EncryptionAvailable {
+		t.Fatalf("no-key pinned view: %+v err=%v", noKeyView, err)
+	}
+	if _, err := noKey.StoredURL(); !errors.Is(err, ErrEncryptionUnavailable) {
+		t.Fatalf("StoredURL without key = %v, want ErrEncryptionUnavailable", err)
+	}
+	wrongKey, err := New(st.DB(), testKey(0x78))
+	if err != nil {
+		t.Fatalf("New wrong key: %v", err)
+	}
+	if wrongView, err := wrongKey.Get(); err != nil || !wrongView.TLSPinConfigured || wrongView.TLSPin != pinB || wrongView.Available {
+		t.Fatalf("wrong-key pinned view: %+v err=%v", wrongView, err)
+	}
+	if _, err := wrongKey.StoredURL(); !errors.Is(err, ErrCredentialsUnavailable) {
+		t.Fatalf("StoredURL wrong key = %v, want ErrCredentialsUnavailable", err)
+	}
+
+	// ClearPin removes the pin while keeping the rest of the configuration.
+	cleared, err := svc.Save(Input{Enabled: true, ClearPin: true})
+	if err != nil || cleared.TLSPinConfigured || cleared.TLSPin != "" || !cleared.UsernameConfigured || !cleared.PasswordConfigured {
+		t.Fatalf("cleared pin view: %+v err=%v", cleared, err)
+	}
+	if target, _, err := svc.Target(); err != nil || target == nil || target.TLSPin() != "" {
+		t.Fatalf("cleared pin Target = %v err=%v", target, err)
+	}
+}
+
+func TestConfigMigratesTLSPinColumn(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if _, err := st.DB().Exec(`CREATE TABLE backup_webdav_config (
+		id INTEGER PRIMARY KEY CHECK (id = 1),
+		enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+		url_enc TEXT NOT NULL,
+		username_enc TEXT NOT NULL,
+		password_enc TEXT NOT NULL,
+		updated_at INTEGER NOT NULL
+	)`); err != nil {
+		t.Fatalf("create legacy table: %v", err)
+	}
+	svc, err := New(st.DB(), testKey(0x79))
+	if err != nil {
+		t.Fatalf("New over legacy table: %v", err)
+	}
+	rows, err := st.DB().Query(`PRAGMA table_info(backup_webdav_config)`)
+	if err != nil {
+		t.Fatalf("inspect migrated table: %v", err)
+	}
+	hasPin := false
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, columnType string
+		var defaultValue sql.NullString
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &pk); err != nil {
+			_ = rows.Close()
+			t.Fatalf("scan migrated table: %v", err)
+		}
+		if name == "tls_pin" {
+			hasPin = true
+		}
+	}
+	_ = rows.Close()
+	if !hasPin {
+		t.Fatal("legacy table was not migrated with tls_pin")
+	}
+	pin := strings.Repeat("ef", 32)
+	saved, err := svc.Save(Input{Enabled: true, URL: "https://dav.example.com/dav", TLSPin: pin})
+	if err != nil || saved.TLSPin != pin || !saved.TLSPinConfigured {
+		t.Fatalf("save after migration: %+v err=%v", saved, err)
+	}
+	view, err := svc.Get()
+	if err != nil || view.TLSPin != pin || !view.TLSPinConfigured {
+		t.Fatalf("get after migration: %+v err=%v", view, err)
 	}
 }

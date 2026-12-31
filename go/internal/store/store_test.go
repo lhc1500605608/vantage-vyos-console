@@ -38,7 +38,7 @@ func TestSchemaAndPragmas(t *testing.T) {
 	if err := st.DB().QueryRow("PRAGMA foreign_keys").Scan(&fk); err != nil || fk != 1 {
 		t.Fatalf("foreign_keys on: fk=%d err=%v", fk, err)
 	}
-	for _, table := range []string{"users", "user_permissions", "sessions", "audit_log", "mfa_challenges", "mfa_recovery_codes", "webauthn_credentials", "webauthn_action_tokens", "vault_secrets", "oidc_identities", "kv", "changes", "settings", "flows"} {
+	for _, table := range []string{"users", "user_permissions", "sessions", "audit_log", "mfa_challenges", "mfa_recovery_codes", "webauthn_credentials", "webauthn_action_tokens", "vault_secrets", "oidc_identities", "kv", "changes", "settings", "flows", "client_metadata"} {
 		var name string
 		if err := st.DB().QueryRow("SELECT name FROM sqlite_master WHERE type='table' AND name=?", table).Scan(&name); err != nil {
 			t.Fatalf("table %s missing: %v", table, err)

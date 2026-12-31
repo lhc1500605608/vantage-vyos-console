@@ -370,8 +370,7 @@ export function SettingsPage() {
                 <strong className="mono">{effectiveRegistry}</strong>
               </div>
               <p className="settings-footnote">
-                保存后写入 rootless Podman 的 <code>registries.conf</code>。Docker 商店的搜索与标签仍使用部署时的{' '}
-                <code>DOCKER_HUB_API_URL</code>，不会随此处镜像源切换。
+                Docker 商店搜索优先使用 Docker Hub，连接失败时自动改用国内目录；镜像源只影响拉取。
               </p>
             </section>
 

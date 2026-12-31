@@ -333,6 +333,13 @@ CREATE TABLE IF NOT EXISTS wol_targets (
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS client_metadata (
+  client_id TEXT PRIMARY KEY,
+  group_name TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  updated_at INTEGER NOT NULL
+);
 `
 
 // EnsureSchema is idempotent and matches Node's db.ts schema plus legacy user-column migrations.

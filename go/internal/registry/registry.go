@@ -21,11 +21,12 @@ import (
 )
 
 const (
-	DefaultBaseURL = "https://hub.docker.com"
-	maxSearchBody  = 2 << 20
-	maxDetailBody  = 4 << 20
-	maxTagsBody    = 3 << 20
-	maxCacheItems  = 128
+	DefaultBaseURL          = "https://hub.docker.com"
+	domesticFallbackBaseURL = "https://1ms.run"
+	maxSearchBody           = 2 << 20
+	maxDetailBody           = 4 << 20
+	maxTagsBody             = 3 << 20
+	maxCacheItems           = 128
 )
 
 var (
@@ -95,12 +96,13 @@ type cacheEntry struct {
 
 // Client is safe for concurrent use. Its cache stores only public catalog data.
 type Client struct {
-	baseURL string
-	http    *http.Client
-	ttl     time.Duration
-	now     func() time.Time
-	mu      sync.Mutex
-	cache   map[string]cacheEntry
+	baseURL         string
+	fallbackBaseURL string
+	http            *http.Client
+	ttl             time.Duration
+	now             func() time.Time
+	mu              sync.Mutex
+	cache           map[string]cacheEntry
 }
 
 func New(baseURL string, timeout time.Duration, ttl time.Duration) (*Client, error) {
@@ -121,11 +123,19 @@ func New(baseURL string, timeout time.Duration, ttl time.Duration) (*Client, err
 	if ttl <= 0 {
 		ttl = time.Minute
 	}
-	return &Client{baseURL: baseURL, http: &http.Client{Timeout: timeout}, ttl: ttl, now: time.Now, cache: map[string]cacheEntry{}}, nil
+	fallback := ""
+	if strings.EqualFold(parsed.Hostname(), "hub.docker.com") && strings.EqualFold(parsed.Scheme, "https") {
+		fallback = domesticFallbackBaseURL
+	}
+	return &Client{baseURL: baseURL, fallbackBaseURL: fallback, http: &http.Client{Timeout: timeout}, ttl: ttl, now: time.Now, cache: map[string]cacheEntry{}}, nil
 }
 
 func (c *Client) getJSON(ctx context.Context, path string, query url.Values, maxBytes int64, dst any) error {
-	cacheKey := path + "?" + query.Encode()
+	return c.getJSONFrom(ctx, c.baseURL, path, query, maxBytes, dst)
+}
+
+func (c *Client) getJSONFrom(ctx context.Context, origin, path string, query url.Values, maxBytes int64, dst any) error {
+	cacheKey := origin + path + "?" + query.Encode()
 	c.mu.Lock()
 	if entry, ok := c.cache[cacheKey]; ok && c.now().Before(entry.expires) {
 		c.mu.Unlock()
@@ -133,7 +143,7 @@ func (c *Client) getJSON(ctx context.Context, path string, query url.Values, max
 	}
 	c.mu.Unlock()
 
-	endpoint := c.baseURL + path
+	endpoint := origin + path
 	if encoded := query.Encode(); encoded != "" {
 		endpoint += "?" + encoded
 	}
@@ -231,6 +241,9 @@ func (c *Client) Search(ctx context.Context, query string, page, pageSize int) (
 	q := url.Values{"query": {query}, "page": {fmt.Sprint(page)}, "page_size": {fmt.Sprint(pageSize)}}
 	var raw searchResponse
 	if err := c.getJSON(ctx, "/v2/search/repositories/", q, maxSearchBody, &raw); err != nil {
+		if c.fallbackBaseURL != "" && registryFallbackEligible(err) {
+			return c.searchDomestic(ctx, query, page, pageSize)
+		}
 		return SearchResult{}, err
 	}
 	result := SearchResult{Query: query, Page: page, PageSize: pageSize, Total: raw.Count, Items: make([]Image, 0, len(raw.Results))}
@@ -297,11 +310,17 @@ func (c *Client) Repository(ctx context.Context, namespace, name string, limit i
 	basePath := "/v2/repositories/" + url.PathEscape(namespace) + "/" + url.PathEscape(name)
 	var detail detailResponse
 	if err := c.getJSON(ctx, basePath+"/", url.Values{}, maxDetailBody, &detail); err != nil {
+		if c.fallbackBaseURL != "" && registryFallbackEligible(err) {
+			return c.repositoryDomestic(ctx, namespace, name, limit)
+		}
 		return Repository{}, err
 	}
 	var rawTags tagsResponse
 	tagQuery := url.Values{"page_size": {fmt.Sprint(limit)}, "ordering": {"last_updated"}}
 	if err := c.getJSON(ctx, basePath+"/tags/", tagQuery, maxTagsBody, &rawTags); err != nil {
+		if c.fallbackBaseURL != "" && registryFallbackEligible(err) {
+			return c.repositoryDomestic(ctx, namespace, name, limit)
+		}
 		return Repository{}, err
 	}
 	official := detail.IsOfficial || namespace == "library"
@@ -342,6 +361,166 @@ func (c *Client) Repository(ctx context.Context, namespace, name string, limit i
 			digest = ""
 		}
 		result.Tags = append(result.Tags, Tag{Name: item.Name, SizeBytes: maxInt64(item.FullSize, 0), LastUpdated: normalizeTime(item.LastUpdated), Digest: digest, Architectures: arches})
+	}
+	return result, nil
+}
+
+type domesticEnvelope[T any] struct {
+	Code int    `json:"code"`
+	Msg  string `json:"msg"`
+	Data T      `json:"data"`
+}
+
+type domesticSearchData struct {
+	Total int64 `json:"total"`
+	List  []struct {
+		Name           string `json:"name"`
+		Namespace      string `json:"namespace"`
+		Registry       string `json:"registry"`
+		RepositoryName string `json:"repository_name"`
+		Description    string `json:"description"`
+		PullCount      int64  `json:"pull_count"`
+		StarCount      int64  `json:"star_count"`
+		IsOfficial     bool   `json:"is_official"`
+		IsAutomated    bool   `json:"is_automated"`
+	} `json:"list"`
+}
+
+type domesticDetailData struct {
+	Description string `json:"description"`
+	IsOfficial  bool   `json:"is_official"`
+	IsAutomated bool   `json:"is_automated"`
+	StarCount   int64  `json:"star_count"`
+	PullCount   int64  `json:"pull_count"`
+	LastUpdated string `json:"last_updated"`
+}
+
+type domesticTagList struct {
+	Total int64 `json:"total"`
+	List  []struct {
+		TagName string `json:"tag_name"`
+		Images  []struct {
+			Digest     string `json:"digest"`
+			Arch       string `json:"architecture"`
+			OS         string `json:"os"`
+			Size       int64  `json:"size"`
+			LastPushed string `json:"last_pushed"`
+		} `json:"images"`
+	} `json:"list"`
+}
+
+func registryFallbackEligible(err error) bool {
+	var upstream *UpstreamError
+	if !errors.As(err, &upstream) {
+		return false
+	}
+	return upstream.Status == 0 || upstream.Status == 429 || upstream.Status >= 500
+}
+
+func (c *Client) domesticError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if _, ok := err.(*UpstreamError); ok {
+		return err
+	}
+	return &UpstreamError{Status: 0, Reason: "无法连接镜像仓库目录服务。"}
+}
+
+func (c *Client) searchDomestic(ctx context.Context, query string, page, pageSize int) (SearchResult, error) {
+	q := url.Values{"query": {query}, "page": {fmt.Sprint(page)}, "page_size": {fmt.Sprint(pageSize)}}
+	var envelope domesticEnvelope[domesticSearchData]
+	if err := c.getJSONFrom(ctx, c.fallbackBaseURL, "/api/v1/registry/search", q, maxSearchBody, &envelope); err != nil {
+		return SearchResult{}, c.domesticError(err)
+	}
+	if envelope.Code != 0 {
+		return SearchResult{}, &UpstreamError{Status: 502, Reason: "国内镜像目录暂时无法返回搜索结果。"}
+	}
+	result := SearchResult{Query: query, Page: page, PageSize: pageSize, Total: maxInt64(envelope.Data.Total, 0), Items: make([]Image, 0, len(envelope.Data.List))}
+	for _, item := range envelope.Data.List {
+		if item.Registry != "" && !strings.EqualFold(item.Registry, "docker.io") {
+			continue
+		}
+		repository := strings.ToLower(strings.TrimSpace(item.RepositoryName))
+		if repository == "" && item.Namespace != "" && item.Name != "" {
+			repository = strings.ToLower(item.Namespace + "/" + item.Name)
+		}
+		parts := strings.Split(repository, "/")
+		if len(parts) != 2 || !componentRe.MatchString(parts[0]) || !componentRe.MatchString(parts[1]) {
+			continue
+		}
+		display := repository
+		if item.IsOfficial && parts[0] == "library" {
+			display = parts[1]
+		}
+		result.Items = append(result.Items, Image{Repository: repository, Name: display, Description: cleanText(item.Description, 320), Official: item.IsOfficial, Automated: item.IsAutomated, Stars: maxInt64(item.StarCount, 0), Pulls: maxInt64(item.PullCount, 0)})
+	}
+	result.HasMore = int64(page*pageSize) < result.Total && len(result.Items) > 0
+	return result, nil
+}
+
+func (c *Client) repositoryDomestic(ctx context.Context, namespace, name string, limit int) (Repository, error) {
+	repository := namespace + "/" + name
+	detailQuery := url.Values{"registry": {"docker.io"}, "repositories": {repository}}
+	var detail domesticEnvelope[domesticDetailData]
+	if err := c.getJSONFrom(ctx, c.fallbackBaseURL, "/api/v1/registry/get_detail", detailQuery, maxDetailBody, &detail); err != nil {
+		return Repository{}, c.domesticError(err)
+	}
+	if detail.Code != 0 {
+		return Repository{}, &UpstreamError{Status: 404, Reason: "镜像仓库中找不到该公开镜像。"}
+	}
+	tagQuery := url.Values{"registry": {"docker.io"}, "repositories": {repository}, "page": {"1"}, "page_size": {fmt.Sprint(limit)}, "search": {""}, "sort_by": {"last_updated"}, "sort_order": {"desc"}}
+	var tags domesticEnvelope[domesticTagList]
+	if err := c.getJSONFrom(ctx, c.fallbackBaseURL, "/api/v1/registry/get_tags", tagQuery, maxTagsBody, &tags); err != nil {
+		return Repository{}, c.domesticError(err)
+	}
+	if tags.Code != 0 {
+		return Repository{}, &UpstreamError{Status: 502, Reason: "国内镜像目录暂时无法返回标签。"}
+	}
+	official := detail.Data.IsOfficial || namespace == "library"
+	display := repository
+	if official && namespace == "library" {
+		display = name
+	}
+	result := Repository{
+		Image:       Image{Repository: repository, Name: display, Description: cleanText(detail.Data.Description, 600), Official: official, Automated: detail.Data.IsAutomated, Stars: maxInt64(detail.Data.StarCount, 0), Pulls: maxInt64(detail.Data.PullCount, 0)},
+		LastUpdated: normalizeTime(detail.Data.LastUpdated), Tags: make([]Tag, 0, len(tags.Data.List)),
+	}
+	for _, item := range tags.Data.List {
+		if !tagRe.MatchString(item.TagName) {
+			continue
+		}
+		archSet := map[string]bool{}
+		var size int64
+		digest := ""
+		lastUpdated := ""
+		for _, image := range item.Images {
+			arch := cleanText(image.Arch, 32)
+			if arch == "" || arch == "unknown" {
+				continue
+			}
+			osName := cleanText(image.OS, 16)
+			label := arch
+			if osName != "" && osName != "unknown" {
+				label = osName + "/" + arch
+			}
+			archSet[label] = true
+			if image.Size > size {
+				size = image.Size
+			}
+			if updated := normalizeTime(image.LastPushed); updated > lastUpdated {
+				lastUpdated = updated
+			}
+			if (digest == "" || (osName == "linux" && arch == "amd64")) && strings.HasPrefix(strings.TrimSpace(image.Digest), "sha256:") && len(image.Digest) <= 80 {
+				digest = strings.TrimSpace(image.Digest)
+			}
+		}
+		arches := make([]string, 0, len(archSet))
+		for arch := range archSet {
+			arches = append(arches, arch)
+		}
+		sort.Strings(arches)
+		result.Tags = append(result.Tags, Tag{Name: item.TagName, SizeBytes: size, LastUpdated: lastUpdated, Digest: digest, Architectures: arches})
 	}
 	return result, nil
 }

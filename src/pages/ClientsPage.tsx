@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowDown,
@@ -12,6 +12,7 @@ import {
   Search,
   ShieldCheck,
   ShieldOff,
+  Tag,
   Users,
   Wifi,
 } from 'lucide-react';
@@ -29,6 +30,7 @@ import {
   Segmented,
   Spinner,
 } from '../components/ui';
+import { ClientGroupsPanel } from '../components/ClientGroupsPanel';
 import { useApi } from '../hooks/useApi';
 import { canWrite, useAuth } from '../context/AuthContext';
 import { useChanges } from '../context/ChangesContext';
@@ -46,7 +48,7 @@ import {
   timeAgo,
 } from '../lib/format';
 import { categoryIcon, deviceIcon } from '../lib/visual';
-import type { ClientData, ClientRecord, DhcpData, DhcpReservation, FirewallData, FlowPage, WolResult } from '../../shared/types';
+import type { ClientData, ClientMetadata, ClientMetadataList, ClientRecord, DhcpData, DhcpReservation, FirewallData, FlowPage, WolResult } from '../../shared/types';
 import '../styles/secondary.css';
 
 function sourceLabel(source: string): string {
@@ -128,11 +130,13 @@ function hasManagedClientRule(firewall: FirewallData | null, clientId: string): 
 
 function ClientCard({
   client,
+  metadata,
   quarantined,
   live,
   onOpen,
 }: {
   client: ClientRecord;
+  metadata?: ClientMetadata;
   quarantined: boolean;
   live: boolean;
   onOpen: () => void;
@@ -183,6 +187,23 @@ function ClientCard({
           <strong className="mono">{client.mac || '未知'}</strong>
         </div>
       </div>
+
+      {metadata && (metadata.group || metadata.note) && (
+        <div className="client-card-meta">
+          {metadata.group && (
+            <Badge tone="violet" className="client-group-badge">
+              <Tag size={11} aria-hidden="true" />
+              <span>{metadata.group}</span>
+            </Badge>
+          )}
+          {metadata.note && (
+            <span className="client-note" title={metadata.note}>
+              <FileText size={12} aria-hidden="true" />
+              <span>{metadata.note}</span>
+            </span>
+          )}
+        </div>
+      )}
 
       {live ? (
         <div className="client-observed">
@@ -239,10 +260,12 @@ export function ClientsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const selectedId = searchParams.get('client');
   const { data, error, loading, refreshing, refetch } = useApi<ClientData<ClientRecord>>('/clients', { refreshMs: 15000 });
+  const metadataApi = useApi<ClientMetadataList>('/clients/metadata', { refreshMs: 60000 });
   const { data: firewall } = useApi<FirewallData>(selectedId ? '/firewall' : null);
   const { data: dhcp, loading: dhcpLoading, error: dhcpError } = useApi<DhcpData>(selectedId ? '/dhcp' : null);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<'all' | 'online' | 'offline' | 'quarantined'>('all');
+  const [groupFilter, setGroupFilter] = useState('');
   const [actionBusy, setActionBusy] = useState(false);
   const [isolationConfirmOpen, setIsolationConfirmOpen] = useState(false);
   const [wolBusy, setWolBusy] = useState(false);
@@ -260,6 +283,26 @@ export function ClientsPage() {
   const selected = clients.find((client) => client.id === selectedId) ?? null;
   const editable = canWrite(user?.role);
   const liveInventory = data?.mode === 'live';
+  const metadataByClient = useMemo(() => {
+    const map = new Map<string, ClientMetadata>();
+    for (const item of metadataApi.data?.items ?? []) map.set(item.clientId, item);
+    return map;
+  }, [metadataApi.data]);
+  const allGroups = useMemo(() => Array.from(new Set(
+    (metadataApi.data?.items ?? []).map((item) => item.group).filter(Boolean),
+  )).sort((a, b) => a.localeCompare(b, 'zh-Hans-CN')), [metadataApi.data]);
+  const groupCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const client of clients) {
+      const group = metadataByClient.get(client.id)?.group;
+      if (group) counts.set(group, (counts.get(group) ?? 0) + 1);
+    }
+    return Array.from(counts.entries()).sort(([a], [b]) => a.localeCompare(b, 'zh-Hans-CN'));
+  }, [clients, metadataByClient]);
+  const activeGroupFilter = groupCounts.some(([group]) => group === groupFilter) ? groupFilter : '';
+  useEffect(() => {
+    if (groupFilter && activeGroupFilter === '') setGroupFilter('');
+  }, [groupFilter, activeGroupFilter]);
   const recentFlows = useApi<FlowPage>(
     selectedId ? `/audit/flows?clientId=${encodeURIComponent(selectedId)}&range=24h&pageSize=5` : null,
   );
@@ -270,6 +313,7 @@ export function ClientsPage() {
     ? quarantinedIds.includes(selected.id) || hasManagedClientRule(firewall, selected.id)
     : false;
   const selectedPool = pools.find((pool) => pool.id === reservationPoolId);
+  const selectedMetadata = selected ? metadataByClient.get(selected.id) : undefined;
 
   const online = clients.filter((client) => client.online).length;
   const wireless = clients.filter((client) => client.connection === 'wireless' && client.online).length;
@@ -280,7 +324,9 @@ export function ClientsPage() {
   const filtered = useMemo(() => {
     const term = query.trim().toLowerCase();
     return clients.filter((client) => {
+      const metadata = metadataByClient.get(client.id);
       const isQuarantined = quarantinedIds.includes(client.id);
+      if (activeGroupFilter && metadata?.group !== activeGroupFilter) return false;
       if (filter === 'online' && !client.online) return false;
       if (filter === 'offline' && client.online) return false;
       if (filter === 'quarantined' && !isQuarantined) return false;
@@ -294,10 +340,21 @@ export function ClientsPage() {
         client.os ?? '',
         client.accessPoint ?? '',
         client.interface ?? '',
+        metadata?.group ?? '',
+        metadata?.note ?? '',
         ...(Array.isArray(client.ips) ? client.ips : []),
       ].some((value) => value.toLowerCase().includes(term));
     });
-  }, [clients, query, filter, quarantinedIds]);
+  }, [clients, query, filter, quarantinedIds, metadataByClient, activeGroupFilter]);
+
+  const applyClientMetadata = (clientId: string, item: ClientMetadata | null) => {
+    metadataApi.setData((previous) => {
+      const items = (previous?.items ?? []).filter((entry) => entry.clientId !== clientId);
+      if (item) items.push(item);
+      items.sort((a, b) => a.clientId.localeCompare(b.clientId));
+      return { items };
+    });
+  };
 
   const openClient = (id: string) => setSearchParams({ client: id }, { replace: true });
   const closeClient = () => {
@@ -508,7 +565,7 @@ export function ClientsPage() {
           ) : (
             <>
               <div className="list-toolbar">
-                <SearchInput value={query} onChange={setQuery} placeholder="搜索终端名称、IP、MAC、主机名或接口…" className="client-search" />
+                <SearchInput value={query} onChange={setQuery} placeholder="搜索终端、IP、MAC、分组或备注…" className="client-search" />
                 <Segmented
                   ariaLabel="终端筛选"
                   value={filter}
@@ -520,6 +577,20 @@ export function ClientsPage() {
                     { value: 'quarantined', label: '已拉黑', count: quarantinedIds.length },
                   ]}
                 />
+                <label className="client-group-filter">
+                  <span>分组</span>
+                  <select
+                    className="select select-filter"
+                    value={activeGroupFilter}
+                    onChange={(event) => setGroupFilter(event.target.value)}
+                    aria-label="按分组筛选"
+                  >
+                    <option value="">全部</option>
+                    {groupCounts.map(([group, count]) => (
+                      <option key={group} value={group}>{group}（{count}）</option>
+                    ))}
+                  </select>
+                </label>
                 <span className="toolbar-result">{filtered.length} 台设备</span>
               </div>
 
@@ -529,7 +600,7 @@ export function ClientsPage() {
                     icon={Search}
                     title="没有匹配的终端"
                     description="可更换关键字或清除筛选。"
-                    action={<button type="button" className="btn btn-secondary" onClick={() => { setQuery(''); setFilter('all'); }}>清除筛选</button>}
+                    action={<button type="button" className="btn btn-secondary" onClick={() => { setQuery(''); setFilter('all'); setGroupFilter(''); }}>清除筛选</button>}
                   />
                 </div>
               ) : (
@@ -538,6 +609,7 @@ export function ClientsPage() {
                     <ClientCard
                       key={client.id}
                       client={client}
+                      metadata={metadataByClient.get(client.id)}
                       quarantined={quarantinedIds.includes(client.id)}
                       live={liveInventory}
                       onOpen={() => openClient(client.id)}
@@ -631,7 +703,28 @@ export function ClientsPage() {
                     {selected.signalDbm !== null && <Badge tone={selected.signalDbm < -68 ? 'warning' : 'success'}>信号 {selected.signalDbm} dBm</Badge>}
                   </>
                 )}
+                {selectedMetadata?.group && (
+                  <Badge tone="violet" className="client-group-badge">
+                    <Tag size={12} aria-hidden="true" />
+                    <span>{selectedMetadata.group}</span>
+                  </Badge>
+                )}
+                {selectedMetadata?.note && (
+                  <Badge tone="neutral" className="client-note-badge">
+                    <FileText size={12} aria-hidden="true" />
+                    备注
+                  </Badge>
+                )}
               </div>
+
+              <ClientGroupsPanel
+                key={selected.id}
+                clientId={selected.id}
+                metadata={selectedMetadata}
+                groups={allGroups}
+                editable={editable}
+                onSaved={applyClientMetadata}
+              />
 
               {liveInventory ? (
                 <section className="detail-section">

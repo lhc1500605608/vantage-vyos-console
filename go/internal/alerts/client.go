@@ -124,12 +124,20 @@ func (s *Service) postWebhook(ctx context.Context, channel channelRecord, eventI
 		}
 		return attemptOutcome{retryable: true, errText: "network error"}
 	}
-	defer func() {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxWebhookResponseBytes))
-		_ = resp.Body.Close()
-	}()
+	responseBody, _ := io.ReadAll(io.LimitReader(resp.Body, maxWebhookResponseBytes+1))
+	_ = resp.Body.Close()
 	status := resp.StatusCode
 	if status >= 200 && status < 300 {
+		// PushPlus returns HTTP 200 even when its API rejects the token or
+		// request. Treat a non-200 JSON business code as a delivery failure.
+		if isPushPlusSend(channel.URL) {
+			var envelope struct {
+				Code *int `json:"code"`
+			}
+			if json.Unmarshal(responseBody, &envelope) == nil && envelope.Code != nil && *envelope.Code != 200 {
+				return attemptOutcome{permanent: true, httpStatus: &status, errText: fmt.Sprintf("PushPlus code %d", *envelope.Code)}
+			}
+		}
 		return attemptOutcome{success: true, httpStatus: &status}
 	}
 	errText := fmt.Sprintf("HTTP %d", status)
@@ -142,6 +150,16 @@ func (s *Service) postWebhook(ctx context.Context, channel channelRecord, eventI
 	// Any other non-2xx (notably 3xx redirects that were not followed and
 	// permanent 4xx such as 400/401/403/404/410/422) will not succeed on retry.
 	return attemptOutcome{permanent: true, httpStatus: &status, errText: errText + " (permanent)"}
+}
+
+func isPushPlusSend(raw string) bool {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(parsed.Hostname())
+	path := strings.TrimRight(parsed.Path, "/")
+	return (host == "www.pushplus.plus" || host == "pushplus.plus") && path == "/send"
 }
 
 func webhookContentType(channel channelRecord) string {

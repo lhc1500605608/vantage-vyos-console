@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +19,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -939,6 +942,7 @@ func TestGuardIPCRestrictedRequests(t *testing.T) {
 		`{"op":"backup-run","backupWebdav":{"url":"http://dav.example.com/secret-path","username":"ipc-user-canary","password":"ipc-pass-canary"}}`,
 		`{"op":"backup-run","backupWebdav":{"url":"https://dav.example.com/secret-path","username":"ipc-user-canary","password":"ipc-pass-canary","extra":"x"}}`,
 		`{"op":"backup-run","backupWebdav":{"url":"https://dav.example.com/secret-path","username":"ipc-user-canary","password":"ipc-pass-canary"},"path":"/etc/passwd"}`,
+		`{"op":"backup-run","backupWebdav":{"url":"https://dav.example.com/secret-path","username":"ipc-user-canary","password":"ipc-pass-canary","tlsPin":"` + strings.Repeat("A", 64) + `"}}`,
 	} {
 		resp := rawIPC(t, sock, line)
 		if resp.OK || resp.Code != "INVALID_REQUEST" {
@@ -1189,7 +1193,7 @@ func basicAuthForTest(user, pass string) string {
 	return "Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+pass))
 }
 
-func webDAVConfigBody(enabled bool, url, username, password string, clear bool) string {
+func webDAVConfigBody(enabled bool, url, username, password string, clear bool, extra ...map[string]any) string {
 	payload := map[string]any{
 		"enabled":  enabled,
 		"url":      url,
@@ -1200,8 +1204,18 @@ func webDAVConfigBody(enabled bool, url, username, password string, clear bool) 
 		payload["clearUsername"] = true
 		payload["clearPassword"] = true
 	}
+	for _, values := range extra {
+		for key, value := range values {
+			payload[key] = value
+		}
+	}
 	raw, _ := json.Marshal(payload)
 	return string(raw)
+}
+
+func webDAVFingerprint(der []byte) string {
+	sum := sha256.Sum256(der)
+	return hex.EncodeToString(sum[:])
 }
 
 func assertNoSecrets(t *testing.T, label string, raw []byte, secrets ...string) {
@@ -1588,6 +1602,7 @@ func TestClientRunForwardsWebDAVTargetOverIPC(t *testing.T) {
 		URL      string `json:"url"`
 		Username string `json:"username"`
 		Password string `json:"password"`
+		TLSPin   string `json:"tlsPin"`
 	}
 	type captured struct {
 		Op     string
@@ -1609,9 +1624,10 @@ func TestClientRunForwardsWebDAVTargetOverIPC(t *testing.T) {
 		mu.Unlock()
 		return ipc.Response{OK: true, BackupRun: &backup.RunSummary{Name: webUntrackedName}}
 	}, 1001, 1001)
-	target, _, err := backup.NewWebDAVConfig("https://dav.example.com/private-dir", "dav-user", "dav-pass")
+	pin := strings.Repeat("ab", 32)
+	target, _, err := backup.NewWebDAVConfigWithPin("https://dav.example.com/private-dir", "dav-user", "dav-pass", pin)
 	if err != nil {
-		t.Fatalf("NewWebDAVConfig: %v", err)
+		t.Fatalf("NewWebDAVConfigWithPin: %v", err)
 	}
 	client := NewClient(sock)
 	if res, cerr := client.Run(context.Background(), target); cerr != nil || res == nil || res.Name != webUntrackedName {
@@ -1626,7 +1642,7 @@ func TestClientRunForwardsWebDAVTargetOverIPC(t *testing.T) {
 		t.Fatalf("IPC calls = %d, want 2: %+v", len(calls), calls)
 	}
 	if calls[0].Op != OpRun || calls[0].Target == nil || calls[0].Target.URL != "https://dav.example.com/private-dir/" ||
-		calls[0].Target.Username != "dav-user" || calls[0].Target.Password != "dav-pass" {
+		calls[0].Target.Username != "dav-user" || calls[0].Target.Password != "dav-pass" || calls[0].Target.TLSPin != pin {
 		t.Fatalf("forwarded IPC target = %+v", calls[0])
 	}
 	if calls[1].Op != OpRun || calls[1].Target != nil {
@@ -1662,5 +1678,243 @@ func TestHandleGuardRunUsesEphemeralWebDAVTarget(t *testing.T) {
 	}
 	if auths, _ := capture.snapshot(); len(auths) != 1 {
 		t.Fatalf("ephemeral target leaked into next run: %d uploads", len(auths))
+	}
+}
+
+func TestBackupWebAdminWebDAVTLSPinAndProbe(t *testing.T) {
+	store := newGuardStore(t)
+	dir := filepath.Join(t.TempDir(), "backups")
+	svc := newWebBackupService(t, store, dir, 4, webTestPassphrase)
+	const (
+		secretPath = "/private-tls-path/files/"
+		davUser    = "tls-dav-user-canary"
+		davPass    = "tls-dav-pass-canary"
+	)
+	var mu sync.Mutex
+	var hits int
+	var authHeader, pathSeen string
+	tlsServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		mu.Lock()
+		hits++
+		authHeader = r.Header.Get("Authorization")
+		pathSeen = r.URL.Path
+		mu.Unlock()
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer tlsServer.Close()
+	snapshotHits := func() (int, string, string) {
+		mu.Lock()
+		defer mu.Unlock()
+		return hits, authHeader, pathSeen
+	}
+	pin := webDAVFingerprint(tlsServer.Certificate().Raw)
+	url := tlsServer.URL + secretPath
+	app := startBackupAppWithKey(t, startBackupGuardd(t, svc), webTestDataKey)
+	admin := app.login(t, "admin", "admin")
+	operator := app.login(t, "operator", "ops-demo")
+	viewer := app.login(t, "viewer", "view-demo")
+	anonymous := &http.Client{Timeout: 10 * time.Second}
+	secrets := []string{davUser, davPass, "private-tls-path", "secret-dav-path", webTestPassphrase}
+
+	// Probe RBAC and CSRF gates.
+	if status, raw := app.doJSON(t, anonymous, http.MethodPost, "/api/backups/webdav/probe-cert", `{"url":""}`); status != http.StatusUnauthorized || errorCode(t, raw) != "UNAUTHENTICATED" {
+		t.Fatalf("anonymous probe: %d %s", status, raw)
+	}
+	for _, nonAdmin := range []struct {
+		name   string
+		client *http.Client
+	}{{"operator", operator}, {"viewer", viewer}} {
+		status, raw := app.doJSON(t, nonAdmin.client, http.MethodPost, "/api/backups/webdav/probe-cert", `{"url":`+strconv.Quote(url)+`}`)
+		if status != http.StatusForbidden || errorCode(t, raw) != "FORBIDDEN" {
+			t.Fatalf("%s probe: %d %s", nonAdmin.name, status, raw)
+		}
+		assertNoSecrets(t, "non-admin probe error", raw, secrets...)
+	}
+	probeBody := `{"url":` + strconv.Quote(url) + `}`
+	if status, raw := app.doRaw(t, admin, http.MethodPost, "/api/backups/webdav/probe-cert", probeBody,
+		map[string]string{"Content-Type": "application/json"}); status != http.StatusForbidden || errorCode(t, raw) != "CSRF_FAILED" {
+		t.Fatalf("probe without client header: %d %s", status, raw)
+	}
+	if status, raw := app.doRaw(t, admin, http.MethodPost, "/api/backups/webdav/probe-cert", probeBody,
+		map[string]string{"X-Vantage-Client": "web", "Content-Type": "text/plain"}); status != http.StatusUnsupportedMediaType {
+		t.Fatalf("probe with non-JSON content type: %d %s", status, raw)
+	}
+
+	// Blank URL without a stored config is reported as not configured.
+	status, raw := app.doJSON(t, admin, http.MethodPost, "/api/backups/webdav/probe-cert", `{"url":""}`)
+	if status != http.StatusNotFound || errorCode(t, raw) != "WEBDAV_NOT_CONFIGURED" {
+		t.Fatalf("probe without URL/config: %d %s", status, raw)
+	}
+
+	// Probe with an explicit URL inspects the leaf only, without HTTP or credentials.
+	status, raw = app.doJSON(t, admin, http.MethodPost, "/api/backups/webdav/probe-cert", probeBody)
+	if status != http.StatusOK {
+		t.Fatalf("probe explicit URL: %d %s", status, raw)
+	}
+	assertNoSecrets(t, "probe response", raw, "private-tls-path", davUser, davPass)
+	var certInfo backup.WebDAVCertificate
+	if err := json.Unmarshal(raw, &certInfo); err != nil {
+		t.Fatalf("decode probe response: %v body=%s", err, raw)
+	}
+	if certInfo.SHA256 != pin || certInfo.Subject == "" || certInfo.Issuer == "" || certInfo.NotBefore.IsZero() || certInfo.NotAfter.IsZero() || len(certInfo.SANs) == 0 {
+		t.Fatalf("probe certificate = %+v, want pin %s", certInfo, pin)
+	}
+	if h, _, _ := snapshotHits(); h != 0 {
+		t.Fatalf("probe issued %d HTTP requests, want 0", h)
+	}
+
+	// Invalid URL is refused without echoing its path/host.
+	status, raw = app.doJSON(t, admin, http.MethodPost, "/api/backups/webdav/probe-cert", `{"url":"http://dav.example.com/private-tls-path/"}`)
+	if status != http.StatusBadRequest || errorCode(t, raw) != "WEBDAV_INVALID_CONFIG" {
+		t.Fatalf("probe insecure URL: %d %s", status, raw)
+	}
+	assertNoSecrets(t, "probe invalid URL error", raw, "private-tls-path", "dav.example.com")
+
+	// Save the private-CA URL without a pin: probe can use the stored URL, but
+	// uploads keep mandatory CA verification and are classified as TLS errors.
+	status, raw = app.doJSON(t, admin, http.MethodPut, "/api/backups/webdav", webDAVConfigBody(true, url, davUser, davPass, false))
+	if status != http.StatusOK {
+		t.Fatalf("save private-CA webdav: %d %s", status, raw)
+	}
+	assertNoSecrets(t, "save private-CA webdav", raw, secrets...)
+	status, raw = app.doJSON(t, admin, http.MethodPost, "/api/backups/webdav/probe-cert", `{"url":""}`)
+	if status != http.StatusOK {
+		t.Fatalf("probe stored URL: %d %s", status, raw)
+	}
+	var storedCert backup.WebDAVCertificate
+	if err := json.Unmarshal(raw, &storedCert); err != nil || storedCert.SHA256 != pin {
+		t.Fatalf("probe stored URL certificate = %+v err=%v", storedCert, err)
+	}
+	if h, _, _ := snapshotHits(); h != 0 {
+		t.Fatalf("stored URL probe issued %d HTTP requests, want 0", h)
+	}
+	status, raw = app.doJSON(t, admin, http.MethodPost, "/api/backups/run", "")
+	if status != http.StatusOK {
+		t.Fatalf("run unpinned private CA: %d %s", status, raw)
+	}
+	var unpinnedSummary backup.RunSummary
+	if err := json.Unmarshal(raw, &unpinnedSummary); err != nil || unpinnedSummary.UploadStatus != "failed" || unpinnedSummary.UploadCode != backup.UploadCodeTLS {
+		t.Fatalf("unpinned private-CA summary = %+v err=%v", unpinnedSummary, err)
+	}
+	if h, _, _ := snapshotHits(); h != 0 {
+		t.Fatalf("unpinned private-CA upload reached HTTP handler %d times", h)
+	}
+
+	// Save the probed fingerprint; blank URL/credentials keep existing values.
+	status, raw = app.doJSON(t, admin, http.MethodPut, "/api/backups/webdav",
+		webDAVConfigBody(true, "", "", "", false, map[string]any{"tlsPin": pin}))
+	if status != http.StatusOK {
+		t.Fatalf("save tls pin: %d %s", status, raw)
+	}
+	var view backupconfig.View
+	if err := json.Unmarshal(raw, &view); err != nil {
+		t.Fatalf("decode pinned view: %v body=%s", err, raw)
+	}
+	if !view.TLSPinConfigured || view.TLSPin != pin || !view.UsernameConfigured || !view.PasswordConfigured {
+		t.Fatalf("pinned view = %+v", view)
+	}
+	status, raw = app.doRaw(t, admin, http.MethodGet, "/api/backups/webdav", "", nil)
+	if status != http.StatusOK || json.Unmarshal(raw, &view) != nil || view.TLSPin != pin || !view.TLSPinConfigured {
+		t.Fatalf("GET pinned config: %d %s", status, raw)
+	}
+	var dbPin, dbPassEnc string
+	if err := app.server.Store.DB().QueryRow(`SELECT tls_pin, password_enc FROM backup_webdav_config WHERE id = 1`).Scan(&dbPin, &dbPassEnc); err != nil {
+		t.Fatalf("read pinned row: %v", err)
+	}
+	if dbPin != pin || !auth.IsEncryptedSecret(dbPassEnc) || strings.Contains(dbPassEnc, davPass) {
+		t.Fatalf("pinned raw row pin=%q passEnc=%q", dbPin, dbPassEnc)
+	}
+
+	// The next immediate backup uses the pinned private-CA target successfully.
+	status, raw = app.doJSON(t, admin, http.MethodPost, "/api/backups/run", "")
+	if status != http.StatusOK {
+		t.Fatalf("run pinned private CA: %d %s", status, raw)
+	}
+	assertNoSecrets(t, "run pinned private CA", raw, secrets...)
+	var pinnedSummary backup.RunSummary
+	if err := json.Unmarshal(raw, &pinnedSummary); err != nil || pinnedSummary.UploadStatus != "ok" || pinnedSummary.UploadCode != "" || pinnedSummary.UploadTarget != tlsServer.URL {
+		t.Fatalf("pinned run summary = %+v err=%v", pinnedSummary, err)
+	}
+	h, gotAuth, gotPath := snapshotHits()
+	if h != 1 || gotAuth != basicAuthForTest(davUser, davPass) || gotPath != secretPath+pinnedSummary.Name {
+		t.Fatalf("pinned upload hits=%d auth=%q path=%q", h, gotAuth, gotPath)
+	}
+
+	// Invalid pin shape is rejected and does not overwrite the saved pin.
+	status, raw = app.doJSON(t, admin, http.MethodPut, "/api/backups/webdav",
+		webDAVConfigBody(true, "", "", "", false, map[string]any{"tlsPin": strings.ToUpper(pin)}))
+	if status != http.StatusBadRequest || errorCode(t, raw) != "WEBDAV_INVALID_CONFIG" {
+		t.Fatalf("invalid pin PUT: %d %s", status, raw)
+	}
+	if err := app.server.Store.DB().QueryRow(`SELECT tls_pin FROM backup_webdav_config WHERE id = 1`).Scan(&dbPin); err != nil || dbPin != pin {
+		t.Fatalf("invalid pin changed stored pin to %q err=%v", dbPin, err)
+	}
+
+	// Wrong pin is classified distinctly and never sends HTTP.
+	wrongPin := strings.Repeat("0", 64)
+	if pin == wrongPin {
+		wrongPin = strings.Repeat("f", 64)
+	}
+	status, raw = app.doJSON(t, admin, http.MethodPut, "/api/backups/webdav",
+		webDAVConfigBody(true, "", "", "", false, map[string]any{"tlsPin": wrongPin}))
+	if status != http.StatusOK {
+		t.Fatalf("save wrong pin: %d %s", status, raw)
+	}
+	status, raw = app.doJSON(t, admin, http.MethodPost, "/api/backups/run", "")
+	if status != http.StatusOK {
+		t.Fatalf("run wrong pin: %d %s", status, raw)
+	}
+	var wrongSummary backup.RunSummary
+	if err := json.Unmarshal(raw, &wrongSummary); err != nil || wrongSummary.UploadStatus != "failed" || wrongSummary.UploadCode != backup.UploadCodeTLSPin {
+		t.Fatalf("wrong-pin summary = %+v err=%v", wrongSummary, err)
+	}
+	if h, _, _ := snapshotHits(); h != 1 {
+		t.Fatalf("wrong-pin upload reached HTTP handler %d times, want 1", h)
+	}
+
+	// ClearPin returns to mandatory normal CA verification.
+	status, raw = app.doJSON(t, admin, http.MethodPut, "/api/backups/webdav",
+		webDAVConfigBody(true, "", "", "", false, map[string]any{"clearPin": true}))
+	if status != http.StatusOK {
+		t.Fatalf("clear pin: %d %s", status, raw)
+	}
+	view = backupconfig.View{}
+	if err := json.Unmarshal(raw, &view); err != nil || view.TLSPinConfigured || view.TLSPin != "" || !view.PasswordConfigured {
+		t.Fatalf("cleared pin view = %+v err=%v", view, err)
+	}
+	status, raw = app.doJSON(t, admin, http.MethodPost, "/api/backups/run", "")
+	if status != http.StatusOK {
+		t.Fatalf("run after clear pin: %d %s", status, raw)
+	}
+	var clearedSummary backup.RunSummary
+	if err := json.Unmarshal(raw, &clearedSummary); err != nil || clearedSummary.UploadStatus != "failed" || clearedSummary.UploadCode != backup.UploadCodeTLS {
+		t.Fatalf("cleared-pin summary = %+v err=%v", clearedSummary, err)
+	}
+	if h, _, _ := snapshotHits(); h != 1 {
+		t.Fatalf("cleared-pin upload reached HTTP handler %d times, want 1", h)
+	}
+
+	// Probe/config/run audits contain no URL path or WebDAV credentials.
+	page, err := app.server.AuditTrail().List(1, 250)
+	if err != nil {
+		t.Fatalf("audit list: %v", err)
+	}
+	probeAudits := 0
+	for _, item := range page.Items {
+		if !strings.HasPrefix(item.Action, "backups.") {
+			continue
+		}
+		if item.Action == "backups.webdav.probe" {
+			probeAudits++
+		}
+		detail := ""
+		if item.Detail != nil {
+			detail = *item.Detail
+		}
+		assertNoSecrets(t, "audit "+item.Action, []byte(item.Target+" "+detail), secrets...)
+	}
+	if probeAudits < 2 {
+		t.Fatalf("probe audits = %d, want at least 2", probeAudits)
 	}
 }

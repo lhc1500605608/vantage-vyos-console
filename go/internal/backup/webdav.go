@@ -3,7 +3,11 @@ package backup
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,6 +39,7 @@ const (
 	WebDAVCodeAmbiguousPW = "WEBDAV_AMBIGUOUS_PASSWORD"
 	WebDAVCodePasswordFle = "WEBDAV_PASSWORD_FILE"
 	WebDAVCodePasswordEmp = "WEBDAV_PASSWORD_EMPTY"
+	WebDAVCodeBadTLSPin   = "WEBDAV_INVALID_TLS_PIN"
 
 	// Upload failure codes (static, safe to log/return).
 	UploadCodeOK         = "OK"
@@ -42,28 +47,43 @@ const (
 	UploadCodeAuth       = "WEBDAV_AUTH"
 	UploadCodeRedirect   = "WEBDAV_REDIRECT"
 	UploadCodeTimeout    = "WEBDAV_TIMEOUT"
+	UploadCodeTLS        = "WEBDAV_TLS"
+	UploadCodeTLSPin     = "WEBDAV_TLS_PIN"
 	UploadCodeNetwork    = "WEBDAV_NETWORK"
 	UploadCodeHTTPStatus = "WEBDAV_HTTP_STATUS"
 	UploadCodeLocalFile  = "WEBDAV_LOCAL_FILE"
+
+	// Certificate probe failure codes (static, safe to return).
+	WebDAVProbeCodeTLS     = "WEBDAV_PROBE_TLS"
+	WebDAVProbeCodeTimeout = "WEBDAV_PROBE_TIMEOUT"
+	WebDAVProbeCodeNetwork = "WEBDAV_PROBE_NETWORK"
 
 	maxWebDAVURLLength       = 2048
 	maxWebDAVResponseBytes   = 4 << 10
 	maxWebDAVWireBytes       = 64 << 10
 	defaultWebDAVUploadLimit = 60 * time.Second
+	defaultWebDAVProbeLimit  = 8 * time.Second
 )
 
-// ErrInvalidWebDAV reports an invalid per-run WebDAV destination without
-// carrying its URL, username or password.
-var ErrInvalidWebDAV = errors.New("WebDAV destination is invalid")
+var (
+	// ErrInvalidWebDAV reports an invalid per-run WebDAV destination without
+	// carrying its URL, username or password.
+	ErrInvalidWebDAV = errors.New("WebDAV destination is invalid")
+
+	errWebDAVTLSPinMismatch  = errors.New("WebDAV TLS leaf certificate pin mismatch")
+	errWebDAVTLSVerification = errors.New("WebDAV TLS leaf certificate verification failed")
+)
 
 // WebDAVConfig is a validated WebDAV destination. URL has no userinfo, query
 // or fragment and always names a directory (trailing slash). Username and
 // password are optional; when a username is set the upload uses Basic Auth.
+// TLSPin optionally pins the SHA-256 of the presented leaf certificate DER.
 // Its JSON form exists only for the peer-credentialed backup IPC request.
 type WebDAVConfig struct {
 	url      *url.URL
 	username string
 	password []byte
+	tlsPin   string
 	timeout  time.Duration
 }
 
@@ -94,10 +114,20 @@ func (c *WebDAVConfig) Username() string {
 	return c.username
 }
 
+// TLSPin returns the optional normalized leaf-certificate SHA-256 fingerprint
+// (64 lowercase hex characters; empty means normal CA verification).
+func (c *WebDAVConfig) TLSPin() string {
+	if c == nil {
+		return ""
+	}
+	return c.tlsPin
+}
+
 type webDAVWire struct {
 	URL      string `json:"url"`
 	Username string `json:"username,omitempty"`
 	Password string `json:"password,omitempty"`
+	TLSPin   string `json:"tlsPin,omitempty"`
 }
 
 // MarshalJSON serializes the ephemeral IPC destination. Responses and status
@@ -106,7 +136,7 @@ func (c WebDAVConfig) MarshalJSON() ([]byte, error) {
 	if c.url == nil {
 		return nil, ErrInvalidWebDAV
 	}
-	return json.Marshal(webDAVWire{URL: c.url.String(), Username: c.username, Password: string(c.password)})
+	return json.Marshal(webDAVWire{URL: c.url.String(), Username: c.username, Password: string(c.password), TLSPin: c.tlsPin})
 }
 
 // UnmarshalJSON strictly validates a per-run WebDAV destination received over
@@ -125,7 +155,7 @@ func (c *WebDAVConfig) UnmarshalJSON(raw []byte) error {
 	if err := dec.Decode(&trailing); err != io.EOF {
 		return ErrInvalidWebDAV
 	}
-	cfg, _, err := NewWebDAVConfig(wire.URL, wire.Username, wire.Password)
+	cfg, _, err := NewWebDAVConfigWithPin(wire.URL, wire.Username, wire.Password, wire.TLSPin)
 	if err != nil {
 		return ErrInvalidWebDAV
 	}
@@ -133,12 +163,35 @@ func (c *WebDAVConfig) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
-// NewWebDAVConfig validates and normalizes a per-run WebDAV destination.
-// HTTPS is mandatory except for loopback test hosts; embedded credentials,
-// query strings, fragments and dot segments are refused. Credentials are
-// optional, and a password requires a username. The returned code is a stable
-// WebDAV settings code and the error text is static and secret-free.
+func validateWebDAVTLSPin(raw string) (string, error) {
+	pin := strings.TrimSpace(raw)
+	if pin == "" {
+		return "", nil
+	}
+	if len(pin) != sha256.Size*2 || pin != strings.ToLower(pin) {
+		return "", errors.New("WebDAV TLS pin must be 64 lowercase hex characters")
+	}
+	if _, err := hex.DecodeString(pin); err != nil {
+		return "", errors.New("WebDAV TLS pin must be 64 lowercase hex characters")
+	}
+	return pin, nil
+}
+
+// NewWebDAVConfig validates and normalizes a per-run WebDAV destination with
+// normal CA verification (no certificate pin).
 func NewWebDAVConfig(rawURL, username, password string) (*WebDAVConfig, string, error) {
+	return NewWebDAVConfigWithPin(rawURL, username, password, "")
+}
+
+// NewWebDAVConfigWithPin validates and normalizes a per-run WebDAV
+// destination. HTTPS is mandatory except for loopback test hosts; embedded
+// credentials, query strings, fragments and dot segments are refused.
+// Credentials are optional, and a password requires a username. A non-empty
+// tlsPin must be the lowercase SHA-256 of the leaf certificate DER; when set,
+// uploads trust only that exact leaf (with validity and hostname checks)
+// instead of the system CA pool. The returned code is a stable WebDAV
+// settings code and the error text is static and secret-free.
+func NewWebDAVConfigWithPin(rawURL, username, password, tlsPin string) (*WebDAVConfig, string, error) {
 	u, code, err := validateWebDAVURL(strings.TrimSpace(rawURL))
 	if err != nil {
 		return nil, code, err
@@ -157,12 +210,114 @@ func NewWebDAVConfig(rawURL, username, password string) (*WebDAVConfig, string, 
 	if user == "" && password != "" {
 		return nil, WebDAVCodeBadUsername, errors.New("WebDAV password requires a username")
 	}
+	pin, err := validateWebDAVTLSPin(tlsPin)
+	if err != nil {
+		return nil, WebDAVCodeBadTLSPin, err
+	}
 	return &WebDAVConfig{
 		url:      u,
 		username: user,
 		password: []byte(password),
+		tlsPin:   pin,
 		timeout:  defaultWebDAVUploadLimit,
 	}, "", nil
+}
+
+// WebDAVCertificate is the safe certificate preview returned by the admin
+// probe endpoint. It describes the presented leaf only and carries no
+// credentials, HTTP response or URL path.
+type WebDAVCertificate struct {
+	Subject   string    `json:"subject"`
+	Issuer    string    `json:"issuer"`
+	NotBefore time.Time `json:"notBefore"`
+	NotAfter  time.Time `json:"notAfter"`
+	SHA256    string    `json:"sha256"`
+	SANs      []string  `json:"sans"`
+}
+
+func webDAVCertificateSANs(cert *x509.Certificate) []string {
+	sans := []string{}
+	seen := map[string]bool{}
+	add := func(value string) {
+		if value == "" || seen[value] {
+			return
+		}
+		seen[value] = true
+		sans = append(sans, value)
+	}
+	for _, name := range cert.DNSNames {
+		add(name)
+	}
+	for _, ip := range cert.IPAddresses {
+		add(ip.String())
+	}
+	for _, email := range cert.EmailAddresses {
+		add(email)
+	}
+	for _, uri := range cert.URIs {
+		add(uri.String())
+	}
+	return sans
+}
+
+// ProbeWebDAVCertificate validates rawURL with the WebDAV URL rules and
+// returns the leaf certificate presented by the TLS server. It never performs
+// an HTTP request and never sends credentials. TLS verification is disabled
+// only on this diagnostic connection so an untrusted/private-CA certificate
+// can be inspected before the administrator explicitly pins its fingerprint.
+func ProbeWebDAVCertificate(ctx context.Context, rawURL string) (WebDAVCertificate, error) {
+	u, code, err := validateWebDAVURL(strings.TrimSpace(rawURL))
+	if err != nil {
+		return WebDAVCertificate{}, newWebDAVError(code, err.Error())
+	}
+	host := u.Hostname()
+	port := u.Port()
+	if port == "" {
+		port = "443"
+		if u.Scheme == "http" {
+			port = "80"
+		}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, defaultWebDAVProbeLimit)
+	defer cancel()
+	dialer := net.Dialer{Timeout: defaultWebDAVProbeLimit}
+	conn, err := dialer.DialContext(probeCtx, "tcp", net.JoinHostPort(host, port))
+	if err != nil {
+		if errors.Is(probeCtx.Err(), context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return WebDAVCertificate{}, newWebDAVError(WebDAVProbeCodeTimeout, "WebDAV certificate probe timed out")
+		}
+		return WebDAVCertificate{}, newWebDAVError(WebDAVProbeCodeNetwork, "WebDAV certificate probe could not connect")
+	}
+	defer conn.Close()
+	if deadline, ok := probeCtx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+	}
+	// #nosec G402 -- inspection-only connection: no HTTP request, credentials
+	// or application data is sent; uploads never trust a certificate this way.
+	tlsConn := tls.Client(conn, &tls.Config{InsecureSkipVerify: true, ServerName: host, MinVersion: tls.VersionTLS12})
+	if err := tlsConn.HandshakeContext(probeCtx); err != nil {
+		if errors.Is(probeCtx.Err(), context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return WebDAVCertificate{}, newWebDAVError(WebDAVProbeCodeTimeout, "WebDAV certificate probe timed out")
+		}
+		return WebDAVCertificate{}, newWebDAVError(WebDAVProbeCodeTLS, "WebDAV TLS handshake failed during certificate probe")
+	}
+	state := tlsConn.ConnectionState()
+	if len(state.PeerCertificates) == 0 {
+		return WebDAVCertificate{}, newWebDAVError(WebDAVProbeCodeTLS, "WebDAV server presented no certificate")
+	}
+	leaf := state.PeerCertificates[0]
+	sum := sha256.Sum256(leaf.Raw)
+	return WebDAVCertificate{
+		Subject:   leaf.Subject.String(),
+		Issuer:    leaf.Issuer.String(),
+		NotBefore: leaf.NotBefore.UTC(),
+		NotAfter:  leaf.NotAfter.UTC(),
+		SHA256:    hex.EncodeToString(sum[:]),
+		SANs:      webDAVCertificateSANs(leaf),
+	}, nil
 }
 
 // WebDAVSettings is the parsed result of the WebDAV environment. It is safe to
@@ -352,13 +507,64 @@ func (c *WebDAVConfig) clone() (*WebDAVConfig, error) {
 	if len(c.password) > MaxPassphraseBytes || (c.username == "" && len(c.password) > 0) {
 		return nil, newWebDAVError(UploadCodeConfig, "WebDAV destination is not configured correctly")
 	}
+	if _, err := validateWebDAVTLSPin(c.tlsPin); err != nil {
+		return nil, newWebDAVError(UploadCodeConfig, "WebDAV destination is not configured correctly")
+	}
 	return c, nil
+}
+
+func isWebDAVTLSHandshakeError(err error) bool {
+	var certErr *tls.CertificateVerificationError
+	var hostErr x509.HostnameError
+	var unknownErr x509.UnknownAuthorityError
+	var invalidErr x509.CertificateInvalidError
+	var recordErr tls.RecordHeaderError
+	var alertErr tls.AlertError
+	return errors.As(err, &certErr) || errors.As(err, &hostErr) || errors.As(err, &unknownErr) ||
+		errors.As(err, &invalidErr) || errors.As(err, &recordErr) || errors.As(err, &alertErr)
+}
+
+func (c *WebDAVConfig) tlsConfig() (*tls.Config, error) {
+	hostname := c.url.Hostname()
+	cfg := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: hostname}
+	if c.tlsPin == "" {
+		return cfg, nil
+	}
+	pin, err := hex.DecodeString(c.tlsPin)
+	if err != nil || len(pin) != sha256.Size {
+		return nil, newWebDAVError(UploadCodeConfig, "WebDAV destination is not configured correctly")
+	}
+	// #nosec G402 -- standard CA verification is replaced by leaf validity,
+	// hostname verification and a constant-time SHA-256 pin check below.
+	cfg.InsecureSkipVerify = true
+	cfg.VerifyConnection = func(state tls.ConnectionState) error {
+		if len(state.PeerCertificates) == 0 {
+			return errWebDAVTLSVerification
+		}
+		leaf := state.PeerCertificates[0]
+		now := time.Now()
+		if now.Before(leaf.NotBefore) || now.After(leaf.NotAfter) {
+			return errWebDAVTLSVerification
+		}
+		if err := leaf.VerifyHostname(hostname); err != nil {
+			return errWebDAVTLSVerification
+		}
+		sum := sha256.Sum256(leaf.Raw)
+		if subtle.ConstantTimeCompare(sum[:], pin) != 1 {
+			return errWebDAVTLSPinMismatch
+		}
+		return nil
+	}
+	return cfg, nil
 }
 
 // uploadArchive streams one managed archive to the WebDAV directory with an
 // HTTPS PUT and Basic Auth. Redirects are never followed, proxies are not
-// used, TLS verification is mandatory and the whole exchange is bounded by
-// the config timeout and ctx. Errors are static WebDAVError values.
+// used, and the whole exchange is bounded by the config timeout and ctx.
+// Without a TLS pin, normal CA + hostname verification is mandatory. With a
+// pin, only the exact leaf (valid at the current time and matching the URL
+// host) is trusted; every other certificate is refused. Errors are static
+// WebDAVError values.
 func (c *WebDAVConfig) uploadArchive(ctx context.Context, localPath, name string) error {
 	if _, err := c.clone(); err != nil {
 		return err
@@ -392,12 +598,16 @@ func (c *WebDAVConfig) uploadArchive(ctx context.Context, localPath, name string
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	tlsConfig, err := c.tlsConfig()
+	if err != nil {
+		return err
+	}
 
 	transport := &http.Transport{
 		// No proxy: Basic Auth must only ever reach the configured host.
 		Proxy:                 nil,
 		DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
+		TLSClientConfig:       tlsConfig,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: 30 * time.Second,
 		ExpectContinueTimeout: time.Second,
@@ -425,10 +635,16 @@ func (c *WebDAVConfig) uploadArchive(ctx context.Context, localPath, name string
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		if errors.Is(reqCtx.Err(), context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		switch {
+		case errors.Is(reqCtx.Err(), context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded):
 			return newWebDAVError(UploadCodeTimeout, "WebDAV upload timed out")
+		case errors.Is(err, errWebDAVTLSPinMismatch):
+			return newWebDAVError(UploadCodeTLSPin, "WebDAV TLS leaf certificate does not match the configured fingerprint")
+		case errors.Is(err, errWebDAVTLSVerification), isWebDAVTLSHandshakeError(err):
+			return newWebDAVError(UploadCodeTLS, "WebDAV TLS certificate verification failed")
+		default:
+			return newWebDAVError(UploadCodeNetwork, "WebDAV upload failed: network error")
 		}
-		return newWebDAVError(UploadCodeNetwork, "WebDAV upload failed: network or TLS error")
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxWebDAVResponseBytes))

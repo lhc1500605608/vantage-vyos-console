@@ -102,6 +102,7 @@ func (m *Module) Register(srv *httpapi.Server) error {
 	mux.Handle("GET /api/backups/webdav", admin(m.handleWebDAVGet()))
 	mux.Handle("PUT /api/backups/webdav", admin(m.handleWebDAVPut(srv)))
 	mux.Handle("DELETE /api/backups/webdav", admin(m.handleWebDAVDelete(srv)))
+	mux.Handle("POST /api/backups/webdav/probe-cert", admin(m.handleWebDAVProbeCert(srv)))
 	return nil
 }
 
@@ -348,6 +349,65 @@ func (m *Module) handleWebDAVDelete(srv *httpapi.Server) http.HandlerFunc {
 		}
 		srv.AuditResult(r, "backups.webdav.delete", "WebDAV 上传配置", "已移除 WebDAV 上传配置", "success")
 		httpapi.WriteJSON(w, http.StatusOK, view)
+	}
+}
+
+type webDAVProbeRequest struct {
+	URL string `json:"url"`
+}
+
+func webDAVProbeErrorFor(err error) *model.AppError {
+	var werr *backup.WebDAVError
+	if errors.As(err, &werr) {
+		switch werr.Code {
+		case backup.WebDAVCodeInvalidURL:
+			return model.NewAppError(http.StatusBadRequest, "WEBDAV_INVALID_CONFIG", "WebDAV 地址无效：不能包含账号、查询参数、片段或 . / .. 路径段。")
+		case backup.WebDAVCodeInsecureURL:
+			return model.NewAppError(http.StatusBadRequest, "WEBDAV_INVALID_CONFIG", "WebDAV 地址必须使用 HTTPS（仅回环地址允许 HTTP）。")
+		case backup.WebDAVProbeCodeTimeout:
+			return model.NewAppError(http.StatusGatewayTimeout, "WEBDAV_PROBE_TIMEOUT", "读取 WebDAV 证书超时，请检查地址和端口。")
+		case backup.WebDAVProbeCodeTLS:
+			return model.NewAppError(http.StatusBadGateway, "WEBDAV_PROBE_TLS", "TLS 握手失败，请检查地址、端口和证书。")
+		case backup.WebDAVProbeCodeNetwork:
+			return model.NewAppError(http.StatusBadGateway, "WEBDAV_PROBE_UNREACHABLE", "无法连接 WebDAV 地址。")
+		}
+	}
+	return model.NewAppError(http.StatusBadGateway, "WEBDAV_PROBE_FAILED", "无法读取 WebDAV 证书。")
+}
+
+func (m *Module) handleWebDAVProbeCert(srv *httpapi.Server) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var in webDAVProbeRequest
+		if err := httpapi.DecodeJSON(r, &in); err != nil {
+			srv.AuditResult(r, "backups.webdav.probe", "WebDAV 证书", "读取 WebDAV 证书失败（INVALID_REQUEST）", "failure")
+			httpapi.WriteError(w, err)
+			return
+		}
+		rawURL := strings.TrimSpace(in.URL)
+		if rawURL == "" {
+			if m.webdav == nil {
+				srv.AuditResult(r, "backups.webdav.probe", "WebDAV 证书", "读取 WebDAV 证书失败（WEBDAV_CONFIG_UNAVAILABLE）", "failure")
+				httpapi.WriteError(w, webDAVConfigUnavailable())
+				return
+			}
+			stored, err := m.webdav.StoredURL()
+			if err != nil {
+				appErr := backupconfig.ErrorFor(err)
+				srv.AuditResult(r, "backups.webdav.probe", "WebDAV 证书", "读取 WebDAV 证书失败（"+auditCode(appErr.Code)+"）", "failure")
+				httpapi.WriteError(w, appErr)
+				return
+			}
+			rawURL = stored
+		}
+		cert, err := backup.ProbeWebDAVCertificate(r.Context(), rawURL)
+		if err != nil {
+			appErr := webDAVProbeErrorFor(err)
+			srv.AuditResult(r, "backups.webdav.probe", "WebDAV 证书", "读取 WebDAV 证书失败（"+auditCode(appErr.Code)+"）", "failure")
+			httpapi.WriteError(w, appErr)
+			return
+		}
+		srv.Audit(r, "backups.webdav.probe", "WebDAV 证书", "已读取 WebDAV 叶子证书指纹")
+		httpapi.WriteJSON(w, http.StatusOK, cert)
 	}
 }
 
