@@ -2164,6 +2164,10 @@ export interface ApiErrorShape {
 }
 
 /** Global console appearance persisted by the Go API (GET/PUT /api/appearance). */
+export type AppearanceRadiusStyle = 'sharp' | 'default' | 'soft';
+export type AppearanceDensity = 'compact' | 'comfortable';
+export type AppearanceSurfaceStyle = 'flat' | 'crisp' | 'elevated';
+
 export interface AppearanceConfig {
   /** Custom primary color as `#rrggbb`; `null` keeps the built-in palette. */
   primaryColor: string | null;
@@ -2177,6 +2181,16 @@ export interface AppearanceConfig {
   blurPx: number;
   /** Whether the background follows the mouse with a subtle parallax offset. */
   mouseFollow: boolean;
+  /** Surface/card/sidebar opacity percentage, 40–100 (100 = solid). */
+  panelOpacity: number;
+  /** Frosted glass backdrop blur radius on translucent panels, 0–32 px. */
+  panelBlurPx: number;
+  /** Global corner radius preset. */
+  radiusStyle: AppearanceRadiusStyle;
+  /** Table/card/navigation layout density. */
+  density: AppearanceDensity;
+  /** Surface border and elevation style. */
+  surfaceStyle: AppearanceSurfaceStyle;
   /** Server update time in epoch milliseconds; `null` until first saved. */
   updatedAt: number | null;
 }

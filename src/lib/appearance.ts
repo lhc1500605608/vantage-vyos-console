@@ -1,4 +1,10 @@
-import type { AppearanceConfig, AppearanceUpdate } from '../../shared/types';
+import type {
+  AppearanceConfig,
+  AppearanceDensity,
+  AppearanceRadiusStyle,
+  AppearanceSurfaceStyle,
+  AppearanceUpdate,
+} from '../../shared/types';
 
 export type AppearanceTheme = 'light' | 'dark';
 export type AppearancePalette = Record<string, string>;
@@ -8,6 +14,9 @@ export const MAX_APPEARANCE_IMAGE_BYTES = 5 * 1024 * 1024;
 export const MAX_APPEARANCE_URL_LENGTH = 2048;
 export const APPEARANCE_OVERLAY_MAX = 85;
 export const APPEARANCE_BLUR_MAX = 40;
+export const APPEARANCE_PANEL_OPACITY_MIN = 40;
+export const APPEARANCE_PANEL_OPACITY_MAX = 100;
+export const APPEARANCE_PANEL_BLUR_MAX = 32;
 
 export const DEFAULT_APPEARANCE: AppearanceUpdate = {
   primaryColor: null,
@@ -16,6 +25,11 @@ export const DEFAULT_APPEARANCE: AppearanceUpdate = {
   overlay: 40,
   blurPx: 0,
   mouseFollow: true,
+  panelOpacity: 100,
+  panelBlurPx: 12,
+  radiusStyle: 'default',
+  density: 'comfortable',
+  surfaceStyle: 'crisp',
 };
 
 export const APPEARANCE_PRESETS: { name: string; color: string }[] = [
@@ -73,6 +87,18 @@ function imageValue(value: unknown): string | null {
   return trimmed !== '' && isAppearanceImageURL(trimmed) ? trimmed : null;
 }
 
+function radiusValue(value: unknown): AppearanceRadiusStyle {
+  return value === 'sharp' || value === 'soft' || value === 'default' ? value : DEFAULT_APPEARANCE.radiusStyle;
+}
+
+function densityValue(value: unknown): AppearanceDensity {
+  return value === 'compact' || value === 'comfortable' ? value : DEFAULT_APPEARANCE.density;
+}
+
+function surfaceValue(value: unknown): AppearanceSurfaceStyle {
+  return value === 'flat' || value === 'crisp' || value === 'elevated' ? value : DEFAULT_APPEARANCE.surfaceStyle;
+}
+
 /** Defensive normalization for values coming from the API or localStorage. */
 export function sanitizeAppearance(input: unknown): AppearanceUpdate {
   const source = input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
@@ -83,6 +109,11 @@ export function sanitizeAppearance(input: unknown): AppearanceUpdate {
     overlay: clampInt(source.overlay, 0, APPEARANCE_OVERLAY_MAX, DEFAULT_APPEARANCE.overlay),
     blurPx: clampInt(source.blurPx, 0, APPEARANCE_BLUR_MAX, DEFAULT_APPEARANCE.blurPx),
     mouseFollow: typeof source.mouseFollow === 'boolean' ? source.mouseFollow : DEFAULT_APPEARANCE.mouseFollow,
+    panelOpacity: clampInt(source.panelOpacity, APPEARANCE_PANEL_OPACITY_MIN, APPEARANCE_PANEL_OPACITY_MAX, DEFAULT_APPEARANCE.panelOpacity),
+    panelBlurPx: clampInt(source.panelBlurPx, 0, APPEARANCE_PANEL_BLUR_MAX, DEFAULT_APPEARANCE.panelBlurPx),
+    radiusStyle: radiusValue(source.radiusStyle),
+    density: densityValue(source.density),
+    surfaceStyle: surfaceValue(source.surfaceStyle),
   };
 }
 
@@ -94,6 +125,11 @@ export function appearanceUpdate(config: AppearanceUpdate): AppearanceUpdate {
     overlay: config.overlay,
     blurPx: config.blurPx,
     mouseFollow: config.mouseFollow,
+    panelOpacity: config.panelOpacity,
+    panelBlurPx: config.panelBlurPx,
+    radiusStyle: config.radiusStyle,
+    density: config.density,
+    surfaceStyle: config.surfaceStyle,
   };
 }
 
@@ -254,12 +290,24 @@ export function applyAppearanceToDocument(config: AppearanceUpdate): void {
   }
   const overlay = Math.min(APPEARANCE_OVERLAY_MAX, Math.max(0, Math.round(config.overlay)));
   const blur = Math.min(APPEARANCE_BLUR_MAX, Math.max(0, Math.round(config.blurPx)));
+  const panelOpacity = Math.min(
+    APPEARANCE_PANEL_OPACITY_MAX,
+    Math.max(APPEARANCE_PANEL_OPACITY_MIN, Math.round(config.panelOpacity ?? DEFAULT_APPEARANCE.panelOpacity)),
+  );
+  const panelBlur = Math.min(APPEARANCE_PANEL_BLUR_MAX, Math.max(0, Math.round(config.panelBlurPx ?? DEFAULT_APPEARANCE.panelBlurPx)));
   root.style.setProperty('--appearance-overlay', `${overlay}%`);
   root.style.setProperty('--appearance-overlay-alpha', String(overlay / 100));
   root.style.setProperty('--appearance-blur', `${blur}px`);
+  root.style.setProperty('--appearance-panel-opacity', `${panelOpacity}%`);
+  root.style.setProperty('--appearance-panel-soft-opacity', `${Math.max(35, panelOpacity - 6)}%`);
+  root.style.setProperty('--appearance-panel-blur', `${panelBlur}px`);
   root.dataset.appBg = config.pageBackground ? 'true' : 'false';
   root.dataset.loginBg = config.loginWallpaper ? 'true' : 'false';
   root.dataset.mouseFollow = config.mouseFollow ? 'true' : 'false';
+  root.dataset.panelGlass = panelOpacity < 100 ? 'true' : 'false';
+  root.dataset.radiusStyle = config.radiusStyle ?? DEFAULT_APPEARANCE.radiusStyle;
+  root.dataset.density = config.density ?? DEFAULT_APPEARANCE.density;
+  root.dataset.surfaceStyle = config.surfaceStyle ?? DEFAULT_APPEARANCE.surfaceStyle;
 }
 
 /** Applies the cached config before React renders to avoid a wallpaper/palette flash. */

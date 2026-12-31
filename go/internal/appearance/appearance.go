@@ -38,6 +38,16 @@ const (
 	DefaultOverlay = 40
 	// DefaultBlurPx is the built-in backdrop blur radius.
 	DefaultBlurPx = 0
+	// MinPanelOpacity / MaxPanelOpacity bound translucent panel opacity (%).
+	MinPanelOpacity     = 40
+	MaxPanelOpacity     = 100
+	DefaultPanelOpacity = 100
+	// MaxPanelBlurPx bounds panel frosted-glass blur radius in pixels.
+	MaxPanelBlurPx     = 32
+	DefaultPanelBlurPx = 12
+	DefaultRadiusStyle = "default"
+	DefaultDensity     = "comfortable"
+	DefaultSurface     = "crisp"
 
 	assetPathPrefix = "/api/appearance/assets/"
 	assetIDLength   = 32
@@ -58,6 +68,11 @@ type Config struct {
 	Overlay        int     `json:"overlay"`
 	BlurPx         int     `json:"blurPx"`
 	MouseFollow    bool    `json:"mouseFollow"`
+	PanelOpacity   int     `json:"panelOpacity"`
+	PanelBlurPx    int     `json:"panelBlurPx"`
+	RadiusStyle    string  `json:"radiusStyle"`
+	Density        string  `json:"density"`
+	SurfaceStyle   string  `json:"surfaceStyle"`
 	UpdatedAt      *int64  `json:"updatedAt"`
 }
 
@@ -70,6 +85,11 @@ type Update struct {
 	Overlay        *int    `json:"overlay"`
 	BlurPx         *int    `json:"blurPx"`
 	MouseFollow    *bool   `json:"mouseFollow"`
+	PanelOpacity   *int    `json:"panelOpacity"`
+	PanelBlurPx    *int    `json:"panelBlurPx"`
+	RadiusStyle    *string `json:"radiusStyle"`
+	Density        *string `json:"density"`
+	SurfaceStyle   *string `json:"surfaceStyle"`
 	UpdatedAt      *int64  `json:"updatedAt"`
 }
 
@@ -87,6 +107,21 @@ func (u Update) config() Config {
 	if u.MouseFollow != nil {
 		cfg.MouseFollow = *u.MouseFollow
 	}
+	if u.PanelOpacity != nil {
+		cfg.PanelOpacity = *u.PanelOpacity
+	}
+	if u.PanelBlurPx != nil {
+		cfg.PanelBlurPx = *u.PanelBlurPx
+	}
+	if u.RadiusStyle != nil {
+		cfg.RadiusStyle = strings.TrimSpace(*u.RadiusStyle)
+	}
+	if u.Density != nil {
+		cfg.Density = strings.TrimSpace(*u.Density)
+	}
+	if u.SurfaceStyle != nil {
+		cfg.SurfaceStyle = strings.TrimSpace(*u.SurfaceStyle)
+	}
 	return cfg
 }
 
@@ -100,7 +135,16 @@ type Asset struct {
 
 // DefaultConfig matches the built-in console look: no images, no custom color.
 func DefaultConfig() Config {
-	return Config{Overlay: DefaultOverlay, BlurPx: DefaultBlurPx, MouseFollow: true}
+	return Config{
+		Overlay:      DefaultOverlay,
+		BlurPx:       DefaultBlurPx,
+		MouseFollow:  true,
+		PanelOpacity: DefaultPanelOpacity,
+		PanelBlurPx:  DefaultPanelBlurPx,
+		RadiusStyle:  DefaultRadiusStyle,
+		Density:      DefaultDensity,
+		SurfaceStyle: DefaultSurface,
+	}
 }
 
 func validationError(format string, args ...any) error {
@@ -180,12 +224,54 @@ func validExternalImageURL(value string) bool {
 }
 
 func validateConfig(cfg Config) (Config, error) {
-	out := Config{Overlay: cfg.Overlay, BlurPx: cfg.BlurPx, MouseFollow: cfg.MouseFollow}
+	out := Config{
+		Overlay:      cfg.Overlay,
+		BlurPx:       cfg.BlurPx,
+		MouseFollow:  cfg.MouseFollow,
+		PanelOpacity: cfg.PanelOpacity,
+		PanelBlurPx:  cfg.PanelBlurPx,
+		RadiusStyle:  strings.TrimSpace(cfg.RadiusStyle),
+		Density:      strings.TrimSpace(cfg.Density),
+		SurfaceStyle: strings.TrimSpace(cfg.SurfaceStyle),
+	}
+	if out.PanelOpacity == 0 {
+		out.PanelOpacity = DefaultPanelOpacity
+	}
+	if out.RadiusStyle == "" {
+		out.RadiusStyle = DefaultRadiusStyle
+	}
+	if out.Density == "" {
+		out.Density = DefaultDensity
+	}
+	if out.SurfaceStyle == "" {
+		out.SurfaceStyle = DefaultSurface
+	}
 	if out.Overlay < 0 || out.Overlay > MaxOverlay {
 		return Config{}, validationError("背景遮罩需在 0–%d 之间。", MaxOverlay)
 	}
 	if out.BlurPx < 0 || out.BlurPx > MaxBlurPx {
 		return Config{}, validationError("模糊强度需在 0–%d 像素之间。", MaxBlurPx)
+	}
+	if out.PanelOpacity < MinPanelOpacity || out.PanelOpacity > MaxPanelOpacity {
+		return Config{}, validationError("面板透明度需在 %d–%d 之间。", MinPanelOpacity, MaxPanelOpacity)
+	}
+	if out.PanelBlurPx < 0 || out.PanelBlurPx > MaxPanelBlurPx {
+		return Config{}, validationError("面板磨砂强度需在 0–%d 像素之间。", MaxPanelBlurPx)
+	}
+	switch out.RadiusStyle {
+	case "sharp", "default", "soft":
+	default:
+		return Config{}, validationError("圆角风格仅支持 sharp、default 或 soft。")
+	}
+	switch out.Density {
+	case "compact", "comfortable":
+	default:
+		return Config{}, validationError("信息密度仅支持 compact 或 comfortable。")
+	}
+	switch out.SurfaceStyle {
+	case "flat", "crisp", "elevated":
+	default:
+		return Config{}, validationError("面板质感仅支持 flat、crisp 或 elevated。")
 	}
 	var err error
 	if out.PrimaryColor, err = normalizeColor(cfg.PrimaryColor); err != nil {

@@ -401,9 +401,150 @@ html[data-login-bg='true'] .login-page.identity-login .login-box.identity-auth-c
 
 /* ── Background effects ───────────────────────────────────────────────── */
 
+/* ── Customizable panel opacity, frosted glass, radius, density & surface ── */
+
+html[data-radius-style='sharp'] {
+  --radius-card: 4px;
+  --radius-md: 4px;
+  --radius-sm: 3px;
+  --radius-control: 3px;
+  --radius-badge: 2px;
+  --radius-popover: 4px;
+}
+
+html[data-radius-style='soft'] {
+  --radius-card: 14px;
+  --radius-md: 12px;
+  --radius-sm: 8px;
+  --radius-control: 8px;
+  --radius-badge: 6px;
+  --radius-popover: 12px;
+}
+
+html[data-surface-style='flat'] {
+  --shadow-card: none;
+  --shadow-soft: 0 2px 6px rgba(20, 26, 22, 0.05);
+}
+
+html[data-surface-style='flat'][data-theme='dark'] .card,
+html[data-surface-style='flat'][data-theme='dark'] .stat-card,
+html[data-surface-style='flat'][data-theme='dark'] .metric-tile {
+  box-shadow: none;
+}
+
+html[data-surface-style='elevated'] {
+  --shadow-card: 0 2px 8px rgba(20, 26, 22, 0.065), 0 1px 2px rgba(20, 26, 22, 0.04);
+  --shadow-soft: 0 8px 22px rgba(20, 26, 22, 0.09);
+}
+
+html[data-surface-style='elevated'][data-theme='dark'] {
+  --shadow-card: 0 4px 14px rgba(0, 0, 0, 0.42), 0 1px 3px rgba(0, 0, 0, 0.3);
+  --shadow-soft: 0 10px 28px rgba(0, 0, 0, 0.5);
+}
+
+html[data-density='compact'] .page {
+  padding: 18px 24px 36px;
+}
+
+html[data-density='compact'] .card-head {
+  padding: 14px 18px 0;
+}
+
+html[data-density='compact'] .card-body,
+html[data-density='compact'] .card-pad {
+  padding: 12px 18px 16px;
+}
+
+html[data-density='compact'] .data-table th {
+  padding: 6px 12px;
+}
+
+html[data-density='compact'] .data-table td {
+  padding: 8px 12px;
+  font-size: 12.5px;
+}
+
+html[data-density='compact'] .nav-link {
+  height: 29px;
+  font-size: 12.5px;
+}
+
+html[data-density='compact'] .stat-card {
+  padding: 11px 14px;
+}
+
+html[data-density='compact'] .stat-value {
+  font-size: 24px;
+}
+
+html[data-panel-glass='true'] .card,
+html[data-panel-glass='true'] .stat-card,
+html[data-panel-glass='true'] .metric-tile,
+html[data-panel-glass='true'] .overview-guide,
+html[data-panel-glass='true'] .login-box,
+html[data-panel-glass='true'] .notify-popover,
+html[data-panel-glass='true'] .palette,
+html[data-panel-glass='true'] .modal,
+html[data-panel-glass='true'] .drawer,
+html[data-panel-glass='true'] .toast {
+  background: color-mix(in srgb, var(--surface) var(--appearance-panel-opacity, 88%), transparent);
+  -webkit-backdrop-filter: blur(var(--appearance-panel-blur, 12px)) saturate(1.12);
+  backdrop-filter: blur(var(--appearance-panel-blur, 12px)) saturate(1.12);
+  border-color: color-mix(in srgb, var(--line-strong) 72%, transparent);
+}
+
+html[data-panel-glass='true'] .port-bay-card {
+  background: color-mix(in srgb, var(--surface) var(--appearance-panel-opacity, 88%), transparent);
+}
+
+html[data-panel-glass='true'] .sidebar {
+  background: color-mix(in srgb, var(--sidebar) var(--appearance-panel-opacity, 88%), transparent);
+  -webkit-backdrop-filter: blur(var(--appearance-panel-blur, 12px)) saturate(1.12);
+  backdrop-filter: blur(var(--appearance-panel-blur, 12px)) saturate(1.12);
+}
+
+html[data-panel-glass='true'] .topbar {
+  background: color-mix(in srgb, var(--topbar-bg) var(--appearance-panel-soft-opacity, 82%), transparent);
+  -webkit-backdrop-filter: blur(var(--appearance-panel-blur, 12px)) saturate(1.12);
+  backdrop-filter: blur(var(--appearance-panel-blur, 12px)) saturate(1.12);
+}
+
+html[data-panel-glass='true'] .appearance-dialog {
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  -webkit-backdrop-filter: blur(18px) saturate(1.15);
+  backdrop-filter: blur(18px) saturate(1.15);
+  box-shadow: var(--shadow-float);
+}
+
+.appearance-option-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+  margin-top: 2px;
+}
+
+.appearance-option-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.appearance-option-span {
+  grid-column: 1 / -1;
+}
+
+.appearance-option-item .segmented {
+  width: 100%;
+}
+
+.appearance-option-item .segmented-item {
+  flex: 1;
+}
+
 .appearance-range-row {
   display: grid;
-  grid-template-columns: 72px minmax(0, 1fr) 46px;
+  grid-template-columns: 88px minmax(0, 1fr) 48px;
   align-items: center;
   gap: 10px;
 }

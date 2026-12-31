@@ -9,6 +9,9 @@ import { cx } from '../lib/format';
 import {
   APPEARANCE_BLUR_MAX,
   APPEARANCE_OVERLAY_MAX,
+  APPEARANCE_PANEL_BLUR_MAX,
+  APPEARANCE_PANEL_OPACITY_MAX,
+  APPEARANCE_PANEL_OPACITY_MIN,
   APPEARANCE_PRESETS,
   DEFAULT_APPEARANCE,
   MAX_APPEARANCE_IMAGE_BYTES,
@@ -373,6 +376,84 @@ export function AppearanceDialog({ theme, onThemeChange, onClose }: AppearanceDi
               </button>
             </div>
             {!hexValid && <p className="appearance-error" role="alert">请输入 #RRGGBB 格式的颜色，例如 #3f6b5b。</p>}
+          </section>
+
+          <section className="appearance-section" aria-labelledby={`${uid}-panel`}>
+            <div className="appearance-section-title" id={`${uid}-panel`}>面板与质感</div>
+            <p className="appearance-hint">调节卡片、侧边栏、顶栏与弹窗的透明度、磨砂模糊、圆角与排版密度；拖动滑块可实时预览。</p>
+            <div className="appearance-range-row">
+              <label className="appearance-label" htmlFor={`${uid}-panel-opacity`}>面板不透明度</label>
+              <input
+                id={`${uid}-panel-opacity`}
+                className="appearance-range"
+                type="range"
+                min={APPEARANCE_PANEL_OPACITY_MIN}
+                max={APPEARANCE_PANEL_OPACITY_MAX}
+                step={1}
+                value={draft.panelOpacity}
+                onChange={(event) => updateDraft({ panelOpacity: Number(event.target.value) })}
+                disabled={!canEdit}
+              />
+              <output className="appearance-range-value" htmlFor={`${uid}-panel-opacity`}>{draft.panelOpacity}%</output>
+            </div>
+            <div className="appearance-range-row">
+              <label className="appearance-label" htmlFor={`${uid}-panel-blur`}>面板磨砂模糊</label>
+              <input
+                id={`${uid}-panel-blur`}
+                className="appearance-range"
+                type="range"
+                min={0}
+                max={APPEARANCE_PANEL_BLUR_MAX}
+                step={1}
+                value={draft.panelBlurPx}
+                onChange={(event) => updateDraft({ panelBlurPx: Number(event.target.value) })}
+                disabled={!canEdit || draft.panelOpacity >= 100}
+              />
+              <output className="appearance-range-value" htmlFor={`${uid}-panel-blur`}>{draft.panelBlurPx} px</output>
+            </div>
+            <div className="appearance-option-grid">
+              <div className="appearance-option-item">
+                <span className="appearance-label">圆角风格</span>
+                <Segmented
+                  ariaLabel="圆角风格"
+                  value={draft.radiusStyle}
+                  onChange={(value) => { if (canEdit) updateDraft({ radiusStyle: value }); }}
+                  options={[
+                    { value: 'sharp', label: '锐利' },
+                    { value: 'default', label: '标准' },
+                    { value: 'soft', label: '柔和' },
+                  ]}
+                  className="segmented-sm"
+                />
+              </div>
+              <div className="appearance-option-item">
+                <span className="appearance-label">信息密度</span>
+                <Segmented
+                  ariaLabel="信息密度"
+                  value={draft.density}
+                  onChange={(value) => { if (canEdit) updateDraft({ density: value }); }}
+                  options={[
+                    { value: 'compact', label: '紧凑' },
+                    { value: 'comfortable', label: '标准' },
+                  ]}
+                  className="segmented-sm"
+                />
+              </div>
+              <div className="appearance-option-item appearance-option-span">
+                <span className="appearance-label">面板质感</span>
+                <Segmented
+                  ariaLabel="面板质感"
+                  value={draft.surfaceStyle}
+                  onChange={(value) => { if (canEdit) updateDraft({ surfaceStyle: value }); }}
+                  options={[
+                    { value: 'flat', label: '极简扁平' },
+                    { value: 'crisp', label: '精致仪表' },
+                    { value: 'elevated', label: '通透浮雕' },
+                  ]}
+                  className="segmented-sm"
+                />
+              </div>
+            </div>
           </section>
 
           <section className="appearance-section" aria-labelledby={`${uid}-images`}>

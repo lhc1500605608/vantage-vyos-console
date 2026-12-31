@@ -244,8 +244,13 @@ func TestHTTPPublicReadAndAdminUpdate(t *testing.T) {
 	requireField(t, cfg, "overlay", float64(40))
 	requireField(t, cfg, "blurPx", float64(0))
 	requireField(t, cfg, "mouseFollow", true)
+	requireField(t, cfg, "panelOpacity", float64(100))
+	requireField(t, cfg, "panelBlurPx", float64(12))
+	requireField(t, cfg, "radiusStyle", "default")
+	requireField(t, cfg, "density", "comfortable")
+	requireField(t, cfg, "surfaceStyle", "crisp")
 	requireField(t, cfg, "updatedAt", nil)
-	if len(cfg) != 7 {
+	if len(cfg) != 12 {
 		t.Fatalf("public config exposes unexpected fields: %v", cfg)
 	}
 	if got := headers.Get("Cache-Control"); got != "no-store" {

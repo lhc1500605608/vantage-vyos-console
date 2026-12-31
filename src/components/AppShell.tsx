@@ -19,6 +19,7 @@ import {
   LogOut,
   Menu,
   Moon,
+  Palette,
   PanelLeftClose,
   PanelLeftOpen,
   RadioTower,
@@ -43,6 +44,7 @@ import { api, errorMessage } from '../api';
 import { SEVERITY_META, cx, initials, roleLabel, timeAgo } from '../lib/format';
 import type { SearchResults, SecurityData } from '../../shared/types';
 import { AppearanceBackdrop } from './AppearanceBackdrop';
+import { AppearanceDialog } from './AppearanceDialog';
 import { ChangesConfirmBanner, ChangesOverlay } from './ChangesOverlay';
 import { Spinner } from './ui';
 
@@ -237,11 +239,13 @@ function Sidebar({
 function Topbar({
   onOpenMenu,
   onOpenSearch,
+  onOpenAppearance,
   theme,
   onToggleTheme,
 }: {
   onOpenMenu: () => void;
   onOpenSearch: () => void;
+  onOpenAppearance: () => void;
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
 }) {
@@ -305,6 +309,9 @@ function Topbar({
         </button>
         <button type="button" className="icon-button topbar-help" title="系统与帮助" aria-label="系统与帮助" onClick={() => navigate('/system')}>
           <CircleHelp size={18} />
+        </button>
+        <button type="button" className="icon-button" onClick={onOpenAppearance} title="外观与透明度设置" aria-label="外观与透明度设置">
+          <Palette size={17} />
         </button>
         <button type="button" className="icon-button" onClick={onToggleTheme} title={theme === 'dark' ? '切换到浅色外观' : '切换到深色外观'} aria-label="切换外观主题">
           {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
@@ -697,6 +704,7 @@ export function AppShell() {
     }
   });
   const [searchOpen, setSearchOpen] = useState(false);
+  const [appearanceOpen, setAppearanceOpen] = useState(false);
   const [theme, setTheme] = useState<'light' | 'dark'>(() => (document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'));
   const location = useLocation();
   const { config: appearance } = useAppearance();
@@ -748,6 +756,7 @@ export function AppShell() {
 
   const closeSearch = useCallback(() => setSearchOpen(false), []);
   const toggleTheme = useCallback(() => setTheme((value) => (value === 'dark' ? 'light' : 'dark')), []);
+  const setThemeDirect = useCallback((next: 'light' | 'dark') => setTheme(next), []);
 
   return (
     <div className={cx('app-shell', collapsed && 'is-collapsed')}>
@@ -755,11 +764,20 @@ export function AppShell() {
       <Sidebar mobileOpen={mobileOpen} collapsed={collapsed} onToggleCollapse={toggleCollapsed} onClose={() => setMobileOpen(false)} />
       {mobileOpen && <div className="mobile-scrim" onClick={() => setMobileOpen(false)} aria-hidden="true" />}
       <div className="main">
-        <Topbar onOpenMenu={() => setMobileOpen(true)} onOpenSearch={() => setSearchOpen(true)} theme={theme} onToggleTheme={toggleTheme} />
+        <Topbar
+          onOpenMenu={() => setMobileOpen(true)}
+          onOpenSearch={() => setSearchOpen(true)}
+          onOpenAppearance={() => setAppearanceOpen(true)}
+          theme={theme}
+          onToggleTheme={toggleTheme}
+        />
         <ChangesConfirmBanner />
         <Outlet />
       </div>
       <CommandPalette open={searchOpen} onClose={closeSearch} />
+      {appearanceOpen && (
+        <AppearanceDialog theme={theme} onThemeChange={setThemeDirect} onClose={() => setAppearanceOpen(false)} />
+      )}
       <ChangesOverlay />
     </div>
   );
