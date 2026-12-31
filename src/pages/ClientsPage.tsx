@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowDown,
   ArrowUp,
   Cable,
+  Check,
+  ChevronDown,
   FileText,
   Gauge,
   Network,
@@ -611,6 +613,25 @@ export function ClientsPage() {
     }
   };
 
+  const [groupMenuOpen, setGroupMenuOpen] = useState(false);
+  const groupMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!groupMenuOpen) return;
+    const handleOutside = (event: MouseEvent) => {
+      if (groupMenuRef.current && !groupMenuRef.current.contains(event.target as Node)) setGroupMenuOpen(false);
+    };
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setGroupMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [groupMenuOpen]);
+
   const emptyInventoryDescription = liveInventory
     ? data?.leaseDataAvailable === false && data?.neighborDataAvailable === false
       ? '未读取到 DHCP 租约或邻居表数据。'
@@ -735,20 +756,52 @@ export function ClientsPage() {
                     { value: 'quarantined', label: '已拉黑', count: quarantinedIds.length },
                   ]}
                 />
-                <label className="client-group-filter">
+                <div className="client-group-filter" ref={groupMenuRef}>
                   <span>分组</span>
-                  <select
-                    className="select select-filter"
-                    value={activeGroupFilter}
-                    onChange={(event) => setGroupFilter(event.target.value)}
-                    aria-label="按分组筛选"
-                  >
-                    <option value="">全部</option>
-                    {groupCounts.map(([group, count]) => (
-                      <option key={group} value={group}>{group}（{count}）</option>
-                    ))}
-                  </select>
-                </label>
+                  <div className="client-group-dropdown">
+                    <button
+                      type="button"
+                      className={cx('client-group-trigger', groupMenuOpen && 'is-open')}
+                      onClick={() => setGroupMenuOpen((open) => !open)}
+                      aria-haspopup="listbox"
+                      aria-expanded={groupMenuOpen}
+                      aria-label="按分组筛选"
+                    >
+                      <span>{activeGroupFilter ? `${activeGroupFilter}（${groupCounts.find(([g]) => g === activeGroupFilter)?.[1] ?? 0}）` : '全部'}</span>
+                      <ChevronDown size={14} aria-hidden="true" />
+                    </button>
+                    {groupMenuOpen && (
+                      <div className="client-group-menu" role="listbox" aria-label="终端分组列表">
+                        <button
+                          type="button"
+                          role="option"
+                          aria-selected={activeGroupFilter === ''}
+                          className={cx('client-group-option', activeGroupFilter === '' && 'is-selected')}
+                          onClick={() => { setGroupFilter(''); setGroupMenuOpen(false); }}
+                        >
+                          <span>全部</span>
+                          {activeGroupFilter === '' && <Check size={14} aria-hidden="true" />}
+                        </button>
+                        {groupCounts.map(([group, count]) => (
+                          <button
+                            key={group}
+                            type="button"
+                            role="option"
+                            aria-selected={activeGroupFilter === group}
+                            className={cx('client-group-option', activeGroupFilter === group && 'is-selected')}
+                            onClick={() => { setGroupFilter(group); setGroupMenuOpen(false); }}
+                          >
+                            <span>{group}</span>
+                            <span className="client-group-option-right">
+                              <em>{count}</em>
+                              {activeGroupFilter === group && <Check size={14} aria-hidden="true" />}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
                 <span className="toolbar-result">{filtered.length} 台设备</span>
                 {editable && (
                   <button type="button" className={cx('btn btn-sm', selectMode ? 'btn-secondary' : 'btn-ghost')} onClick={toggleSelectMode}>

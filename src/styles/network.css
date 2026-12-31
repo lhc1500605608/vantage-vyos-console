@@ -762,12 +762,24 @@
   display: grid;
   grid-template-columns: minmax(0, 1.65fr) minmax(320px, 1fr);
   gap: 16px;
-  align-items: start;
+  align-items: stretch;
   margin-bottom: 16px;
 }
 
 .leases-card {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
   overflow: hidden;
+}
+
+.leases-card > .empty-state {
+  flex: 1;
+  justify-content: center;
+}
+
+.leases-card > .leases-scroll {
+  flex: 1;
 }
 
 .lease-toolbar {

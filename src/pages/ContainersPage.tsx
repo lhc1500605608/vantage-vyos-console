@@ -578,8 +578,6 @@ export function ContainersPage() {
 
           {accessSummary && <p className="ctr-access-note">{accessSummary}</p>}
 
-          {engineReady && <ContainerInsights />}
-
           <section
             className={cx('ctr-engine-strip', simulated && 'is-simulated', !engineReady && 'is-unavailable')}
             aria-label="容器引擎信息"
@@ -715,6 +713,8 @@ export function ContainersPage() {
               </div>
             </section>
           )}
+
+          {engineReady && <ContainerInsights />}
 
           <div className="ctr-tabs-row">
             <Segmented<TabKey>

@@ -1024,7 +1024,6 @@ html[data-panel-glass='true'] .card,
 html[data-panel-glass='true'] .stat-card,
 html[data-panel-glass='true'] .metric-tile,
 html[data-panel-glass='true'] .overview-guide,
-html[data-panel-glass='true'] .login-box,
 html[data-panel-glass='true'] .notify-popover,
 html[data-panel-glass='true'] .palette,
 html[data-panel-glass='true'] .modal,
@@ -1035,22 +1034,41 @@ html[data-panel-glass='true'] .ctr-engine-strip,
 html[data-panel-glass='true'] .apps-installed-card,
 html[data-panel-glass='true'] .store-template-card,
 html[data-panel-glass='true'] .reg-panel,
-html[data-panel-glass='true'] .reg-card {
-  background: color-mix(in srgb, var(--surface) var(--appearance-panel-opacity, 88%), transparent);
+html[data-panel-glass='true'] .reg-card,
+html[data-panel-glass='true'] .diag-tool-card,
+html[data-panel-glass='true'] .events-unavailable,
+html[data-panel-glass='true'] .account-security-page.identity-account .identity-panel,
+html[data-panel-glass='true'] .account-security-page.identity-account .identity-section {
+  background: color-mix(in srgb, var(--surface) var(--appearance-panel-opacity, 88%), transparent) !important;
   -webkit-backdrop-filter: blur(var(--appearance-panel-blur, 12px)) saturate(1.12);
   backdrop-filter: blur(var(--appearance-panel-blur, 12px)) saturate(1.12);
-  border-color: color-mix(in srgb, var(--line-strong) 72%, transparent);
+  border-color: color-mix(in srgb, var(--line-strong) 72%, transparent) !important;
 }
 
-/* Inline secondary summary strip adapts cleanly over wallpapers & glass panels */
+html[data-panel-glass='true'] .diag-tool-card.is-active {
+  background: color-mix(in srgb, var(--accent-soft) 72%, transparent) !important;
+  border-color: var(--accent) !important;
+}
+
+/* Inline secondary summary strip & footnotes adapt cleanly over wallpapers & glass panels */
 html[data-panel-glass='true'] .sec-strip,
 html[data-app-bg='true'] .sec-strip {
   padding: 8px 14px;
   border: 1px solid color-mix(in srgb, var(--line-strong) 68%, transparent);
   border-radius: var(--radius-card);
-  background: color-mix(in srgb, var(--surface) var(--appearance-panel-soft-opacity, 80%), transparent);
+  background: color-mix(in srgb, var(--surface) var(--appearance-panel-soft-opacity, 80%), transparent) !important;
   -webkit-backdrop-filter: blur(var(--appearance-panel-blur, 12px)) saturate(1.1);
   backdrop-filter: blur(var(--appearance-panel-blur, 12px)) saturate(1.1);
+}
+
+html[data-app-bg='true'] .page-footnote {
+  padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--line-strong) 56%, transparent);
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--surface) var(--appearance-panel-soft-opacity, 72%), transparent);
+  -webkit-backdrop-filter: blur(var(--appearance-panel-blur, 10px));
+  backdrop-filter: blur(var(--appearance-panel-blur, 10px));
+  color: var(--ink-soft);
 }
 
 /* Harmonize inner panels, fact grids, forms, segmented controls & tables under panel glass */
@@ -1058,58 +1076,177 @@ html[data-panel-glass='true'] .ci-group,
 html[data-panel-glass='true'] .ci-chart,
 html[data-panel-glass='true'] .ctr-usage-item,
 html[data-panel-glass='true'] .host-visual-block,
+html[data-panel-glass='true'] .host-facts,
+html[data-panel-glass='true'] .host-facts > div,
 html[data-panel-glass='true'] .health-bar-card,
 html[data-panel-glass='true'] .live-quick-card,
 html[data-panel-glass='true'] .device-facts,
 html[data-panel-glass='true'] .device-facts > div,
+html[data-panel-glass='true'] .posture-control,
+html[data-panel-glass='true'] .diag-placeholder,
+html[data-panel-glass='true'] .diag-result,
+html[data-panel-glass='true'] .diag-fields > div,
+html[data-panel-glass='true'] .diag-wol-result,
+html[data-panel-glass='true'] .alerts-facts,
 html[data-panel-glass='true'] .alerts-fact,
 html[data-panel-glass='true'] .alerts-config,
 html[data-panel-glass='true'] .alerts-channel-item,
 html[data-panel-glass='true'] .alerts-form,
+html[data-panel-glass='true'] .alerts-panel,
+html[data-panel-glass='true'] .alerts-signal-panel,
 html[data-panel-glass='true'] .alerts-signal-card,
+html[data-panel-glass='true'] .alerts-deliveries,
 html[data-panel-glass='true'] .alerts-delivery-wrap,
 html[data-panel-glass='true'] .alerts-guardd-card,
 html[data-panel-glass='true'] .alerts-guardd-grid > div,
+html[data-panel-glass='true'] .alerts-condition-row,
+html[data-panel-glass='true'] .backup-facts,
 html[data-panel-glass='true'] .backup-facts > div,
 html[data-panel-glass='true'] .backup-last-op,
 html[data-panel-glass='true'] .backup-verify-result,
 html[data-panel-glass='true'] .backup-table-wrap,
-html[data-panel-glass='true'] .backup-cli-card,
-html[data-panel-glass='true'] .backup-cli-block,
+html[data-panel-glass='true'] .backup-cli-step,
+html[data-panel-glass='true'] .backup-cli-code,
 html[data-panel-glass='true'] .config-toolbar,
+html[data-panel-glass='true'] .table-footnote,
+html[data-panel-glass='true'] .fw-foot,
 html[data-panel-glass='true'] .change-card,
 html[data-panel-glass='true'] .history-card,
 html[data-panel-glass='true'] .store-cat,
 html[data-panel-glass='true'] .store-stat-chip,
-html[data-panel-glass='true'] .store-health-chip {
-  background: color-mix(in srgb, var(--surface-soft) 58%, transparent);
-  border-color: color-mix(in srgb, var(--line-strong) 62%, transparent);
+html[data-panel-glass='true'] .store-health-chip,
+html[data-panel-glass='true'] .account-security-page.identity-account .identity-inline-alert {
+  background: color-mix(in srgb, var(--surface-soft) 52%, transparent) !important;
+  border-color: color-mix(in srgb, var(--line-strong) 62%, transparent) !important;
 }
 
 html[data-panel-glass='true'] .segmented {
-  background: color-mix(in srgb, var(--surface-tint) 64%, transparent);
-  border-color: color-mix(in srgb, var(--line-strong) 62%, transparent);
+  background: color-mix(in srgb, var(--surface-tint) 60%, transparent) !important;
+  border-color: color-mix(in srgb, var(--line-strong) 62%, transparent) !important;
 }
 
 html[data-panel-glass='true'] .segmented-item.is-active {
-  background: color-mix(in srgb, var(--surface) 84%, transparent);
+  background: color-mix(in srgb, var(--surface) 84%, transparent) !important;
 }
 
 html[data-panel-glass='true'] .input,
 html[data-panel-glass='true'] .select,
 html[data-panel-glass='true'] .textarea,
-html[data-panel-glass='true'] .search-field {
-  background: color-mix(in srgb, var(--surface) 66%, transparent);
-  border-color: color-mix(in srgb, var(--line-strong) 68%, transparent);
+html[data-panel-glass='true'] .search-field,
+html[data-panel-glass='true'] .client-group-trigger,
+html[data-panel-glass='true'] .account-security-page.identity-account .id-input,
+html[data-panel-glass='true'] .account-security-page.identity-account .id-btn.secondary {
+  background: color-mix(in srgb, var(--surface) 64%, transparent) !important;
+  border-color: color-mix(in srgb, var(--line-strong) 68%, transparent) !important;
 }
 
 html[data-panel-glass='true'] .data-table thead th,
-html[data-panel-glass='true'] .table-wrap {
-  background: color-mix(in srgb, var(--surface-soft) 45%, transparent);
+html[data-panel-glass='true'] .table-wrap,
+html[data-panel-glass='true'] .alerts-table-wrap {
+  background: color-mix(in srgb, var(--surface-soft) 40%, transparent) !important;
 }
 
 html[data-panel-glass='true'] .data-table tbody tr:hover td {
-  background: color-mix(in srgb, var(--surface-hover) 52%, transparent);
+  background: color-mix(in srgb, var(--surface-hover) 50%, transparent) !important;
+}
+
+/* Custom frosted group dropdown in Clients toolbar */
+.client-group-dropdown {
+  position: relative;
+}
+
+.client-group-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 96px;
+  height: 36px;
+  padding: 0 10px 0 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.client-group-trigger:hover,
+.client-group-trigger.is-open {
+  border-color: var(--accent);
+}
+
+.client-group-trigger.is-open {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.client-group-trigger svg {
+  color: var(--muted);
+  transition: transform 0.15s ease;
+}
+
+.client-group-trigger.is-open svg {
+  transform: rotate(180deg);
+}
+
+.client-group-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 60;
+  min-width: 156px;
+  max-height: 260px;
+  padding: 4px;
+  overflow-y: auto;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-popover);
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  -webkit-backdrop-filter: blur(16px) saturate(1.15);
+  backdrop-filter: blur(16px) saturate(1.15);
+  box-shadow: var(--shadow-float);
+  animation: rise-in 0.14s ease both;
+}
+
+.client-group-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: var(--radius-control);
+  color: var(--ink-soft);
+  font-size: 12.5px;
+  font-weight: 550;
+  text-align: left;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.client-group-option:hover {
+  background: var(--surface-hover);
+  color: var(--ink);
+}
+
+.client-group-option.is-selected {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-weight: 660;
+}
+
+.client-group-option-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.client-group-option-right em {
+  font-style: normal;
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
 }
 
 html[data-panel-glass='true'] .port-bay-card {

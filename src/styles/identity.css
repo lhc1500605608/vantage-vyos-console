@@ -193,9 +193,9 @@
 
 .login-page.identity-login .id-input:focus,
 .account-security-page.identity-account .id-input:focus {
-  outline: 2px solid var(--id-brand);
-  outline-offset: 1px;
+  outline: none;
   border-color: var(--id-brand);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--id-brand) 20%, transparent);
 }
 
 .login-page.identity-login .id-input[aria-invalid='true'],

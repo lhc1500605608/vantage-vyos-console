@@ -201,7 +201,6 @@ export function FirewallObjectsPage() {
               </div>
             )}
             <div className="fw-foot">
-              <div className="fw-foot-note"><ShieldCheck size={14} /><span>对象变更需暂存并应用后生效。</span></div>
               <Link to="/firewall" className="btn btn-secondary btn-sm"><ShieldCheck size={14} /> 去规则页引用对象</Link>
             </div>
           </section>

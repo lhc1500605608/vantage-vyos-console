@@ -25,7 +25,7 @@
 .object-members code { font-size: 11px; padding: 3px 7px; border-radius: var(--radius-badge); background: var(--surface-tint); color: var(--ink-soft); overflow-wrap: anywhere; }
 .object-card footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; padding-top: 4px; font-size: 11px; color: var(--muted); }
 .object-members-input { resize: vertical; min-height: 156px; line-height: 1.75; font-size: 12.5px; }
-.objects-page .fw-foot { padding: 15px 22px; border-top: 1px solid var(--line); display: flex; justify-content: space-between; gap: 16px; align-items: center; flex-wrap: wrap; }
+.objects-page .fw-foot { padding: 14px 22px; border-top: 1px solid var(--line); display: flex; justify-content: flex-end; gap: 16px; align-items: center; flex-wrap: wrap; }
 .btn-sm { height: 32px; padding: 0 12px; font-size: 12px; }
 
 /* ── Network diagnostics ────────────────────────────────────────────────── */

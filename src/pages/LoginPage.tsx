@@ -374,11 +374,18 @@ export function LoginPage() {
         <div className="login-box identity-auth-card">
           <div className="login-heading">
             <div className="login-brand">
-              <span className="identity-brand-mark" aria-hidden="true"><Route size={17} strokeWidth={2.2} /></span>
-              <strong className="login-brand-name">Vantage</strong>
-              <span className="login-context">VyOS 控制台 · {modeLabel}</span>
+              <span className="identity-brand-mark" aria-hidden="true"><Route size={19} strokeWidth={2.1} /></span>
+              <div className="login-brand-copy">
+                <strong className="login-brand-name">Vantage</strong>
+                <span className="login-brand-sub">VyOS 网络运营控制台</span>
+              </div>
+              <span className={`login-context is-${meta?.mode === 'live' ? 'live' : 'demo'}`}>
+                <i className="login-context-dot" aria-hidden="true" />
+                {modeLabel}
+              </span>
             </div>
             <h2>{challenge ? '双因素验证' : '登录控制台'}</h2>
+            {!challenge && <p className="login-subtitle">验证身份以管理路由、策略与容器服务</p>}
             {challenge && (
               <div className="identity-mfa-methods" aria-label="可用验证方式">
                 <span className="identity-mfa-methods-label">可用方式</span>
