@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Moon, Palette, RotateCcw, Sun, Upload, X } from 'lucide-react';
+import { Moon, Palette, RefreshCw, RotateCcw, Sun, Upload, X } from 'lucide-react';
 import { useAppearance } from '../context/AppearanceContext';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
@@ -55,9 +55,22 @@ function ImageSlotControl({
   const [error, setError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [previewFailed, setPreviewFailed] = useState(false);
+  const [previewTick, setPreviewTick] = useState(0);
   const fileRef = useRef<HTMLInputElement>(null);
   const inputId = `${idPrefix}-url`;
-  const preview = value && isAppearanceImageURL(value) ? value : null;
+  const rawPreview = value && isAppearanceImageURL(value) ? value : null;
+  const isExternalUrl = Boolean(rawPreview && isHttpImageURL(rawPreview));
+  const preview = (() => {
+    if (!rawPreview) return null;
+    if (!isExternalUrl || previewTick === 0) return rawPreview;
+    try {
+      const parsed = new URL(rawPreview);
+      parsed.searchParams.set('_v', `${Date.now().toString(36)}-${previewTick}`);
+      return parsed.toString();
+    } catch {
+      return rawPreview;
+    }
+  })();
   const isAsset = Boolean(value && isAppearanceAssetURL(value));
   const urlError = urlText.trim() !== '' && !isHttpImageURL(urlText.trim()) ? '仅支持 http/https 图片地址。' : null;
   const visibleError = urlError ?? error;
@@ -142,6 +155,22 @@ function ImageSlotControl({
           {uploading ? <Spinner size={14} /> : <Upload size={14} aria-hidden="true" />}
           {uploading ? '正在上传…' : '上传本地图片'}
         </button>
+        {isExternalUrl && (
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm appearance-refresh-button"
+            onClick={() => {
+              setPreviewFailed(false);
+              setPreviewTick((tick) => tick + 1);
+              window.dispatchEvent(new CustomEvent('vantage:backdrop-refresh'));
+            }}
+            disabled={uploading}
+            title="重新拉取随机背景图"
+          >
+            <RefreshCw size={13} aria-hidden="true" />
+            换一张
+          </button>
+        )}
         {value && (
           <button
             type="button"
@@ -323,7 +352,7 @@ export function AppearanceDialog({ theme, onThemeChange, onClose }: AppearanceDi
 
           <section className="appearance-section" aria-labelledby={`${uid}-theme-style`}>
             <div className="appearance-section-title" id={`${uid}-theme-style`}>主题风格</div>
-            <p className="appearance-hint">切换整套底色、侧边栏、卡片与默认强调色体系；若同时设置了自定义主题色，会叠加在所选主题之上。</p>
+            <p className="appearance-hint">切换整套界面造型（图标线条与徽章、面板框线、顶栏/侧栏风格与推荐质感），可继续微调下方质感与自定义主题色。</p>
             <div className="appearance-theme-grid" role="radiogroup" aria-label="主题风格">
               {APPEARANCE_THEMES.map((item) => {
                 const active = draft.themeStyle === item.id;
@@ -334,15 +363,24 @@ export function AppearanceDialog({ theme, onThemeChange, onClose }: AppearanceDi
                     type="button"
                     role="radio"
                     aria-checked={active}
-                    className={cx('appearance-theme-card', active && 'is-active')}
-                    onClick={() => updateDraft({ themeStyle: item.id })}
+                    className={cx('appearance-theme-card', `is-style-${item.id}`, active && 'is-active')}
+                    onClick={() =>
+                      updateDraft({
+                        themeStyle: item.id,
+                        surfaceStyle: item.surfaceStyle,
+                        radiusStyle: item.radiusStyle,
+                      })
+                    }
                     disabled={!canEdit}
                   >
-                    <span className="appearance-theme-preview" style={{ background: preview.bg }}>
-                      <i className="atp-side" style={{ background: preview.sidebar }} />
+                    <span className="appearance-theme-preview" style={{ background: preview.bg, borderColor: preview.line }}>
+                      <i className="atp-side" style={{ background: preview.sidebar, borderRightColor: preview.line }} />
                       <span className="atp-main">
-                        <i className="atp-bar" style={{ background: preview.accent }} />
-                        <i className="atp-card" style={{ background: preview.surface }} />
+                        <span className="atp-top">
+                          <i className="atp-badge" style={{ background: preview.accent }} />
+                          <i className="atp-bar" style={{ background: preview.accent }} />
+                        </span>
+                        <i className="atp-card" style={{ background: preview.surface, borderColor: preview.line }} />
                       </span>
                     </span>
                     <span className="appearance-theme-meta">

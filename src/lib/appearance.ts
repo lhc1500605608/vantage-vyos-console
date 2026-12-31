@@ -38,45 +38,57 @@ export interface AppearanceThemeOption {
   id: AppearanceThemeStyle;
   name: string;
   tagline: string;
-  light: { bg: string; surface: string; sidebar: string; accent: string };
-  dark: { bg: string; surface: string; sidebar: string; accent: string };
+  surfaceStyle: AppearanceSurfaceStyle;
+  radiusStyle: AppearanceRadiusStyle;
+  light: { bg: string; surface: string; sidebar: string; accent: string; line: string };
+  dark: { bg: string; surface: string; sidebar: string; accent: string; line: string };
 }
 
 export const APPEARANCE_THEMES: AppearanceThemeOption[] = [
   {
     id: 'vantage',
-    name: '雅致苔绿',
-    tagline: '温润纸感与松绿',
-    light: { bg: '#f7f7f4', surface: '#ffffff', sidebar: '#ffffff', accent: '#3f6b5b' },
-    dark: { bg: '#161715', surface: '#1e201d', sidebar: '#181a17', accent: '#8fb3a3' },
+    name: '经典仪表',
+    tagline: '瑞士网格 · 平衡线条',
+    surfaceStyle: 'crisp',
+    radiusStyle: 'default',
+    light: { bg: '#f7f7f4', surface: '#ffffff', sidebar: '#ffffff', accent: '#3f6b5b', line: '#d8ded9' },
+    dark: { bg: '#161715', surface: '#1e201d', sidebar: '#181a17', accent: '#8fb3a3', line: '#343832' },
   },
   {
     id: 'nordic',
-    name: '北欧冷灰',
-    tagline: '冷白板岩与钢蓝',
-    light: { bg: '#f1f5f9', surface: '#ffffff', sidebar: '#f8fafc', accent: '#25638f' },
-    dark: { bg: '#0f141b', surface: '#171f2a', sidebar: '#121922', accent: '#68a6d8' },
+    name: '极简画廊',
+    tagline: '细线圆徽 · 轻盈留白',
+    surfaceStyle: 'flat',
+    radiusStyle: 'soft',
+    light: { bg: '#f1f5f9', surface: '#ffffff', sidebar: '#f8fafc', accent: '#25638f', line: '#dbe3ee' },
+    dark: { bg: '#0f141b', surface: '#171f2a', sidebar: '#121922', accent: '#68a6d8', line: '#263344' },
   },
   {
     id: 'obsidian',
-    name: '曜石暗金',
-    tagline: '深曜石与拉丝铜',
-    light: { bg: '#f4f4f2', surface: '#ffffff', sidebar: '#faf9f7', accent: '#996228' },
-    dark: { bg: '#0c0d0f', surface: '#15171b', sidebar: '#101215', accent: '#d19d62' },
+    name: '工业机柜',
+    tagline: '粗线饰边 · 金属层次',
+    surfaceStyle: 'elevated',
+    radiusStyle: 'default',
+    light: { bg: '#f2f1ee', surface: '#ffffff', sidebar: '#f9f8f5', accent: '#996228', line: '#cec9bf' },
+    dark: { bg: '#0c0d0f', surface: '#15171b', sidebar: '#101215', accent: '#d19d62', line: '#373b44' },
   },
   {
     id: 'terminal',
-    name: '极客终端',
-    tagline: '高对比冷墨与翠绿',
-    light: { bg: '#f3f4f3', surface: '#ffffff', sidebar: '#f7f8f7', accent: '#1d7a52' },
-    dark: { bg: '#0c0f0d', surface: '#141916', sidebar: '#0f1310', accent: '#48bf84' },
+    name: '工程蓝图',
+    tagline: '方框图标 · 锐利标尺',
+    surfaceStyle: 'crisp',
+    radiusStyle: 'sharp',
+    light: { bg: '#f3f4f3', surface: '#ffffff', sidebar: '#f7f8f7', accent: '#1d7a52', line: '#b6c4ba' },
+    dark: { bg: '#0c0f0d', surface: '#141916', sidebar: '#0f1310', accent: '#48bf84', line: '#33473b' },
   },
   {
     id: 'porcelain',
-    name: '温润青瓷',
-    tagline: '暖象牙与青瓷绿',
-    light: { bg: '#f6f2ec', surface: '#fffdf9', sidebar: '#faf6f0', accent: '#2b6f6c' },
-    dark: { bg: '#191614', surface: '#231f1c', sidebar: '#1d1917', accent: '#6fb5b0' },
+    name: '温润纸感',
+    tagline: '双环圆徽 · 柔和浮雕',
+    surfaceStyle: 'elevated',
+    radiusStyle: 'soft',
+    light: { bg: '#f6f2ec', surface: '#fffdf9', sidebar: '#faf6f0', accent: '#2b6f6c', line: '#ddd3c5' },
+    dark: { bg: '#191614', surface: '#231f1c', sidebar: '#1d1917', accent: '#6fb5b0', line: '#443c35' },
   },
 ];
 

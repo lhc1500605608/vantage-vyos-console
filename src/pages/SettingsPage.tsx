@@ -519,9 +519,6 @@ export function SettingsPage() {
 
           {canEdit && (
             <div className="settings-actions">
-              <p className="settings-actions-hint">
-                保存后写入 Vantage 数据目录下的 Podman 配置；重启 <code>vantage-podman.service</code> 后完全生效。
-              </p>
               <div className="settings-actions-buttons">
                 <button type="button" className="btn btn-secondary" onClick={resetDraft} disabled={saving}>
                   <RotateCcw size={15} aria-hidden="true" />

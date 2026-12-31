@@ -839,6 +839,16 @@
   animation: fade-in 0.16s ease both;
 }
 
+.drawer-backdrop.is-sheet {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 6vh 16px 24px;
+  overflow-y: auto;
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+}
+
 .drawer {
   position: absolute;
   top: 0;
@@ -851,6 +861,21 @@
   border-left: 1px solid var(--line);
   box-shadow: var(--shadow-float);
   animation: slide-in-right 0.22s ease both;
+}
+
+.drawer.is-sheet {
+  position: relative;
+  top: auto;
+  right: auto;
+  bottom: auto;
+  max-width: 100%;
+  max-height: min(86vh, 840px);
+  margin: auto 0;
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-float);
+  animation: rise-in 0.2s ease both;
 }
 
 .drawer-head {
@@ -1894,6 +1919,16 @@ body:has(.confirm-banner) .toast-viewport {
   .drawer {
     width: 100% !important;
     border-left: 0;
+  }
+
+  .drawer-backdrop.is-sheet {
+    padding: 12px 10px 16px;
+  }
+
+  .drawer.is-sheet {
+    width: 100% !important;
+    max-height: calc(100dvh - 24px);
+    border: 1px solid var(--line-strong);
   }
 
   .drawer-head {

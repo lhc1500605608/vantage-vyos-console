@@ -435,6 +435,7 @@ export function Drawer({
   footer,
   width = 460,
   headerExtra,
+  variant = 'side',
 }: {
   open: boolean;
   onClose: () => void;
@@ -445,6 +446,7 @@ export function Drawer({
   footer?: ReactNode;
   width?: number;
   headerExtra?: ReactNode;
+  variant?: 'side' | 'sheet';
 }) {
   const titleId = useId();
   const panelRef = useRef<HTMLElement>(null);
@@ -457,9 +459,17 @@ export function Drawer({
     return () => window.clearTimeout(timer);
   }, [open]);
   if (!open) return null;
+  const isSheet = variant === 'sheet';
   return createPortal(
-    <div className="drawer-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-      <aside ref={panelRef} className="drawer" style={{ width: `min(${width}px, 100vw)` }} role="dialog" aria-modal="true" aria-labelledby={titleId}>
+    <div className={cx('drawer-backdrop', isSheet && 'is-sheet')} onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+      <aside
+        ref={panelRef}
+        className={cx('drawer', isSheet && 'is-sheet')}
+        style={{ width: isSheet ? `min(${width}px, 100%)` : `min(${width}px, 100vw)` }}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+      >
         <div className="drawer-head">
           {icon && <span className="drawer-icon">{icon}</span>}
           <div className="drawer-head-copy">

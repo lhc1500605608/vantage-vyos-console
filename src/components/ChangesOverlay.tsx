@@ -417,20 +417,36 @@ export function ChangesOverlay() {
           <Drawer
             open={drawerOpen}
             onClose={handleDrawerClose}
+            variant="sheet"
             title="变更中心"
-            subtitle="更改先暂存，应用后需限时确认保留"
-            icon={<History size={19} />}
-            width={488}
+            subtitle="更改先暂存，应用后限时确认保留"
+            icon={<History size={18} />}
+            width={660}
             headerExtra={
-              <Segmented
-                ariaLabel="变更列表视图"
-                value={tab}
-                onChange={handleTabChange}
-                options={[
-                  { value: 'staged', label: '待应用', count: staged.length },
-                  { value: 'history', label: '历史记录', count: history.length },
-                ]}
-              />
+              <div className="changes-sheet-toolbar">
+                <Segmented
+                  ariaLabel="变更列表视图"
+                  value={tab}
+                  onChange={handleTabChange}
+                  options={[
+                    { value: 'staged', label: '待应用', count: staged.length },
+                    { value: 'history', label: '历史记录', count: history.length },
+                  ]}
+                  className="segmented-sm"
+                />
+                <div className="changes-sheet-meta">
+                  <span className="changes-meta-chip">
+                    <Clock3 size={12} aria-hidden="true" />
+                    {confirmSeconds}s 自动回滚保护
+                  </span>
+                  {pending && (
+                    <span className="changes-meta-chip is-pending">
+                      <Timer size={12} aria-hidden="true" />
+                      1 项待确认
+                    </span>
+                  )}
+                </div>
+              </div>
             }
           >
             {user?.mfaEnabled && (
