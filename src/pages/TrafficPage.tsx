@@ -55,6 +55,7 @@ import {
 import { categoryIcon } from '../lib/visual';
 import type {
   AuditSettings,
+  ConntrackData,
   Flow,
   FlowInsights,
   FlowPage,
@@ -62,7 +63,7 @@ import type {
 } from '../../shared/types';
 import '../styles/secondary.css';
 
-type TrafficTab = 'flows' | 'insights' | 'policy';
+type TrafficTab = 'conntrack' | 'flows' | 'insights' | 'policy';
 
 function isBlockableIp(ip: string): boolean {
   if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) return false;
@@ -187,14 +188,21 @@ export function TrafficPage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const rawTab = searchParams.get('tab');
-  const tab: TrafficTab = rawTab === 'insights' || rawTab === 'policy' ? rawTab : 'flows';
   const flowIdParam = searchParams.get('flow');
   const flowId = flowIdParam && /^\d+$/.test(flowIdParam) ? Number(flowIdParam) : null;
+  const defaultTab: TrafficTab = mode === 'live' && !flowId ? 'conntrack' : 'flows';
+  const tab: TrafficTab =
+    rawTab === 'conntrack' || rawTab === 'insights' || rawTab === 'policy' || rawTab === 'flows'
+      ? rawTab
+      : defaultTab;
   const editable = canWrite(user?.role);
 
   const [range, setRange] = useState<FlowRange>('3h');
   const [q, setQ] = useState('');
   const [debouncedQ, setDebouncedQ] = useState('');
+  const [ctQuery, setCtQuery] = useState('');
+  const [ctProto, setCtProto] = useState('');
+  const [ctBlocking, setCtBlocking] = useState<string | null>(null);
   const [category, setCategory] = useState('');
   const [risk, setRisk] = useState('');
   const [action, setAction] = useState('');
@@ -213,6 +221,7 @@ export function TrafficPage() {
   }, [q]);
 
   const filterQuery = buildQuery({ range, q: debouncedQ, category, risk, action });
+  const conntrack = useApi<ConntrackData>('/audit/conntrack', { refreshMs: tab === 'conntrack' ? 8000 : undefined });
   const flows = useApi<FlowPage>(`/audit/flows${filterQuery}${filterQuery ? '&' : '?'}page=${page}&pageSize=12`, { refreshMs: tab === 'flows' ? 12000 : undefined });
   const insights = useApi<FlowInsights>(`/audit/insights?range=${range}`, { refreshMs: 15000 });
   const settings = useApi<AuditSettings>('/audit/settings');
@@ -231,10 +240,40 @@ export function TrafficPage() {
 
   const setTab = (next: TrafficTab) => {
     const params = new URLSearchParams(searchParams);
-    if (next === 'flows') params.delete('tab');
+    if (next === defaultTab) params.delete('tab');
     else params.set('tab', next);
     params.delete('flow');
     setSearchParams(params, { replace: true });
+  };
+
+  const filteredConntrack = useMemo(() => {
+    const items = conntrack.data?.items ?? [];
+    const term = ctQuery.trim().toLowerCase();
+    return items.filter((item) => {
+      if (ctProto && item.protocol.toLowerCase() !== ctProto) return false;
+      if (!term) return true;
+      return [
+        item.srcIp,
+        item.dstIp,
+        String(item.srcPort ?? ''),
+        String(item.dstPort ?? ''),
+        item.protocol,
+        item.state ?? '',
+      ].some((v) => v.toLowerCase().includes(term));
+    });
+  }, [conntrack.data?.items, ctQuery, ctProto]);
+
+  const stageBlockConntrackIp = async (ip: string, proto: string, port?: number) => {
+    setCtBlocking(ip);
+    try {
+      const reason = `实时连接封禁 · ${proto.toUpperCase()}${port ? `:${port}` : ''}`.slice(0, 40);
+      const change = await changes.stage({ type: 'security.block_source', payload: { ip, reason } });
+      toast.info(`“${change.title}”已暂存，请前往变更中心应用并确认。`, '已加入变更队列');
+    } catch (err) {
+      toast.error(errorMessage(err), '无法暂存封禁规则');
+    } finally {
+      setCtBlocking(null);
+    }
   };
 
   const openFlow = (id: number) => {
@@ -341,8 +380,8 @@ export function TrafficPage() {
         description="会话检索、流量洞察与审计策略。"
         actions={
           <>
-            <button type="button" className="btn btn-secondary" onClick={() => { flows.refetch(); insights.refetch(); settings.refetch(); }} disabled={flows.refreshing || insights.refreshing}>
-              <RefreshCw size={15} className={flows.refreshing ? 'spin' : undefined} />
+            <button type="button" className="btn btn-secondary" onClick={() => { conntrack.refetch(); flows.refetch(); insights.refetch(); settings.refetch(); }} disabled={conntrack.refreshing || flows.refreshing || insights.refreshing}>
+              <RefreshCw size={15} className={conntrack.refreshing || flows.refreshing ? 'spin' : undefined} />
               刷新
             </button>
             <button type="button" className="btn btn-secondary" onClick={handleExport} disabled={exporting}>
@@ -359,12 +398,13 @@ export function TrafficPage() {
           value={tab}
           onChange={setTab}
           options={[
+            { value: 'conntrack', label: '实时连接', icon: Activity },
             { value: 'flows', label: '会话审计', icon: ListFilter },
             { value: 'insights', label: '应用洞察', icon: ChartNoAxesColumnIncreasing },
             { value: 'policy', label: '审计策略', icon: SlidersHorizontal },
           ]}
         />
-        {tab !== 'policy' && (
+        {(tab === 'flows' || tab === 'insights') && (
           <div className="traffic-range-control">
             <span>统计范围</span>
             <Segmented ariaLabel="统计时间范围" value={range} onChange={(next) => { setRange(next); setPage(1); }} options={rangeOptions} className="segmented-sm" />
@@ -372,7 +412,130 @@ export function TrafficPage() {
         )}
       </div>
 
-      {tab !== 'policy' && (
+      {tab === 'conntrack' && (
+        <>
+          <section className="sec-strip" aria-label="连接跟踪汇总">
+            <span className="sec-stat">
+              <span>活跃连接</span>
+              <strong>{conntrack.data?.count != null ? formatCount(conntrack.data.count) : formatCount(conntrack.data?.items.length ?? 0)}<small> 条</small></strong>
+            </span>
+            <span className="sec-stat">
+              <span>连接表容量</span>
+              <strong>{conntrack.data?.max != null ? formatCount(conntrack.data.max) : '—'}</strong>
+              {conntrack.data?.count != null && conntrack.data?.max != null && conntrack.data.max > 0 && (
+                <em>占用 {((conntrack.data.count / conntrack.data.max) * 100).toFixed(2)}%</em>
+              )}
+            </span>
+            <span className="sec-stat">
+              <span>当前展示</span>
+              <strong>{formatCount(filteredConntrack.length)}<small> 条</small></strong>
+              {conntrack.data?.truncated && <em>已按字节降序截断前 500 条</em>}
+            </span>
+            <span className="sec-stat">
+              <span>采集来源</span>
+              <strong>{conntrack.data?.source === 'procfs' ? '内核 Conntrack' : conntrack.data?.source === 'conntrack' ? 'conntrack CLI' : conntrack.data?.source === 'demo' ? '演示数据' : '未就绪'}</strong>
+              {conntrack.data?.collectedAt ? <em>更新于 {timeAgo(conntrack.data.collectedAt)}</em> : null}
+            </span>
+          </section>
+
+          <section className="card table-card flow-table-card">
+            <div className="flow-filter-bar">
+              <SearchInput value={ctQuery} onChange={setCtQuery} placeholder="搜索源/目的 IP、端口、协议或连接状态…" className="flow-search" />
+              <select className="select select-filter" value={ctProto} onChange={(event) => setCtProto(event.target.value)} aria-label="按协议筛选">
+                <option value="">全部协议</option>
+                <option value="tcp">TCP</option>
+                <option value="udp">UDP</option>
+                <option value="icmp">ICMP</option>
+                <option value="icmpv6">ICMPv6</option>
+              </select>
+              {(ctQuery || ctProto) && (
+                <button type="button" className="btn btn-ghost btn-sm filter-clear" onClick={() => { setCtQuery(''); setCtProto(''); }}>
+                  <X size={14} /> 清除筛选
+                </button>
+              )}
+            </div>
+
+            {conntrack.loading && !conntrack.data && <LoadingState label="正在读取内核活跃连接…" rows={5} />}
+            {conntrack.error && !conntrack.data && <div className="card-pad"><ErrorState message={conntrack.error} onRetry={conntrack.refetch} /></div>}
+            {conntrack.data && !conntrack.data.available && (
+              <EmptyState
+                icon={Activity}
+                title="连接跟踪数据暂不可用"
+                description={conntrack.data.errors?.[0] ?? '未能读取内核 conntrack 表，请确认 guardd 已运行且内核已启用 nf_conntrack。'}
+              />
+            )}
+            {conntrack.data && conntrack.data.available && filteredConntrack.length === 0 && (
+              <EmptyState
+                icon={Activity}
+                title={ctQuery || ctProto ? '没有匹配的活跃连接' : '当前无活跃转发连接'}
+                description={ctQuery || ctProto ? '可更换搜索词或清除协议筛选。' : '当前路由器内核连接跟踪表为空，产生经过路由器的流量后将实时展示。'}
+              />
+            )}
+            {conntrack.data && conntrack.data.available && filteredConntrack.length > 0 && (
+              <div className="table-scroll">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>协议 / 状态</th>
+                      <th>源地址</th>
+                      <th>目的地址</th>
+                      <th className="num">下行 / 上行</th>
+                      <th className="num">数据包</th>
+                      <th className="num">TTL</th>
+                      {editable && <th className="col-action">处置</th>}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredConntrack.map((item, idx) => {
+                      const remoteIp = isBlockableIp(item.dstIp) ? item.dstIp : isBlockableIp(item.srcIp) ? item.srcIp : null;
+                      return (
+                        <tr key={`${item.protocol}-${item.srcIp}-${item.srcPort ?? 0}-${item.dstIp}-${item.dstPort ?? 0}-${idx}`}>
+                          <td>
+                            <div className="inline-badges">
+                              <Badge tone="neutral">{item.protocol.toUpperCase()}</Badge>
+                              {item.state && (
+                                <Badge tone={item.state === 'ESTABLISHED' || item.state === 'ASSURED' ? 'success' : 'neutral'}>
+                                  {item.state}
+                                </Badge>
+                              )}
+                            </div>
+                          </td>
+                          <td className="mono">{item.srcIp}{item.srcPort ? `:${item.srcPort}` : ''}</td>
+                          <td className="mono">{item.dstIp}{item.dstPort ? `:${item.dstPort}` : ''}</td>
+                          <td className="num mono">
+                            <span title="回程字节">↓ {formatBytes(item.bytesReply)}</span>
+                            <span className="sub-cell">↑ {formatBytes(item.bytesOrig)}</span>
+                          </td>
+                          <td className="num mono">{formatCount(item.packetsOrig + item.packetsReply)}</td>
+                          <td className="num mono">{item.ttlSeconds != null ? `${item.ttlSeconds}s` : '—'}</td>
+                          {editable && (
+                            <td className="col-action">
+                              {remoteIp ? (
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-sm"
+                                  disabled={ctBlocking === remoteIp}
+                                  onClick={() => stageBlockConntrackIp(remoteIp, item.protocol, item.dstPort)}
+                                >
+                                  <ShieldBan size={13} /> 封禁
+                                </button>
+                              ) : (
+                                <span className="muted">—</span>
+                              )}
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        </>
+      )}
+
+      {(tab === 'flows' || tab === 'insights') && (
         <section className="sec-strip" aria-label="流量审计汇总">
           <span className="sec-stat">
             <span>审计会话</span>

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"vantage/internal/changes"
+	"vantage/internal/hostfacts"
 	"vantage/internal/ipc"
 	"vantage/internal/vyos"
 )
@@ -119,6 +120,46 @@ func (c *SocketGuardClient) Confirm(ctx context.Context, txID string) (*GuardTx,
 // Rollback rolls back a transaction previously submitted through the API socket.
 func (c *SocketGuardClient) Rollback(ctx context.Context, txID string) (*GuardTx, error) {
 	return c.call(ctx, ipc.Request{Op: "rollback", TxID: txID}, 180*time.Second)
+}
+
+// HostObs fetches the read-only privileged host observation snapshot
+// (conntrack, kernel firewall logs, multi-source DHCP leases) from guardd.
+func (c *SocketGuardClient) HostObs(ctx context.Context) (*hostfacts.PrivilegedSnapshot, error) {
+	if c == nil || c.Socket == "" {
+		return nil, &GuardCallError{Code: "NO_SOCKET", Message: "未配置 guardd API socket 路径。", Transport: true}
+	}
+	dialer := net.Dialer{Timeout: 2 * time.Second}
+	conn, err := dialer.DialContext(ctx, "unix", c.Socket)
+	if err != nil {
+		return nil, &GuardCallError{Code: "GUARD_UNREACHABLE", Message: "无法连接 guardd：" + err.Error(), Transport: true}
+	}
+	defer conn.Close()
+	deadline := time.Now().Add(6 * time.Second)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
+	_ = conn.SetDeadline(deadline)
+	raw, err := json.Marshal(ipc.Request{Op: "host-obs"})
+	if err != nil {
+		return nil, err
+	}
+	raw = append(raw, '\n')
+	if _, err := conn.Write(raw); err != nil {
+		return nil, &GuardCallError{Code: "GUARD_IO", Message: "向 guardd 发送请求失败：" + err.Error(), Transport: true}
+	}
+	scanner := bufio.NewScanner(conn)
+	scanner.Buffer(make([]byte, 4096), ipc.MaxLineBytes)
+	if !scanner.Scan() {
+		return nil, &GuardCallError{Code: "GUARD_IO", Message: "guardd 未返回 host-obs 响应。", Transport: true}
+	}
+	var response ipc.Response
+	if err := json.Unmarshal(scanner.Bytes(), &response); err != nil {
+		return nil, &GuardCallError{Code: "GUARD_PROTOCOL", Message: "无法解析 guardd 响应：" + err.Error(), Transport: true}
+	}
+	if !response.OK || response.HostObs == nil {
+		return nil, &GuardCallError{Code: response.Code, Message: response.Error}
+	}
+	return response.HostObs, nil
 }
 
 func asGuardCallError(err error) (*GuardCallError, bool) {

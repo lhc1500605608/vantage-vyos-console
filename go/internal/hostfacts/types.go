@@ -20,6 +20,12 @@ const (
 	MaxLeaseFileBytes = 4 << 20
 	// MaxLeases caps the number of leases returned (all files combined).
 	MaxLeases = 8192
+	// MaxConntrackBytes caps text read from /proc/net/nf_conntrack.
+	MaxConntrackBytes = 4 << 20
+	// MaxConntrackEntries caps the number of active conntrack sessions returned.
+	MaxConntrackEntries = 500
+	// MaxFirewallLogEntries caps the number of parsed kernel firewall log entries.
+	MaxFirewallLogEntries = 200
 	// MaxTemperatureSensors caps how many thermal/hwmon readings are returned.
 	MaxTemperatureSensors = 64
 	// MaxEDACControllers caps how many EDAC memory controllers are inspected.
@@ -457,3 +463,76 @@ type StatFSInfo struct {
 
 // StatFSFunc returns filesystem statistics for an absolute mount path.
 type StatFSFunc func(path string) (StatFSInfo, error)
+
+// ---------------------------------------------------------------------------
+// Conntrack active connections
+// ---------------------------------------------------------------------------
+
+// ConntrackEntry is one active Linux netfilter conntrack session parsed from
+// /proc/net/nf_conntrack or `conntrack -L -o extended`.
+type ConntrackEntry struct {
+	Family       string `json:"family"`
+	Protocol     string `json:"protocol"`
+	State        string `json:"state,omitempty"`
+	SrcIP        string `json:"srcIp"`
+	SrcPort      int    `json:"srcPort,omitempty"`
+	DstIP        string `json:"dstIp"`
+	DstPort      int    `json:"dstPort,omitempty"`
+	ReplySrcIP   string `json:"replySrcIp,omitempty"`
+	ReplyDstIP   string `json:"replyDstIp,omitempty"`
+	BytesOrig    uint64 `json:"bytesOrig"`
+	BytesReply   uint64 `json:"bytesReply"`
+	PacketsOrig  uint64 `json:"packetsOrig"`
+	PacketsReply uint64 `json:"packetsReply"`
+	TTLSeconds   int    `json:"ttlSeconds,omitempty"`
+	Assured      bool   `json:"assured,omitempty"`
+}
+
+// ConntrackFacts is the bounded active conntrack snapshot. Count/Max come from
+// /proc/sys/net/netfilter/nf_conntrack_{count,max} when readable.
+type ConntrackFacts struct {
+	SectionStatus
+	Count  *int64           `json:"count,omitempty"`
+	Max    *int64           `json:"max,omitempty"`
+	Source string           `json:"source,omitempty"`
+	Items  []ConntrackEntry `json:"items"`
+}
+
+// ---------------------------------------------------------------------------
+// Firewall kernel drop/reject logs
+// ---------------------------------------------------------------------------
+
+// FirewallLogEntry is one netfilter/VyOS firewall log line parsed from
+// `journalctl -k`.
+type FirewallLogEntry struct {
+	ID         string `json:"id"`
+	Timestamp  int64  `json:"ts"`
+	Action     string `json:"action"`
+	Chain      string `json:"chain,omitempty"`
+	Rule       string `json:"rule,omitempty"`
+	Prefix     string `json:"prefix,omitempty"`
+	InIface    string `json:"inIface,omitempty"`
+	OutIface   string `json:"outIface,omitempty"`
+	SrcIP      string `json:"srcIp"`
+	DstIP      string `json:"dstIp"`
+	Protocol   string `json:"protocol"`
+	SrcPort    int    `json:"srcPort,omitempty"`
+	DstPort    int    `json:"dstPort,omitempty"`
+	RawSummary string `json:"rawSummary,omitempty"`
+}
+
+// FirewallLogFacts is the bounded read-only firewall kernel log snapshot.
+type FirewallLogFacts struct {
+	SectionStatus
+	Source string             `json:"source,omitempty"`
+	Items  []FirewallLogEntry `json:"items"`
+}
+
+// PrivilegedSnapshot bundles read-only host observations that may require
+// root or journal/kea group membership on hardened hosts (bridged via guardd).
+type PrivilegedSnapshot struct {
+	CollectedAt  time.Time        `json:"collectedAt"`
+	Conntrack    ConntrackFacts   `json:"conntrack"`
+	FirewallLogs FirewallLogFacts `json:"firewallLogs"`
+	Leases       LeaseFacts       `json:"leases"`
+}

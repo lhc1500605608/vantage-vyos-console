@@ -22,6 +22,7 @@ type Service interface {
 	DHCP(ctx context.Context) (*DhcpData, error)
 	WireGuard(ctx context.Context) (*WireGuardData, error)
 	Security(ctx context.Context) (*SecurityData, error)
+	Conntrack(ctx context.Context) (*ConntrackData, error)
 	System(ctx context.Context) (*SystemData, error)
 	ConfigText(ctx context.Context) (string, error)
 	Search(ctx context.Context, query string) (*SearchResults, error)

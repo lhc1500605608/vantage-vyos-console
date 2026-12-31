@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"vantage/internal/changes"
+	"vantage/internal/hostfacts"
 	"vantage/internal/telemetry"
 )
 
@@ -857,6 +858,26 @@ func (s *DemoService) Search(ctx context.Context, query string) (*SearchResults,
 		results.Flows = append(results.Flows, SearchFlow{ID: flow.ID, Ts: flow.Ts, Label: fmt.Sprintf("%s → %s · %s", flow.ClientName, target, flow.App)})
 	}
 	return results, nil
+}
+
+// Conntrack implements GET /api/audit/conntrack in demo mode.
+func (s *DemoService) Conntrack(ctx context.Context) (*ConntrackData, error) {
+	count := int64(4)
+	max := int64(262144)
+	return &ConntrackData{
+		Mode:        changes.ModeDemo,
+		Available:   true,
+		Source:      "demo",
+		Count:       &count,
+		Max:         &max,
+		CollectedAt: s.nowMs(),
+		Items: []hostfacts.ConntrackEntry{
+			{Family: "ipv4", Protocol: "tcp", State: "ESTABLISHED", SrcIP: "192.168.10.101", SrcPort: 54120, DstIP: "1.1.1.1", DstPort: 443, BytesOrig: 48200, BytesReply: 382400, PacketsOrig: 320, PacketsReply: 410, TTLSeconds: 431820, Assured: true},
+			{Family: "ipv4", Protocol: "udp", State: "ASSURED", SrcIP: "192.168.10.105", SrcPort: 51820, DstIP: "198.51.100.14", DstPort: 51820, BytesOrig: 128400, BytesReply: 942100, PacketsOrig: 890, PacketsReply: 1024, TTLSeconds: 175, Assured: true},
+			{Family: "ipv4", Protocol: "tcp", State: "ESTABLISHED", SrcIP: "192.168.10.108", SrcPort: 49200, DstIP: "140.82.121.4", DstPort: 443, BytesOrig: 14200, BytesReply: 62800, PacketsOrig: 88, PacketsReply: 112, TTLSeconds: 431910, Assured: true},
+			{Family: "ipv4", Protocol: "udp", State: "ASSURED", SrcIP: "192.168.10.101", SrcPort: 60112, DstIP: "223.5.5.5", DstPort: 53, BytesOrig: 420, BytesReply: 980, PacketsOrig: 4, PacketsReply: 4, TTLSeconds: 28, Assured: true},
+		},
+	}, nil
 }
 
 // PrepareChange implements changes.Router. It reads the current demo state

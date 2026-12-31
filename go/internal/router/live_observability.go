@@ -76,6 +76,7 @@ type dnsProbeResult struct {
 
 type observability struct {
 	facts           FactsProvider
+	guardObs        PrivilegedObsProvider
 	factsTTL        time.Duration
 	factsTimeout    time.Duration
 	dnsProbe        DNSProbeFunc
@@ -147,6 +148,14 @@ func (o *observability) observe(ctx context.Context) (hostfacts.Snapshot, bool, 
 	reqCtx, cancel := context.WithTimeout(ctx, o.factsTimeout)
 	defer cancel()
 	snapshot := o.facts.Snapshot(reqCtx)
+	// When local unprivileged lease reading failed (e.g. /config/dhcp is owned
+	// by _kea:vyattacfg), hydrate leases transparently via guardd's read-only
+	// privileged host-obs IPC if available.
+	if !snapshot.Leases.Available && o.guardObs != nil {
+		if privSnap, err := o.guardObs.HostObs(reqCtx); err == nil && privSnap != nil && privSnap.Leases.Available {
+			snapshot.Leases = privSnap.Leases
+		}
+	}
 	rates := map[string]hostfacts.InterfaceRate{}
 	if o.factsPrev != nil {
 		for _, rate := range hostfacts.ComputeInterfaceRates(*o.factsPrev, snapshot) {

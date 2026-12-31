@@ -959,6 +959,36 @@ export interface AuditSettings {
   };
 }
 
+export interface ConntrackEntry {
+  family: string;
+  protocol: string;
+  state?: string;
+  srcIp: string;
+  srcPort?: number;
+  dstIp: string;
+  dstPort?: number;
+  replySrcIp?: string;
+  replyDstIp?: string;
+  bytesOrig: number;
+  bytesReply: number;
+  packetsOrig: number;
+  packetsReply: number;
+  ttlSeconds?: number;
+  assured?: boolean;
+}
+
+export interface ConntrackData {
+  mode: 'live' | 'demo';
+  available: boolean;
+  source?: string;
+  count?: number | null;
+  max?: number | null;
+  truncated?: boolean;
+  collectedAt: number;
+  items: ConntrackEntry[];
+  errors?: string[];
+}
+
 // ── Production ops alerts (admin-only, A1 Go backend) ───────────────────────
 
 /** Redacted outbound alert channel. url is always scheme://host/… — never path/query tokens or secrets. */

@@ -5,11 +5,13 @@ import (
 	"errors"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"vantage/internal/backup"
 	"vantage/internal/backupweb"
 	"vantage/internal/guard"
+	"vantage/internal/hostfacts"
 	"vantage/internal/ipc"
 	"vantage/internal/rescue"
 )
@@ -79,6 +81,30 @@ type service struct {
 	started time.Time
 	version string
 	pid     int
+
+	obsMu       sync.Mutex
+	facts       *hostfacts.Collector
+	obsCache    *hostfacts.PrivilegedSnapshot
+	obsCachedAt time.Time
+}
+
+func (s *service) hostObsSnapshot(ctx context.Context) *hostfacts.PrivilegedSnapshot {
+	s.obsMu.Lock()
+	defer s.obsMu.Unlock()
+	if s.obsCache != nil && time.Since(s.obsCachedAt) < 3*time.Second {
+		cp := *s.obsCache
+		return &cp
+	}
+	if s.facts == nil {
+		s.facts = hostfacts.New(hostfacts.Options{})
+	}
+	snapCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	snap := s.facts.PrivilegedSnapshot(snapCtx)
+	s.obsCache = &snap
+	s.obsCachedAt = time.Now()
+	cp := snap
+	return &cp
 }
 
 func deadlinePointer(deadline time.Time) *time.Time {
@@ -114,7 +140,7 @@ func journalResponse(journal guard.Journal, message string) ipc.Response {
 func opContext(parent context.Context, op string) (context.Context, context.CancelFunc) {
 	timeout := 30 * time.Second
 	switch op {
-	case "status", "journal", "snapshots":
+	case "status", "journal", "snapshots", "host-obs":
 		timeout = 15 * time.Second
 	case "diff", "adopt-baseline":
 		timeout = 60 * time.Second
@@ -237,6 +263,11 @@ func (s *service) handleAPI(ctx context.Context, _ ipc.Peer, req ipc.Request) ip
 			return ipc.ErrorResponse("INVALID_REQUEST", "status is read-only and accepts no parameters")
 		}
 		return s.apiStatusResponse()
+	case "host-obs":
+		if len(req.Changes) > 0 || req.Summary != "" || req.TxID != "" || req.Snapshot != "" || req.Service != "" {
+			return ipc.ErrorResponse("INVALID_REQUEST", "host-obs is read-only and accepts no parameters")
+		}
+		return ipc.Response{OK: true, HostObs: s.hostObsSnapshot(ctx)}
 	case "apply":
 		journal, err := s.engine.Apply(ctx, req.Summary, req.Changes)
 		if err != nil {

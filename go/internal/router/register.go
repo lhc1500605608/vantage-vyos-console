@@ -204,6 +204,7 @@ func (m *Module) Mount(srv *httpapi.Server) {
 	srv.HandleFunc("GET /api/clients", m.handleClients)
 	srv.HandleFunc("GET /api/dhcp", m.handleDHCP)
 	srv.HandleFunc("GET /api/security", m.handleSecurity)
+	srv.HandleFunc("GET /api/audit/conntrack", m.handleConntrack)
 	srv.HandleFunc("GET /api/system", m.handleSystem)
 	srv.HandleFunc("GET /api/config/running", httpapi.WrapRole(m.handleConfigRunning, model.RoleAdmin))
 	srv.HandleFunc("GET /api/search", m.handleSearch)
@@ -368,6 +369,15 @@ func (m *Module) handleDHCP(w http.ResponseWriter, r *http.Request) {
 
 func (m *Module) handleSecurity(w http.ResponseWriter, r *http.Request) {
 	data, err := m.router.Security(r.Context())
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	httpapi.WriteJSON(w, http.StatusOK, data)
+}
+
+func (m *Module) handleConntrack(w http.ResponseWriter, r *http.Request) {
+	data, err := m.router.Conntrack(r.Context())
 	if err != nil {
 		fail(w, err)
 		return

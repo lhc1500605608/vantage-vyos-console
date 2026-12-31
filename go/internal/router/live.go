@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"vantage/internal/changes"
+	"vantage/internal/hostfacts"
 	"vantage/internal/redact"
 	"vantage/internal/telemetry"
 )
@@ -73,6 +74,11 @@ type LiveService struct {
 	backend        LiveChangeBackend
 	db             *sql.DB
 	obs            *observability
+	guardObs       PrivilegedObsProvider
+
+	privObsMu    sync.Mutex
+	privObsCache *hostfacts.PrivilegedSnapshot
+	privObsAt    time.Time
 
 	mu             sync.RWMutex
 	cachedHostname string
@@ -109,6 +115,10 @@ func NewLiveService(opts LiveOptions) (*LiveService, error) {
 		telemetry: telemetryOrNoop(opts.Telemetry), now: clock,
 		client: client, secrets: opts.Secrets, db: opts.DB, obs: newObservability(opts, clock),
 		cachedHostname: "vyos", cachedVersion: opts.Version,
+	}
+	if priv, ok := opts.Guard.(PrivilegedObsProvider); ok && opts.Guard != nil {
+		s.guardObs = priv
+		s.obs.guardObs = priv
 	}
 	switch {
 	case opts.Backend != nil:
@@ -454,18 +464,50 @@ func (s *LiveService) Security(ctx context.Context) (*SecurityData, error) {
 	if flowCount > 0 {
 		baselineDetail, baselineStatus = "正在根据已接入的流记录建立基线", "monitoring"
 	}
+	events := []changes.SecurityEvent{}
+	var score *int
+	stats := SecurityStats{EventsToday: 0, Blocked: 0, Unresolved: 0, BlockedSources: int64(len(blocks))}
+	loggingDetail := fmt.Sprintf("%d 条规则开启 log 记录", loggingRules)
+	ipsDetail, ipsStatus := "需要接入 IDS / IPS 事件源", "unknown"
+	notices := []string{"仅展示由本控制台创建的 [VP:sec:*] 封禁规则组；IDS/IPS 事件需接入独立事件源。"}
+
+	if privSnap, ok := s.privilegedObs(ctx); ok && privSnap.FirewallLogs.Available {
+		resolvedMap := loadResolvedSecurityEvents(ctx, s.db)
+		builtEvents, eventsToday, blockedHits := buildFirewallLogEvents(privSnap.FirewallLogs.Items, resolvedMap, s.nowMs())
+		events = builtEvents
+		var unresolved int64
+		for _, ev := range events {
+			if !ev.Resolved {
+				unresolved++
+			}
+		}
+		stats.EventsToday = eventsToday
+		stats.Blocked = blockedHits
+		stats.Unresolved = unresolved
+		computed := computeLiveSecurityScore(boundaryStatus == "active", loggingRules > 0 || blockedHits > 0, unresolved)
+		score = &computed
+		if blockedHits > 0 {
+			loggingStatus = "active"
+			loggingDetail = fmt.Sprintf("%d 条规则开启 log · 已捕获 %d 条内核拦截命中", loggingRules, blockedHits)
+		} else {
+			loggingDetail = fmt.Sprintf("%d 条规则开启 log · 内核日志通道已连通", loggingRules)
+		}
+		ipsStatus = "monitoring"
+		ipsDetail = fmt.Sprintf("已接入内核防火墙日志（%d 条记录）", len(privSnap.FirewallLogs.Items))
+		notices = []string{"已实时接入内核防火墙（journalctl）拦截日志；一键封禁将通过 [VP:sec:*] 规则组下发。"}
+	}
 	return &SecurityData{
-		Mode: changes.ModeLive, Score: nil,
-		Stats:  SecurityStats{EventsToday: 0, Blocked: 0, Unresolved: 0, BlockedSources: int64(len(blocks))},
-		Events: []changes.SecurityEvent{}, ActiveBlocks: blocks,
+		Mode: changes.ModeLive, Score: score,
+		Stats:  stats,
+		Events: events, ActiveBlocks: blocks,
 		Controls: []changes.SecurityControl{
 			{ID: "boundary", Label: "边界访问控制", Detail: fmt.Sprintf("转发链默认 %s · 入站链默认 %s", forwardDefault, inputDefault), Status: boundaryStatus},
-			{ID: "logging", Label: "规则命中日志", Detail: fmt.Sprintf("%d 条规则开启 log 记录", loggingRules), Status: loggingStatus},
+			{ID: "logging", Label: "规则命中日志", Detail: loggingDetail, Status: loggingStatus},
 			{ID: "intel", Label: "威胁情报匹配", Detail: "需要接入外部情报源", Status: "unknown"},
-			{ID: "ips", Label: "入侵防御签名", Detail: "需要接入 IDS / IPS 事件源", Status: "unknown"},
+			{ID: "ips", Label: "入侵防御签名", Detail: ipsDetail, Status: ipsStatus},
 			{ID: "baseline", Label: "异常流量基线", Detail: baselineDetail, Status: baselineStatus},
 		},
-		Notices: []string{"仅展示由本控制台创建的 [VP:sec:*] 封禁规则组；IDS/IPS 事件需接入独立事件源。"},
+		Notices: notices,
 	}, nil
 }
 
@@ -680,10 +722,13 @@ func (s *LiveService) RevertChange(ctx context.Context, change *changes.StoredCh
 	return s.backend.Revert(ctx, change, snapshot)
 }
 
-// ResolveEvent implements POST /api/security/events/:id/resolve; live mode has
-// no local security event source.
+// ResolveEvent implements POST /api/security/events/:id/resolve for live
+// kernel firewall log events (IDs prefixed with "fwlog-").
 func (s *LiveService) ResolveEvent(ctx context.Context, id string, resolved bool) error {
-	return changes.NewAppError(404, "NOT_FOUND", "实时模式没有本地安全事件源。")
+	if !strings.HasPrefix(id, "fwlog-") || s.db == nil {
+		return changes.NewAppError(404, "NOT_FOUND", "未找到对应的安全事件。")
+	}
+	return saveResolvedSecurityEvent(ctx, s.db, id, resolved)
 }
 
 var (

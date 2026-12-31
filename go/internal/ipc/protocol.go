@@ -12,6 +12,7 @@ import (
 
 	"vantage/internal/backup"
 	"vantage/internal/guard"
+	"vantage/internal/hostfacts"
 	"vantage/internal/vyos"
 )
 
@@ -101,6 +102,9 @@ type Response struct {
 	BackupRun    *backup.RunSummary    `json:"backupRun,omitempty"`
 	BackupVerify *backup.VerifySummary `json:"backupVerify,omitempty"`
 	BackupChunk  *backup.Chunk         `json:"backupChunk,omitempty"`
+	// Read-only privileged host observations (conntrack, kernel firewall logs,
+	// multi-source DHCP leases) returned by `host-obs` on the API socket.
+	HostObs *hostfacts.PrivilegedSnapshot `json:"hostObs,omitempty"`
 }
 
 func ErrorResponse(code, message string) Response {

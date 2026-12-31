@@ -22,8 +22,25 @@ var (
 	DefaultIPPaths = []string{"/usr/sbin/ip", "/usr/bin/ip", "/sbin/ip", "/bin/ip"}
 	// DefaultSystemctlPaths are the candidate locations of `systemctl`.
 	DefaultSystemctlPaths = []string{"/usr/bin/systemctl", "/bin/systemctl"}
-	// DefaultLeaseFiles are VyOS's usual Kea memfile lease databases.
+	// DefaultJournalctlPaths are the candidate locations of `journalctl`.
+	DefaultJournalctlPaths = []string{"/usr/bin/journalctl", "/bin/journalctl"}
+	// DefaultConntrackPaths are the candidate locations of `conntrack`.
+	DefaultConntrackPaths = []string{"/usr/sbin/conntrack", "/usr/bin/conntrack", "/sbin/conntrack"}
+	// DefaultLeaseFiles are VyOS's primary Kea memfile lease databases.
 	DefaultLeaseFiles = []string{"/run/kea/kea-leases4.csv", "/run/kea/kea-leases6.csv"}
+	// DefaultExtraLeaseFiles are additional VyOS 1.4/1.5 Kea and ISC DHCP
+	// lease locations probed automatically when LeaseFiles is not overridden.
+	DefaultExtraLeaseFiles = []string{
+		"/config/dhcp/dhcp4-leases.csv",
+		"/config/dhcp/dhcp6-leases.csv",
+		"/config/dhcp/kea-leases4.csv",
+		"/config/dhcp/kea-leases6.csv",
+		"/var/lib/kea/kea-leases4.csv",
+		"/var/lib/kea/kea-leases6.csv",
+		"/config/dhcpd.leases",
+		"/var/lib/dhcp/dhcpd.leases",
+		"/var/lib/dhcp/dhcpd6.leases",
+	}
 	// DefaultServiceUnits are the systemd units observed when Options.ServiceUnits
 	// is nil. Override with the units relevant to the host.
 	DefaultServiceUnits = []string{
@@ -54,8 +71,13 @@ type Options struct {
 	IPPaths []string
 	// SystemctlPaths overrides the candidate `systemctl` executables.
 	SystemctlPaths []string
-	// LeaseFiles lists the Kea lease CSV candidates. nil selects
-	// DefaultLeaseFiles; a non-nil empty slice disables lease collection.
+	// JournalctlPaths overrides the candidate `journalctl` executables.
+	JournalctlPaths []string
+	// ConntrackPaths overrides the candidate `conntrack` executables.
+	ConntrackPaths []string
+	// LeaseFiles lists the Kea/ISC lease file candidates. nil selects
+	// DefaultLeaseFiles + DefaultExtraLeaseFiles; a non-nil empty slice
+	// disables lease collection.
 	LeaseFiles []string
 	// ServiceUnits lists systemd units to observe. nil selects
 	// DefaultServiceUnits; a non-nil empty slice disables service probing.
@@ -73,10 +95,13 @@ type Collector struct {
 	now            func() time.Time
 	statFS         StatFSFunc
 	timeout        time.Duration
-	ipPaths        []string
-	systemctlPaths []string
-	leaseFiles     []string
-	serviceUnits   []string
+	ipPaths         []string
+	systemctlPaths  []string
+	journalctlPaths []string
+	conntrackPaths  []string
+	leaseFiles      []string
+	extraLeaseFiles []string
+	serviceUnits    []string
 
 	cpuMu   sync.Mutex
 	cpuPrev *cpuSample
@@ -113,8 +138,11 @@ func New(opts Options) *Collector {
 	}
 	c.ipPaths = absoluteCandidates(opts.IPPaths, DefaultIPPaths)
 	c.systemctlPaths = absoluteCandidates(opts.SystemctlPaths, DefaultSystemctlPaths)
+	c.journalctlPaths = absoluteCandidates(opts.JournalctlPaths, DefaultJournalctlPaths)
+	c.conntrackPaths = absoluteCandidates(opts.ConntrackPaths, DefaultConntrackPaths)
 	if opts.LeaseFiles == nil {
 		c.leaseFiles = append([]string(nil), DefaultLeaseFiles...)
+		c.extraLeaseFiles = append([]string(nil), DefaultExtraLeaseFiles...)
 	} else {
 		// Copy while preserving a non-nil empty slice (which disables leases).
 		c.leaseFiles = append(make([]string, 0, len(opts.LeaseFiles)), opts.LeaseFiles...)
@@ -139,6 +167,18 @@ func (c *Collector) Snapshot(ctx context.Context) Snapshot {
 		Health:      c.Health(ctx),
 		Leases:      c.leasesAt(ctx, now),
 		Neighbors:   c.Neighbors(ctx),
+	}
+}
+
+// PrivilegedSnapshot collects read-only host facts that may require elevated
+// host permissions (conntrack, kernel firewall logs, and DHCP lease files).
+func (c *Collector) PrivilegedSnapshot(ctx context.Context) PrivilegedSnapshot {
+	now := c.now()
+	return PrivilegedSnapshot{
+		CollectedAt:  now,
+		Conntrack:    c.Conntrack(ctx),
+		FirewallLogs: c.FirewallLogs(ctx),
+		Leases:       c.leasesAt(ctx, now),
 	}
 }
 
