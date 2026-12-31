@@ -1121,9 +1121,18 @@ html[data-panel-glass='true'] .history-card,
 html[data-panel-glass='true'] .store-cat,
 html[data-panel-glass='true'] .store-stat-chip,
 html[data-panel-glass='true'] .store-health-chip,
+html[data-panel-glass='true'] .settings-radio-card,
+html[data-panel-glass='true'] .settings-session-chip,
 html[data-panel-glass='true'] .account-security-page.identity-account .identity-inline-alert {
   background: color-mix(in srgb, var(--surface-soft) 52%, transparent) !important;
   border-color: color-mix(in srgb, var(--line-strong) 62%, transparent) !important;
+}
+
+html[data-panel-glass='true'] .settings-radio-card.is-active,
+html[data-panel-glass='true'] .settings-session-chip.is-active,
+html[data-panel-glass='true'] .store-cat.is-active {
+  background: color-mix(in srgb, var(--accent-soft) 72%, transparent) !important;
+  border-color: var(--accent) !important;
 }
 
 html[data-panel-glass='true'] .segmented {

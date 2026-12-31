@@ -217,7 +217,8 @@ CREATE TABLE IF NOT EXISTS sessions (
   created_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL,
   ip TEXT,
-  user_agent TEXT
+  user_agent TEXT,
+  last_seen_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
 
@@ -357,12 +358,47 @@ func (s *Store) EnsureSchema() error {
 	if err := migrateUserSchema(s.db); err != nil {
 		return err
 	}
+	if err := migrateSessionSchema(s.db); err != nil {
+		return err
+	}
 	if !hadPermissions {
 		if err := backfillDefaultPermissions(s.db); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// migrateSessionSchema adds the inactivity-tracking column to databases created before it existed.
+func migrateSessionSchema(db *sql.DB) error {
+	rows, err := db.Query("PRAGMA table_info(sessions)")
+	if err != nil {
+		return err
+	}
+	has := false
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if name == "last_seen_at" {
+			has = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
+	if has {
+		return nil
+	}
+	_, err = db.Exec("ALTER TABLE sessions ADD COLUMN last_seen_at INTEGER")
+	return err
 }
 
 func migrateUserSchema(db *sql.DB) error {

@@ -148,6 +148,7 @@ func Build(cfg *config.Config, st *store.Store) (*Server, error) {
 	}
 	s.registerCoreRoutes()
 	s.registerAPIKeyRoutes()
+	s.registerSessionRoutes()
 	return s, nil
 }
 
@@ -507,7 +508,7 @@ func allowsMultipartUpload(r *http.Request, mediaType string) bool {
 // allowsMFAEnrollmentExempt reports which self-service routes remain reachable while an account
 // still owes MFA enrollment under the configured policy (mirrors app.ts ordering).
 func allowsWhileEnrollmentRequired(path string) bool {
-	if path == "/api/auth/me" || path == "/api/auth/logout" || path == "/api/auth/profile" {
+	if path == "/api/auth/me" || path == "/api/auth/logout" || path == "/api/auth/profile" || path == "/api/auth/activity" {
 		return true
 	}
 	// Avatar images carry no protected data and must render inside the enrollment self-service pages.
@@ -580,6 +581,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		user = resolved
+		// A browser write (POST/PUT/DELETE) is deliberate user activity; background polls are GETs
+		// and deliberately never extend the inactivity timer.
+		if user != nil && isAPIPath(r.URL.Path) && r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions && r.URL.Path != "/api/auth/logout" {
+			s.Auth.TouchSession(token)
+		}
 	}
 	r = s.withUser(r, user, token)
 

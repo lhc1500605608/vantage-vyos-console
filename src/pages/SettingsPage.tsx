@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { KeyRound, Layers, Network, Palette, RotateCcw, Save } from 'lucide-react';
+import { Clock3, KeyRound, Layers, Network, Palette, RotateCcw, Save } from 'lucide-react';
 import { Badge, ErrorState, LoadingState, Notice, PageHeader, Spinner } from '../components/ui';
 import { AppearanceDialog } from '../components/AppearanceDialog';
 import { useDocumentTitle } from '../components/AppShell';
@@ -83,7 +83,7 @@ function currentTheme(): Theme {
 
 export function SettingsPage() {
   useDocumentTitle('系统设置');
-  const { user } = useAuth();
+  const { user, sessionPolicy, updateSessionPolicy } = useAuth();
   const { config: appearance, serverAvailable: appearanceAvailable } = useAppearance();
   const toast = useToast();
   const { data, error, loading, setData, refetch } = useApi<SystemSettings>('/settings/system');
@@ -95,6 +95,12 @@ export function SettingsPage() {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   const [theme, setTheme] = useState<Theme>(currentTheme);
+  const [idleInput, setIdleInput] = useState<string>(() => String(sessionPolicy?.idleMinutes ?? 30));
+  const [savingIdle, setSavingIdle] = useState(false);
+
+  useEffect(() => {
+    if (sessionPolicy) setIdleInput(String(sessionPolicy.idleMinutes));
+  }, [sessionPolicy]);
 
   useEffect(() => {
     if (data && !initialized) {
@@ -232,11 +238,32 @@ export function SettingsPage() {
     }
   };
 
+  const parsedIdle = Number(idleInput.trim());
+  const idleValid = idleInput.trim() !== '' && Number.isInteger(parsedIdle) && parsedIdle >= 0 && parsedIdle <= 1440;
+  const currentIdle = sessionPolicy?.idleMinutes ?? 30;
+  const idleDirty = idleValid && parsedIdle !== currentIdle;
+
+  const handleSaveIdle = async (nextMinutes?: number) => {
+    if (!canEdit || savingIdle) return;
+    const target = nextMinutes !== undefined ? nextMinutes : parsedIdle;
+    if (!Number.isInteger(target) || target < 0 || target > 1440) return;
+    setSavingIdle(true);
+    try {
+      const updated = await updateSessionPolicy(target);
+      setIdleInput(String(updated.idleMinutes));
+      toast.success(updated.idleMinutes === 0 ? '已关闭空闲自动退出。' : `已设置空闲 ${updated.idleMinutes} 分钟后自动退出。`);
+    } catch (idleErr) {
+      toast.error(errorMessage(idleErr), '保存失败');
+    } finally {
+      setSavingIdle(false);
+    }
+  };
+
   return (
     <div className="page settings-page">
       <PageHeader
         title="系统设置"
-        description="外观、镜像源与代理。"
+        description="外观、会话安全、镜像源与代理。"
       />
 
       {loading && !data && <LoadingState label="正在读取系统设置…" rows={4} />}
@@ -297,6 +324,73 @@ export function SettingsPage() {
               </button>
             </div>
           </section>
+
+          {sessionPolicy && (
+            <section className="card settings-card settings-session-card" aria-labelledby="settings-session-title">
+              <div className="settings-appearance-row">
+                <span className="settings-card-icon" aria-hidden="true"><Clock3 size={18} /></span>
+                <div className="settings-appearance-copy">
+                  <h2 id="settings-session-title">登录空闲超时</h2>
+                  <div className="settings-badges">
+                    <Badge tone={currentIdle > 0 ? 'success' : 'warning'} dot>
+                      {currentIdle > 0 ? `空闲 ${currentIdle} 分钟自动退出` : '空闲自动退出已关闭'}
+                    </Badge>
+                    <Badge tone="neutral">最大会话有效期 {sessionPolicy.ttlHours} 小时</Badge>
+                  </div>
+                </div>
+                {canEdit && (
+                  <div className="settings-session-controls">
+                    <div className="settings-session-presets" role="group" aria-label="空闲超时预设">
+                      {[
+                        { label: '15 分钟', value: 15 },
+                        { label: '30 分钟', value: 30 },
+                        { label: '1 小时', value: 60 },
+                        { label: '4 小时', value: 240 },
+                        { label: '关闭', value: 0 },
+                      ].map((preset) => (
+                        <button
+                          key={preset.value}
+                          type="button"
+                          className={cx('settings-session-chip', currentIdle === preset.value && !idleDirty && 'is-active')}
+                          onClick={() => {
+                            setIdleInput(String(preset.value));
+                            if (preset.value !== currentIdle) void handleSaveIdle(preset.value);
+                          }}
+                          disabled={savingIdle}
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="settings-session-custom">
+                      <input
+                        className="input mono settings-idle-input"
+                        type="number"
+                        min={0}
+                        max={1440}
+                        step={1}
+                        value={idleInput}
+                        onChange={(event) => setIdleInput(event.target.value)}
+                        aria-label="自定义空闲超时分钟数"
+                        aria-invalid={!idleValid}
+                        disabled={savingIdle}
+                      />
+                      <span className="settings-idle-unit">分钟</span>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={() => void handleSaveIdle()}
+                        disabled={savingIdle || !idleDirty}
+                      >
+                        {savingIdle ? <Spinner size={14} /> : <Save size={14} aria-hidden="true" />}
+                        保存
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </section>
+          )}
 
           <div className="settings-grid">
             <section className="card settings-card" aria-labelledby="settings-registry-title">

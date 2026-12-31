@@ -661,3 +661,94 @@ func sessionTokenForTest(t *testing.T, svc *Service, user *model.SessionUser) st
 }
 
 func strPtr(s string) *string { return &s }
+
+func TestSessionIdleTimeoutAndRuntimeOverride(t *testing.T) {
+	dir := t.TempDir()
+	cfg, err := config.LoadMap(map[string]string{
+		"DATA_DIR":             dir,
+		"VYOS_MODE":            "demo",
+		"SESSION_TTL_HOURS":    "12",
+		"SESSION_IDLE_MINUTES": "15",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.SessionIdleMinutes != 15 {
+		t.Fatalf("expected SessionIdleMinutes=15, got %d", cfg.SessionIdleMinutes)
+	}
+	st, err := store.Open(filepath.Join(dir, "vantage.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if _, err := st.PrepareDatabaseMode(cfg.Mode); err != nil {
+		t.Fatal(err)
+	}
+	if err := SeedUsers(st, &cfg, false); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := NewService(st, &cfg)
+	admin, err := svc.VerifyCredentials("admin", "admin")
+	if err != nil || admin == nil {
+		t.Fatalf("verify admin: %v", err)
+	}
+	token, _, err := svc.CreateSession(admin, "127.0.0.1", "test-agent")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate 16 minutes of inactivity: ResolveSession must NOT extend last_seen_at and must expire the session.
+	stale := time.Now().UnixMilli() - 16*60_000
+	if _, err := st.DB().Exec("UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?", stale, HashToken(token)); err != nil {
+		t.Fatal(err)
+	}
+	if resolved, err := svc.ResolveSession(token); err != nil || resolved != nil {
+		t.Fatalf("expected idle session to expire, got user=%+v err=%v", resolved, err)
+	}
+
+	// Create a second session, backdate 10 minutes, call TouchSession, then verify it stays alive.
+	token2, _, err := svc.CreateSession(admin, "127.0.0.1", "test-agent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tenMinAgo := time.Now().UnixMilli() - 10*60_000
+	if _, err := st.DB().Exec("UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?", tenMinAgo, HashToken(token2)); err != nil {
+		t.Fatal(err)
+	}
+	svc.TouchSession(token2)
+	var updatedSeen int64
+	if err := st.DB().QueryRow("SELECT last_seen_at FROM sessions WHERE token_hash = ?", HashToken(token2)).Scan(&updatedSeen); err != nil {
+		t.Fatal(err)
+	}
+	if updatedSeen <= tenMinAgo {
+		t.Fatalf("TouchSession did not advance last_seen_at: %d <= %d", updatedSeen, tenMinAgo)
+	}
+
+	// Runtime override validation + persistence across NewService restart.
+	if err := svc.SetIdleMinutes(-1); err == nil {
+		t.Fatalf("expected negative idleMinutes to fail")
+	}
+	if err := svc.SetIdleMinutes(1441); err == nil {
+		t.Fatalf("expected >1440 idleMinutes to fail")
+	}
+	if err := svc.SetIdleMinutes(45); err != nil {
+		t.Fatalf("SetIdleMinutes(45): %v", err)
+	}
+	reloaded := NewService(st, &cfg)
+	if reloaded.IdleMinutes() != 45 {
+		t.Fatalf("expected persisted IdleMinutes=45, got %d", reloaded.IdleMinutes())
+	}
+
+	// Disabling idle timeout (0) keeps even a 2-hour-idle session valid within SessionTTLHours.
+	if err := reloaded.SetIdleMinutes(0); err != nil {
+		t.Fatal(err)
+	}
+	twoHoursAgo := time.Now().UnixMilli() - 120*60_000
+	if _, err := st.DB().Exec("UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?", twoHoursAgo, HashToken(token2)); err != nil {
+		t.Fatal(err)
+	}
+	if resolved, err := reloaded.ResolveSession(token2); err != nil || resolved == nil {
+		t.Fatalf("disabled idle timeout should keep session alive: user=%+v err=%v", resolved, err)
+	}
+}

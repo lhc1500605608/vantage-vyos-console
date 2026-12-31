@@ -349,6 +349,8 @@ type Config struct {
 	TrustProxy                bool
 	CSRFRequireHeader         bool
 	SessionTTLHours           int
+	// SessionIdleMinutes is the default inactivity timeout (0 disables it); an admin may override it at runtime.
+	SessionIdleMinutes        int
 	ConfirmSeconds            int
 	VantageDataKey            string
 	MfaPolicy                 model.MfaPolicy
@@ -627,6 +629,7 @@ func load(get func(string) (string, bool), getenv func(string) string) (Config, 
 		TrustProxy:                parseBool(env("TRUST_PROXY"), false),
 		CSRFRequireHeader:         parseBool(env("CSRF_REQUIRE_HEADER"), true),
 		SessionTTLHours:           maxInt(1, jsInt(env("SESSION_TTL_HOURS"), 12)),
+		SessionIdleMinutes:        clampInt(jsInt(env("SESSION_IDLE_MINUTES"), 30), 0, 1440),
 		ConfirmSeconds:            confirmSeconds,
 		VantageDataKey:            strings.TrimSpace(env("VANTAGE_DATA_KEY")),
 		MfaPolicy:                 model.MfaPolicy(rawPolicy),

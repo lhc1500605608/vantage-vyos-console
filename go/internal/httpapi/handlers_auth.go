@@ -59,6 +59,15 @@ func (s *Server) clearSessionCookie(w http.ResponseWriter) {
 
 func runeLen(s string) int { return utf8.RuneCountInString(s) }
 
+// authInfo builds the session response, advertising the inactivity policy only to signed-in users.
+func (s *Server) authInfo(user *model.SessionUser) model.AuthInfo {
+	info := model.AuthInfo{User: user, Mode: s.Config.Mode}
+	if user != nil {
+		info.Session = &model.SessionPolicy{IdleMinutes: s.Auth.IdleMinutes(), TTLHours: s.Auth.TTLHours()}
+	}
+	return info
+}
+
 type loginInput struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
@@ -144,7 +153,7 @@ func (s *Server) registerAuthRoutes() {
 	}))
 
 	s.mux.HandleFunc("GET /api/auth/me", s.handle(func(w http.ResponseWriter, r *http.Request) error {
-		WriteJSON(w, http.StatusOK, model.AuthInfo{User: UserFromRequest(r), Mode: s.Config.Mode})
+		WriteJSON(w, http.StatusOK, s.authInfo(UserFromRequest(r)))
 		return nil
 	}))
 	s.mux.HandleFunc("PUT /api/auth/profile", s.handle(s.updateOwnProfile))
@@ -238,7 +247,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) error {
 	uid := user.ID
 	_ = s.Trail.Log(storeAuditEntry(&uid, user.DisplayName, "auth.login.success", user.Username, "success", "", ip))
 	s.setSessionCookie(w, token, expiresAt)
-	WriteJSON(w, http.StatusOK, model.AuthInfo{User: user, Mode: s.Config.Mode})
+	WriteJSON(w, http.StatusOK, s.authInfo(user))
 	return nil
 }
 
@@ -277,7 +286,7 @@ func (s *Server) loginTOTP(w http.ResponseWriter, r *http.Request) error {
 	uid := user.ID
 	_ = s.Trail.Log(storeAuditEntry(&uid, user.DisplayName, "auth.login.mfa.success", user.Username, "success", "密码与动态码验证通过", ip))
 	s.setSessionCookie(w, token, expiresAt)
-	WriteJSON(w, http.StatusOK, model.AuthInfo{User: user, Mode: s.Config.Mode})
+	WriteJSON(w, http.StatusOK, s.authInfo(user))
 	return nil
 }
 
@@ -314,7 +323,7 @@ func (s *Server) loginRecovery(w http.ResponseWriter, r *http.Request) error {
 	uid := user.ID
 	_ = s.Trail.Log(storeAuditEntry(&uid, user.DisplayName, "auth.login.mfa.recovery.success", user.Username, "success", "密码与一次性恢复码验证通过；该恢复码已失效", ip))
 	s.setSessionCookie(w, token, expiresAt)
-	WriteJSON(w, http.StatusOK, model.AuthInfo{User: user, Mode: s.Config.Mode})
+	WriteJSON(w, http.StatusOK, s.authInfo(user))
 	return nil
 }
 
@@ -370,7 +379,7 @@ func (s *Server) webauthnAuthenticateVerify(w http.ResponseWriter, r *http.Reque
 	uid := user.ID
 	_ = s.Trail.Log(storeAuditEntry(&uid, user.DisplayName, "auth.login.webauthn.success", user.Username, "success", "通行密钥验证通过", ip))
 	s.setSessionCookie(w, token, expiresAt)
-	WriteJSON(w, http.StatusOK, model.AuthInfo{User: user, Mode: s.Config.Mode})
+	WriteJSON(w, http.StatusOK, s.authInfo(user))
 	return nil
 }
 

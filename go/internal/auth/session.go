@@ -3,6 +3,8 @@ package auth
 import (
 	"database/sql"
 	"errors"
+	"strconv"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -15,10 +17,62 @@ type Service struct {
 	Store  *store.Store
 	DB     *sql.DB
 	Config *config.Config
+
+	// Runtime override of the idle timeout (minutes). Unset means Config.SessionIdleMinutes applies.
+	idleSet atomic.Bool
+	idleMin atomic.Int64
 }
 
+const (
+	// KvSessionIdleMinutes persists the admin-chosen idle timeout across restarts.
+	KvSessionIdleMinutes = "session.idle_minutes"
+	// MaxSessionIdleMinutes caps the configurable idle timeout at 24 hours.
+	MaxSessionIdleMinutes = 1440
+	// touchMinGapMs avoids rewriting last_seen_at for every burst of requests.
+	touchMinGapMs = 5_000
+)
+
 func NewService(st *store.Store, cfg *config.Config) *Service {
-	return &Service{Store: st, DB: st.DB(), Config: cfg}
+	s := &Service{Store: st, DB: st.DB(), Config: cfg}
+	if raw, ok, err := st.GetKv(KvSessionIdleMinutes); err == nil && ok {
+		if minutes, convErr := strconv.Atoi(raw); convErr == nil && minutes >= 0 && minutes <= MaxSessionIdleMinutes {
+			s.idleMin.Store(int64(minutes))
+			s.idleSet.Store(true)
+		}
+	}
+	return s
+}
+
+// IdleMinutes returns the effective inactivity timeout in minutes (0 = disabled).
+func (s *Service) IdleMinutes() int {
+	if s.idleSet.Load() {
+		return int(s.idleMin.Load())
+	}
+	if s.Config == nil {
+		return 0
+	}
+	return s.Config.SessionIdleMinutes
+}
+
+// SetIdleMinutes validates, persists and applies a new inactivity timeout immediately.
+func (s *Service) SetIdleMinutes(minutes int) error {
+	if minutes < 0 || minutes > MaxSessionIdleMinutes {
+		return model.NewAppError(400, "VALIDATION_ERROR", "空闲超时需在 0（关闭）到 1440 分钟之间。")
+	}
+	if err := s.Store.SetKv(KvSessionIdleMinutes, strconv.Itoa(minutes)); err != nil {
+		return err
+	}
+	s.idleMin.Store(int64(minutes))
+	s.idleSet.Store(true)
+	return nil
+}
+
+// TTLHours is the absolute session lifetime that always applies regardless of activity.
+func (s *Service) TTLHours() int {
+	if s.Config == nil {
+		return 0
+	}
+	return s.Config.SessionTTLHours
 }
 
 type UserMfaFacts struct {
@@ -169,8 +223,8 @@ func (s *Service) CreateSession(user *model.SessionUser, ip, userAgent string) (
 		ipVal = ip
 	}
 	if _, err := s.DB.Exec(
-		"INSERT INTO sessions(token_hash, user_id, created_at, expires_at, ip, user_agent) VALUES(?, ?, ?, ?, ?, ?)",
-		HashToken(token), user.ID, now, expiresAt, ipVal, truncateUTF16(userAgent, 200),
+		"INSERT INTO sessions(token_hash, user_id, created_at, expires_at, ip, user_agent, last_seen_at) VALUES(?, ?, ?, ?, ?, ?, ?)",
+		HashToken(token), user.ID, now, expiresAt, ipVal, truncateUTF16(userAgent, 200), now,
 	); err != nil {
 		return "", 0, err
 	}
@@ -184,21 +238,31 @@ func (s *Service) ResolveSession(token string) (*model.SessionUser, error) {
 	}
 	tokenHash := HashToken(token)
 	var userID int64
-	var expiresAt int64
+	var expiresAt, lastSeen int64
 	var enabled int
 	err := s.DB.QueryRow(
-		`SELECT u.id, u.enabled, s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?`,
+		`SELECT u.id, u.enabled, s.expires_at, COALESCE(s.last_seen_at, 0) FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?`,
 		tokenHash,
-	).Scan(&userID, &enabled, &expiresAt)
+	).Scan(&userID, &enabled, &expiresAt, &lastSeen)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	if expiresAt < time.Now().UnixMilli() || enabled != 1 {
+	now := time.Now().UnixMilli()
+	if expiresAt < now || enabled != 1 {
 		_, _ = s.DB.Exec("DELETE FROM sessions WHERE token_hash = ?", tokenHash)
 		return nil, nil
+	}
+	// Inactivity timeout. Sessions created before last_seen_at existed (0) get a fresh grace window.
+	if idle := int64(s.IdleMinutes()) * 60_000; idle > 0 {
+		if lastSeen == 0 {
+			s.touchSessionHash(tokenHash, now, 0)
+		} else if now-lastSeen > idle {
+			_, _ = s.DB.Exec("DELETE FROM sessions WHERE token_hash = ?", tokenHash)
+			return nil, nil
+		}
 	}
 	user, err := s.BuildSessionUser(userID)
 	if err != nil {
@@ -209,6 +273,22 @@ func (s *Service) ResolveSession(token string) (*model.SessionUser, error) {
 		return nil, nil
 	}
 	return user, nil
+}
+
+// TouchSession records real user activity so the inactivity timer restarts. Background polling must
+// never call it; only explicit activity pings and user-initiated write requests do.
+func (s *Service) TouchSession(token string) {
+	if len(token) < 20 {
+		return
+	}
+	s.touchSessionHash(HashToken(token), time.Now().UnixMilli(), touchMinGapMs)
+}
+
+func (s *Service) touchSessionHash(tokenHash string, now, minGapMs int64) {
+	_, _ = s.DB.Exec(
+		"UPDATE sessions SET last_seen_at = ? WHERE token_hash = ? AND (last_seen_at IS NULL OR last_seen_at < ?)",
+		now, tokenHash, now-minGapMs,
+	)
 }
 
 func (s *Service) DestroySession(token string) error {

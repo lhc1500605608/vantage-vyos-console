@@ -63,9 +63,15 @@ export interface Meta {
   demoAccounts?: DemoAccount[];
 }
 
+export interface SessionPolicy {
+  idleMinutes: number;
+  ttlHours: number;
+}
+
 export interface AuthInfo {
   user: SessionUser | null;
   mode: OperatingMode;
+  session?: SessionPolicy;
   /** Present on a password-success response that still requires a TOTP code. */
   mfaRequired?: boolean;
   challengeToken?: string;

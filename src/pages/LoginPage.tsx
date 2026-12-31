@@ -17,7 +17,7 @@ import {
   Sun,
   UserRound,
 } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
+import { SESSION_EXPIRED_STORAGE_KEY, useAuth } from '../context/AuthContext';
 import { useAppearance } from '../context/AppearanceContext';
 import { useToast } from '../context/ToastContext';
 import { AppearanceBackdrop } from '../components/AppearanceBackdrop';
@@ -79,6 +79,15 @@ export function LoginPage() {
   const [submitting, setSubmitting] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [ssoError, setSsoError] = useState(() => new URLSearchParams(location.search).has('sso_error'));
+  const [sessionExpiredNotice, setSessionExpiredNotice] = useState(() => {
+    try {
+      const expired = sessionStorage.getItem(SESSION_EXPIRED_STORAGE_KEY) === '1';
+      if (expired) sessionStorage.removeItem(SESSION_EXPIRED_STORAGE_KEY);
+      return expired;
+    } catch {
+      return false;
+    }
+  });
   const [webauthnEnabled, setWebauthnEnabled] = useState(false);
   const [oidc, setOidc] = useState<{ label: string } | null>(null);
   const [challenge, setChallenge] = useState<MfaChallengeState | null>(null);
@@ -187,6 +196,7 @@ export function LoginPage() {
     setSubmitting(demoKey ?? 'form');
     setError(null);
     setSsoError(false);
+    setSessionExpiredNotice(false);
     try {
       const result = await login(name.trim(), secret);
       if (result.status === 'mfa_required') {
@@ -424,6 +434,12 @@ export function LoginPage() {
           {!loading && !loadError && !challenge && (
             <>
               <form className="login-form" onSubmit={handleSubmit} noValidate>
+                {sessionExpiredNotice && !error && (
+                  <div className="identity-inline-alert is-info" role="status">
+                    <LockKeyhole size={15} aria-hidden="true" />
+                    <div>登录已超时自动退出，请重新验证身份。</div>
+                  </div>
+                )}
                 {ssoError && (
                   <div className="login-error" role="alert">单点登录未完成，请重试或使用本地账号登录。</div>
                 )}

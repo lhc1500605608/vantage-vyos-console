@@ -239,11 +239,18 @@ type Meta struct {
 }
 
 type AuthInfo struct {
-	User           *SessionUser  `json:"user"`
-	Mode           OperatingMode `json:"mode"`
-	MfaRequired    bool          `json:"mfaRequired,omitempty"`
-	ChallengeToken string        `json:"challengeToken,omitempty"`
-	ExpiresAt      int64         `json:"expiresAt,omitempty"`
+	User           *SessionUser   `json:"user"`
+	Mode           OperatingMode  `json:"mode"`
+	Session        *SessionPolicy `json:"session,omitempty"`
+	MfaRequired    bool           `json:"mfaRequired,omitempty"`
+	ChallengeToken string         `json:"challengeToken,omitempty"`
+	ExpiresAt      int64          `json:"expiresAt,omitempty"`
+}
+
+// SessionPolicy tells the browser how long an authenticated session may stay idle or alive.
+type SessionPolicy struct {
+	IdleMinutes int `json:"idleMinutes"`
+	TTLHours    int `json:"ttlHours"`
 }
 
 type LoginChallenge struct {
