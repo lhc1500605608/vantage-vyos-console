@@ -19,6 +19,8 @@ import {
   LogOut,
   Menu,
   Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
   RadioTower,
   Route,
   Search,
@@ -137,9 +139,13 @@ function BrandMark() {
 
 function Sidebar({
   mobileOpen,
+  collapsed,
+  onToggleCollapse,
   onClose,
 }: {
   mobileOpen: boolean;
+  collapsed: boolean;
+  onToggleCollapse: () => void;
   onClose: () => void;
 }) {
   const { user, mode, meta, logout } = useAuth();
@@ -153,9 +159,9 @@ function Sidebar({
   };
 
   return (
-    <aside className={cx('sidebar', mobileOpen && 'is-open')} aria-label="主导航">
+    <aside className={cx('sidebar', mobileOpen && 'is-open', collapsed && 'is-collapsed')} aria-label="主导航">
       <div className="sidebar-brand">
-        <NavLink to="/" className="brand-link" onClick={onClose} aria-label="Vantage 概览">
+        <NavLink to="/" className="brand-link" onClick={onClose} aria-label="Vantage 概览" title="Vantage 概览">
           <BrandMark />
           <span className="brand-copy">
             <strong>Vantage</strong>
@@ -167,6 +173,16 @@ function Sidebar({
             role="status"
           />
         </NavLink>
+        <button
+          type="button"
+          className="sidebar-collapse-btn"
+          onClick={onToggleCollapse}
+          title={collapsed ? '展开侧边栏' : '收起侧边栏'}
+          aria-label={collapsed ? '展开侧边栏' : '收起侧边栏'}
+          aria-expanded={!collapsed}
+        >
+          {collapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
+        </button>
         <button type="button" className="sidebar-mobile-close" onClick={onClose} aria-label="关闭导航">
           <X size={19} />
         </button>
@@ -187,10 +203,11 @@ function Sidebar({
                     to={item.to}
                     end={item.end}
                     onClick={onClose}
+                    title={collapsed ? item.label : undefined}
                     className={({ isActive }) => cx('nav-link', isActive && 'is-active')}
                   >
                     <Icon size={17} strokeWidth={1.9} className="nav-icon" />
-                    <span>{item.label}</span>
+                    <span className="nav-link-label">{item.label}</span>
                   </NavLink>
                 );
               })}
@@ -202,7 +219,7 @@ function Sidebar({
       <div className="sidebar-spacer" />
 
       <div className="profile-row">
-        <span className={`avatar${user?.avatarUrl ? ' has-image' : ''}`}>
+        <span className={`avatar${user?.avatarUrl ? ' has-image' : ''}`} title={collapsed ? `${user?.displayName ?? ''} (${user ? roleLabel(user.role) : ''})` : undefined}>
           {user?.avatarUrl ? <img src={user.avatarUrl} alt="" /> : initials(user?.displayName ?? 'U')}
         </span>
         <div className="profile-copy">
@@ -233,6 +250,11 @@ function Topbar({
   const [notifyOpen, setNotifyOpen] = useState(false);
   const notifyRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
+  const location = useLocation();
+  const currentPage = useMemo(
+    () => SEARCH_PAGES.find((page) => page.path === location.pathname) ?? null,
+    [location.pathname],
+  );
   const pending = state?.pendingConfirm ?? null;
   const events = (security.data?.events ?? []).filter((event) => !event.resolved).slice(0, 4);
   const hasUnread = Boolean(pending) || (security.data?.stats.unresolved ?? 0) > 0;
@@ -260,6 +282,13 @@ function Topbar({
       <button type="button" className="icon-button topbar-menu" onClick={onOpenMenu} aria-label="打开导航">
         <Menu size={19} />
       </button>
+      {currentPage && (
+        <div className="topbar-crumb" aria-label="当前位置">
+          <span>{currentPage.group}</span>
+          <ChevronRight size={13} aria-hidden="true" />
+          <strong>{currentPage.title}</strong>
+        </div>
+      )}
       <button type="button" className="topbar-search" onClick={onOpenSearch} aria-label="打开全局搜索">
         <Search size={16} />
         <span className="topbar-search-label">搜索终端、IP、域名或规则…</span>
@@ -660,10 +689,29 @@ function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void 
 
 export function AppShell() {
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem('vantage-sidebar-collapsed') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [searchOpen, setSearchOpen] = useState(false);
   const [theme, setTheme] = useState<'light' | 'dark'>(() => (document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'));
   const location = useLocation();
   const { config: appearance } = useAppearance();
+
+  const toggleCollapsed = useCallback(() => {
+    setCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('vantage-sidebar-collapsed', next ? '1' : '0');
+      } catch {
+        // Storage persistence is optional.
+      }
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -702,9 +750,9 @@ export function AppShell() {
   const toggleTheme = useCallback(() => setTheme((value) => (value === 'dark' ? 'light' : 'dark')), []);
 
   return (
-    <div className="app-shell">
+    <div className={cx('app-shell', collapsed && 'is-collapsed')}>
       <AppearanceBackdrop image={appearance.pageBackground} layer="app" />
-      <Sidebar mobileOpen={mobileOpen} onClose={() => setMobileOpen(false)} />
+      <Sidebar mobileOpen={mobileOpen} collapsed={collapsed} onToggleCollapse={toggleCollapsed} onClose={() => setMobileOpen(false)} />
       {mobileOpen && <div className="mobile-scrim" onClick={() => setMobileOpen(false)} aria-hidden="true" />}
       <div className="main">
         <Topbar onOpenMenu={() => setMobileOpen(true)} onOpenSearch={() => setSearchOpen(true)} theme={theme} onToggleTheme={toggleTheme} />

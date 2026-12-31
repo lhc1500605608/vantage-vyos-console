@@ -340,7 +340,8 @@ export function OverviewPage() {
         </section>
 
         <section className="live-brief-grid" aria-label="实时运行摘要">
-          <article className="card live-ifaces-card">
+          <div className="live-brief-main">
+            <article className="card live-ifaces-card">
             <div className="card-head">
               <div>
                 <div className="card-title"><Cable size={16} />接口状态</div>
@@ -392,6 +393,62 @@ export function OverviewPage() {
               })}
             </div>
           </article>
+
+            <article className="card live-quick-card">
+              <div className="card-head">
+                <div>
+                  <div className="card-title"><Activity size={16} />设备摘要与快捷运维</div>
+                  <div className="card-sub">常用网络配置、排障与系统管理入口</div>
+                </div>
+              </div>
+              <div className="card-body">
+                <div className="live-meta-strip">
+                  <div className="live-meta-item">
+                    <span>设备版本</span>
+                    <strong className="mono">{router.version}</strong>
+                  </div>
+                  <div className="live-meta-item">
+                    <span>站点标识</span>
+                    <strong>{router.site}</strong>
+                  </div>
+                  <div className="live-meta-item">
+                    <span>已识别接口</span>
+                    <strong>{interfaces.length} 个（{upCount} 在线）</strong>
+                  </div>
+                  <div className="live-meta-item">
+                    <span>流采集通道</span>
+                    <strong>{data.collector.netflow || data.collector.httpIngest ? '已启用' : '待配置'}</strong>
+                  </div>
+                </div>
+                <div className="live-quick-grid">
+                  <button type="button" className="live-quick-item" onClick={() => navigate('/firewall')}>
+                    <strong>防火墙规则</strong>
+                    <span>查看与编辑入站/转发/出站策略</span>
+                  </button>
+                  <button type="button" className="live-quick-item" onClick={() => navigate('/clients')}>
+                    <strong>终端设备</strong>
+                    <span>分组管理、限速策略与在线历史</span>
+                  </button>
+                  <button type="button" className="live-quick-item" onClick={() => navigate('/diagnostics')}>
+                    <strong>网络诊断</strong>
+                    <span>Ping、路由追踪、DNS 与端口探测</span>
+                  </button>
+                  <button type="button" className="live-quick-item" onClick={() => navigate('/containers')}>
+                    <strong>Podman 管理</strong>
+                    <span>容器状态、镜像仓库与 Compose 栈</span>
+                  </button>
+                  <button type="button" className="live-quick-item" onClick={() => navigate('/system')}>
+                    <strong>系统与备份</strong>
+                    <span>加密备份、WebDAV 与变更审计</span>
+                  </button>
+                  <button type="button" className="live-quick-item" onClick={() => navigate('/settings')}>
+                    <strong>系统设置</strong>
+                    <span>外观主题、告警渠道与镜像加速</span>
+                  </button>
+                </div>
+              </div>
+            </article>
+          </div>
 
           <aside className="live-brief-side">
             <article className="card brief-card changes-brief-card">

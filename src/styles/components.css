@@ -4,7 +4,8 @@
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius-card);
-
+  box-shadow: var(--shadow-card);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
 }
 
 .card-head {
@@ -86,7 +87,12 @@
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius-card);
+  box-shadow: var(--shadow-card);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
 
+.metric-tile:hover {
+  border-color: var(--line-strong);
 }
 
 .metric-icon {
@@ -581,6 +587,7 @@
   font-size: 13px;
   vertical-align: middle;
   border-bottom: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
 }
 
 .data-table tbody tr:last-child td {
@@ -740,6 +747,7 @@
   background: var(--surface);
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-card);
+  box-shadow: var(--shadow-float);
   animation: rise-in 0.2s ease both;
 }
 
@@ -835,6 +843,7 @@
   max-width: 100vw;
   background: var(--surface);
   border-left: 1px solid var(--line);
+  box-shadow: var(--shadow-float);
   animation: slide-in-right 0.22s ease both;
 }
 
@@ -977,6 +986,7 @@ body:has(.confirm-banner) .toast-viewport {
   background: var(--surface);
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-popover);
+  box-shadow: var(--shadow-soft);
   animation: rise-in 0.18s ease both;
 }
 
