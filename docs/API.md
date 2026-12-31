@@ -59,11 +59,18 @@ const state = await (await fetch('/api/changes', { credentials: 'same-origin' })
 | `GET /api/firewall` | 已登录 | 三条 IPv4 过滤链、规则匹配条件、可复用对象 `aliases`（含 `usedBy` 引用计数）及解析提示 |
 | `GET /api/nat` | 已登录 | 目的 NAT、MASQUERADE 与保留提示 |
 | `GET /api/dhcp` | 已登录 | 地址池、静态保留、租约与上游 DNS（实时模式租约可能为空） |
+| `POST /api/dhcp/reservations/import/validate` | admin / operator | 只读校验批量 CSV：`{networkName,subnet,csv}` → `{rows,validCount,errorCount}`；不写入配置 |
 | `GET /api/clients` | 已登录 | 终端列表及风险状态；实时模式尚未采集终端时为空 |
 | `GET /api/clients/metadata` | 已登录 | 本机终端分组与备注 `{items:[{clientId,group,note,updatedAt}]}`；离线终端仍保留 |
 | `PUT /api/clients/metadata/{clientId}` | admin / operator | 保存分组与备注，空值即清除；`clientId` 支持 `mac:<mac>`、`ip:<ip>` 与 demo 标识 |
 | `POST /api/clients/metadata` | admin / operator | `{clientId,group,note}`，与 PUT 同语义 |
 | `DELETE /api/clients/metadata/{clientId}` | admin / operator | 清除分组与备注，不删除终端本身 |
+| `POST /api/clients/metadata/bulk` | admin / operator | `{clientIds,group}` 批量设置分组；保留备注，空 group 清除分组 |
+| `GET /api/clients/policies` | 已登录 | 终端限速与断网策略、运行状态及下次时段边界 |
+| `PUT /api/clients/policies/{clientId}` | admin / operator | `{uploadKbps,downloadKbps,scheduleEnabled,windows,timezone}`；kbps 为 0 不限或 64–1000000；最多 24 条策略 |
+| `DELETE /api/clients/policies/{clientId}` | admin / operator | 清除策略并异步回收 Vantage 管理的 QoS 与防火墙对象 |
+| `GET /api/clients/history?range=24h\|7d\|30d` | 已登录 | 在线历史汇总、时间桶与终端在线率/会话 |
+| `GET /api/clients/history/{clientId}?range=…` | 已登录 | 单个终端的观测区间与存在时间线 |
 | `GET /api/security` | 已登录 | 活动封禁、演示事件、控制项与评分；实时模式事件/评分不伪造 |
 | `GET /api/system` | 已登录 | 设备、服务、存储策略与提示 |
 | `GET /api/search?q=…` | 已登录 | 全局搜索终端、规则、路由与流；`q` 最长 80 字符 |
@@ -71,7 +78,9 @@ const state = await (await fetch('/api/changes', { credentials: 'same-origin' })
 | `GET /api/audit/settings` | 已登录 | 保留期、域名采集与采集器启用状态 |
 | `PUT /api/audit/settings` | admin / operator | `{"retentionDays":7\|30\|90,"captureDomains":boolean}`，至少一项 |
 
-终端分组与备注保存在 `client_metadata` 表（不依赖终端发现表，离线后保留）：group ≤ 32 字符、note ≤ 200 字符，均去除首尾空白且不允许控制字符；空 group 与 note 删除该行。写操作沿用其他写请求的 `X-Vantage-Client: web` / 同源校验，审计动作 `client.metadata.update` 只记录终端标识和操作类型，不记录内容。
+终端分组与备注保存在 `client_metadata` 表（不依赖终端发现表，离线后保留）：group ≤ 32 字符、note ≤ 200 字符，均去除首尾空白且不允许控制字符；空 group 与 note 删除该行。写操作沿用其他写请求的 `X-Vantage-Client: web` / 同源校验，审计动作 `client.metadata.update` 只记录终端标识和操作类型，不记录内容。`bulk` 最多 500 个终端，同一事务更新，返回变更条目与数量。
+
+批量静态分配作为单个 `dhcp.reservation.import` 变更动作加入现有变更队列，载荷 `{networkName,subnet,csv}`；应用前重新校验全部行，任意冲突整批拒绝。终端限速/时段、批量导入及在线历史的实测、边界见 [WAVE10-CLIENT-GOVERNANCE.md](WAVE10-CLIENT-GOVERNANCE.md)。
 
 ### 1.1 TOTP MFA 自助、Secrets Vault 与受保护 Apply
 

@@ -23,6 +23,7 @@ import {
   Segmented,
   Spinner,
 } from '../components/ui';
+import { DhcpImportDialog } from '../components/DhcpImportDialog';
 import { useApi } from '../hooks/useApi';
 import { canWrite, useAuth } from '../context/AuthContext';
 import { useChanges } from '../context/ChangesContext';
@@ -62,6 +63,7 @@ export function DhcpPage() {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<'all' | 'active' | 'expired'>('all');
   const [modalOpen, setModalOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [hostname, setHostname] = useState('');
@@ -219,6 +221,15 @@ export function DhcpPage() {
             <button type="button" className="btn btn-secondary" onClick={refetch} disabled={refreshing}>
               <RefreshCw size={15} className={refreshing ? 'spin' : undefined} />
               刷新
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => setImportOpen(true)}
+              disabled={!editable || loading || pools.length === 0}
+              title={!editable ? '只读访客无法导入静态分配' : pools.length === 0 ? '没有可用的 DHCP 地址池' : undefined}
+            >
+              批量导入
             </button>
             <button
               type="button"
@@ -571,6 +582,7 @@ export function DhcpPage() {
         onClose={() => { if (!deleting) setDeleteTarget(null); }}
         onConfirm={() => void handleDelete()}
       />
+      {importOpen && <DhcpImportDialog pools={pools} initialPoolId={pools[0]?.id} onClose={() => setImportOpen(false)} onStaged={() => { void refetch(); }} />}
     </div>
   );
 }

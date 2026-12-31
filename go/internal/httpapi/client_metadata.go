@@ -16,10 +16,12 @@ import (
 )
 
 const (
-	clientMetadataGroupMax = 32
-	clientMetadataNoteMax  = 200
-	clientMetadataIDMax    = 128
-	clientMetadataAudit    = "client.metadata.update"
+	clientMetadataGroupMax   = 32
+	clientMetadataNoteMax    = 200
+	clientMetadataIDMax      = 128
+	clientMetadataBulkMax    = 500
+	clientMetadataAudit      = "client.metadata.update"
+	clientMetadataBulkTarget = "client_metadata:bulk"
 )
 
 // Demo/legacy client ids are short slugs; live ids are mac:<mac> or ip:<ip>.
@@ -46,6 +48,17 @@ type clientMetadataSaveResponse struct {
 	OK      bool                `json:"ok"`
 	Cleared bool                `json:"cleared,omitempty"`
 	Item    *clientMetadataItem `json:"item,omitempty"`
+}
+
+type clientMetadataBulkInput struct {
+	ClientIDs []string `json:"clientIds"`
+	Group     string   `json:"group"`
+}
+
+type clientMetadataBulkResponse struct {
+	OK      bool                 `json:"ok"`
+	Updated int                  `json:"updated"`
+	Items   []clientMetadataItem `json:"items"`
 }
 
 func clientMetadataValidationError(message string) error {
@@ -117,6 +130,7 @@ func (s *Server) registerClientMetadataRoutes() {
 	operator := RequireRole(model.RoleAdmin, model.RoleOperator)
 	s.mux.Handle("GET /api/clients/metadata", RequireAuth(s.handle(s.clientMetadataList)))
 	s.mux.Handle("POST /api/clients/metadata", operator(s.handle(s.clientMetadataPost)))
+	s.mux.Handle("POST /api/clients/metadata/bulk", operator(s.handle(s.clientMetadataBulk)))
 	s.mux.Handle("PUT /api/clients/metadata/{clientId}", operator(s.handle(s.clientMetadataPut)))
 	s.mux.Handle("DELETE /api/clients/metadata/{clientId}", operator(s.handle(s.clientMetadataDelete)))
 }
@@ -156,6 +170,53 @@ func (s *Server) clientMetadataPut(w http.ResponseWriter, r *http.Request) error
 		return err
 	}
 	return s.saveClientMetadata(w, r, r.PathValue("clientId"), input)
+}
+
+func (s *Server) clientMetadataBulk(w http.ResponseWriter, r *http.Request) error {
+	var input clientMetadataBulkInput
+	if err := DecodeJSON(r, &input); err != nil {
+		return err
+	}
+	ids := make([]string, 0, len(input.ClientIDs))
+	seen := make(map[string]struct{}, len(input.ClientIDs))
+	for _, rawID := range input.ClientIDs {
+		clientID, err := normalizeClientMetadataID(rawID)
+		if err != nil {
+			return err
+		}
+		if _, duplicate := seen[clientID]; duplicate {
+			continue
+		}
+		seen[clientID] = struct{}{}
+		ids = append(ids, clientID)
+	}
+	if len(ids) == 0 {
+		return clientMetadataValidationError("请至少选择一台终端。")
+	}
+	if len(ids) > clientMetadataBulkMax {
+		return clientMetadataValidationError("一次最多批量设置 500 台终端。")
+	}
+	group, err := normalizeClientMetadataText(input.Group, "分组名称", clientMetadataGroupMax)
+	if err != nil {
+		return err
+	}
+	updated, stored, err := s.Store.BulkSetClientGroup(r.Context(), ids, group, time.Now().UnixMilli())
+	if err != nil {
+		return err
+	}
+	items := make([]clientMetadataItem, 0, len(stored))
+	for _, item := range stored {
+		items = append(items, clientMetadataItem{
+			ClientID:  item.ClientID,
+			Group:     item.Group,
+			Note:      item.Note,
+			UpdatedAt: item.UpdatedAt,
+		})
+	}
+	s.AuditResult(r, clientMetadataAudit, clientMetadataBulkTarget,
+		"批量设置 "+strconv.Itoa(updated)+" 台终端分组", "success")
+	WriteJSON(w, http.StatusOK, clientMetadataBulkResponse{OK: true, Updated: updated, Items: items})
+	return nil
 }
 
 func (s *Server) saveClientMetadata(w http.ResponseWriter, r *http.Request, rawClientID string, input clientMetadataInput) error {

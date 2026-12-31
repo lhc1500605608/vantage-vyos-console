@@ -1197,6 +1197,19 @@ func applyDemoAction(state *DemoState, action changes.Action) error {
 				state.Dhcp.Leases[i].IsStatic = true
 			}
 		}
+	case changes.ActDhcpReservationImport:
+		var p changes.DhcpReservationImportPayload
+		if err := action.Decode(&p); err != nil {
+			return err
+		}
+		for _, reservation := range p.Reservations {
+			state.Dhcp.Reservations = append(state.Dhcp.Reservations, cloneJSON(reservation))
+			for i := range state.Dhcp.Leases {
+				if state.Dhcp.Leases[i].IP == reservation.IP {
+					state.Dhcp.Leases[i].IsStatic = true
+				}
+			}
+		}
 	case changes.ActDhcpReservationUpdate:
 		var p changes.DhcpReservationUpdatePayload
 		if err := action.Decode(&p); err != nil {

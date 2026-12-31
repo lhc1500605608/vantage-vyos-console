@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"vantage/internal/changes"
+	"vantage/internal/clienthistory"
 	"vantage/internal/hostfacts"
 	"vantage/internal/httpapi"
 	"vantage/internal/model"
@@ -36,6 +37,8 @@ type Module struct {
 	router    Service
 	changes   *changes.Service
 	telemetry *telemetry.Service
+	policies  *clientPolicyEngine
+	history   *clienthistory.Service
 }
 
 // Register builds the router/change/telemetry services from srv's config and
@@ -73,6 +76,7 @@ func NewModule(srv *httpapi.Server) (*Module, error) {
 	httpIngest := cfg.IngestToken != ""
 
 	var rs Service
+	var liveService *LiveService
 	if cfg.Mode == model.ModeLive {
 		live, err := NewLiveService(LiveOptions{
 			APIURL: cfg.Vyos.APIURL, APIKey: cfg.Vyos.APIKey,
@@ -91,6 +95,7 @@ func NewModule(srv *httpapi.Server) (*Module, error) {
 			return nil, fmt.Errorf("router: live router: %w", err)
 		}
 		rs = live
+		liveService = live
 	} else {
 		demo, err := NewDemoService(db, DemoOptions{
 			Telemetry: tel, ConfirmSeconds: cfg.ConfirmSeconds,
@@ -121,7 +126,47 @@ func NewModule(srv *httpapi.Server) (*Module, error) {
 		return nil, fmt.Errorf("router: initialize changes: %w", err)
 	}
 
-	return &Module{srv: srv, router: rs, changes: changeSvc, telemetry: tel}, nil
+	policyEngine, err := newClientPolicyEngine(db, liveService, changeSvc, trail)
+	if err != nil {
+		_ = tel.Close()
+		return nil, fmt.Errorf("router: initialize client policies: %w", err)
+	}
+	historySvc, err := clienthistory.New(db, func(ctx context.Context) (clienthistory.Sample, error) {
+		data, err := rs.Clients(ctx)
+		if err != nil {
+			return clienthistory.Sample{}, err
+		}
+		sample := clienthistory.Sample{At: time.Now(), Clients: []clienthistory.ObservedClient{}}
+		if data == nil {
+			return sample, nil
+		}
+		sample.Available = data.Mode != changes.ModeLive || data.NeighborDataAvailable || data.LeaseDataAvailable
+		for _, client := range data.Clients {
+			if !client.Online || strings.TrimSpace(client.ID) == "" {
+				continue
+			}
+			observed := clienthistory.ObservedClient{ID: client.ID, Name: client.Name, IP: client.IP, MAC: client.Mac, Online: true}
+			if client.Interface != nil {
+				observed.Interface = *client.Interface
+			}
+			sample.Clients = append(sample.Clients, observed)
+		}
+		return sample, nil
+	}, clienthistory.Options{})
+	if err != nil {
+		policyEngine.Close()
+		_ = tel.Close()
+		return nil, fmt.Errorf("router: initialize client history: %w", err)
+	}
+	if err := historySvc.Register(srv); err != nil {
+		historySvc.Stop()
+		policyEngine.Close()
+		_ = tel.Close()
+		return nil, fmt.Errorf("router: register client history: %w", err)
+	}
+	policyEngine.start(context.Background())
+	historySvc.Start(context.Background())
+	return &Module{srv: srv, router: rs, changes: changeSvc, telemetry: tel, policies: policyEngine, history: historySvc}, nil
 }
 
 func vaultSecretStore(srv *httpapi.Server) SecretStore {
@@ -147,6 +192,8 @@ func guardClientFromEnv() GuardClient {
 func (m *Module) Mount(srv *httpapi.Server) {
 	srv.ClientDirectory = m.clientDirectory
 	m.telemetry.Register(srv)
+	m.registerClientPolicyRoutes()
+	m.registerDHCPImportRoutes()
 
 	srv.HandleFunc("GET /api/overview", m.handleOverview)
 	srv.HandleFunc("GET /api/interfaces", m.handleInterfaces)
@@ -202,6 +249,12 @@ func (m *Module) clientDirectory(ctx context.Context) ([]httpapi.ClientIdentity,
 func (m *Module) Close() error {
 	if m == nil {
 		return nil
+	}
+	if m.history != nil {
+		m.history.Stop()
+	}
+	if m.policies != nil {
+		m.policies.Close()
 	}
 	if m.changes != nil {
 		m.changes.Close()

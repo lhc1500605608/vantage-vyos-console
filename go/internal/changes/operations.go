@@ -699,6 +699,23 @@ func OperationsForAction(action Action, dialect OperationDialect) ([]VyosOp, err
 			setOp(appendCopy(base, "ip-address"), reservation.IP),
 			setOp(appendCopy(base, dialect.dhcpMacLeaf()), reservation.Mac),
 		}, nil
+	case ActDhcpReservationImport:
+		var p DhcpReservationImportPayload
+		if err := action.Decode(&p); err != nil {
+			return nil, err
+		}
+		if len(p.Reservations) == 0 {
+			return nil, fmt.Errorf("reservation import action has no reservations")
+		}
+		ops := make([]VyosOp, 0, len(p.Reservations)*2)
+		for _, r := range p.Reservations {
+			base := dhcpReservationBase(r)
+			ops = append(ops,
+				setOp(appendCopy(base, "ip-address"), r.IP),
+				setOp(appendCopy(base, dialect.dhcpMacLeaf()), r.Mac),
+			)
+		}
+		return ops, nil
 	case ActDhcpReservationUpdate:
 		var p DhcpReservationUpdatePayload
 		if err := action.Decode(&p); err != nil {
@@ -1043,6 +1060,21 @@ func DiffForAction(action Action, dialect OperationDialect) (string, error) {
 		base := strings.Join(dhcpReservationBase(r), " ")
 		lines = append(lines, "+ set "+base+" ip-address "+quoteValue(r.IP))
 		lines = append(lines, "+ set "+base+" "+dialect.dhcpMacLeaf()+" "+quoteValue(r.Mac))
+	case ActDhcpReservationImport:
+		var p DhcpReservationImportPayload
+		if err := action.Decode(&p); err != nil {
+			return "", err
+		}
+		if len(p.Reservations) == 0 {
+			return "", fmt.Errorf("reservation import action has no reservations")
+		}
+		for _, r := range p.Reservations {
+			base := strings.Join(dhcpReservationBase(r), " ")
+			lines = append(lines,
+				"+ set "+base+" ip-address "+quoteValue(r.IP),
+				"+ set "+base+" "+dialect.dhcpMacLeaf()+" "+quoteValue(r.Mac),
+			)
+		}
 	case ActDhcpReservationUpdate:
 		var p DhcpReservationUpdatePayload
 		if err := action.Decode(&p); err != nil {

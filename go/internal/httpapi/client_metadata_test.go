@@ -2,14 +2,36 @@ package httpapi
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
 	"testing"
 )
 
+const metadataBulkPath = "/api/clients/metadata/bulk"
+
 func metadataURL(id string) string {
 	return "/api/clients/metadata/" + url.PathEscape(id)
+}
+
+func decodeMetadataBulk(t *testing.T, resp rawResponse) clientMetadataBulkResponse {
+	t.Helper()
+	var out clientMetadataBulkResponse
+	if err := json.Unmarshal(resp.Body, &out); err != nil {
+		t.Fatalf("decode bulk response (%d): %v; body=%s", resp.Status, err, resp.Body)
+	}
+	return out
+}
+
+func latestClientMetadataAudit(t *testing.T, e *apiEnv) (action, target, result, detail string) {
+	t.Helper()
+	if err := e.srv.Store.DB().QueryRow(
+		"SELECT action, target, result, detail FROM audit_log WHERE action = ? ORDER BY id DESC LIMIT 1",
+		clientMetadataAudit).Scan(&action, &target, &result, &detail); err != nil {
+		t.Fatalf("latest metadata audit: %v", err)
+	}
+	return action, target, result, detail
 }
 
 func decodeMetadataSave(t *testing.T, resp rawResponse) clientMetadataSaveResponse {
@@ -378,5 +400,384 @@ func TestClientMetadataRBACCSRFAndAudit(t *testing.T) {
 	items := decodeMetadataList(t, e.do(viewer, http.MethodGet, "/api/clients/metadata", nil, nil))
 	if len(items) != 1 || items[0].ClientID != targetID || items[0].Group != "管理员分组" || items[0].Note != "" {
 		t.Fatalf("final metadata = %#v", items)
+	}
+}
+
+func TestClientMetadataBulkAssignClearAndPreservingRows(t *testing.T) {
+	e := newAPI(t, nil)
+	admin := e.newClient()
+	e.mustLogin(admin, "admin", "admin")
+
+	const (
+		secretExistingNote = "会议室电视-批量保留"
+		secretAlreadyNote  = "保持原备注"
+		secretNoteOnlyNote = "仅备注保留"
+		secretGroup        = "批量分组"
+	)
+	first := decodeMetadataSave(t, e.do(admin, http.MethodPut, metadataURL("mac:AA:BB:CC:DD:EE:01"),
+		map[string]any{"group": "旧分组", "note": secretExistingNote}, nil)).Item
+	already := decodeMetadataSave(t, e.do(admin, http.MethodPut, metadataURL("dev-already"),
+		map[string]any{"group": secretGroup, "note": secretAlreadyNote}, nil)).Item
+	noteOnly := decodeMetadataSave(t, e.do(admin, http.MethodPut, metadataURL("dev-note-only"),
+		map[string]any{"group": "", "note": secretNoteOnlyNote}, nil)).Item
+	if first == nil || already == nil || noteOnly == nil {
+		t.Fatalf("seed metadata failed: first=%+v already=%+v noteOnly=%+v", first, already, noteOnly)
+	}
+
+	auditBefore := countClientMetadataAudit(t, e)
+	assignResp := e.do(admin, http.MethodPost, metadataBulkPath, map[string]any{
+		"clientIds": []string{
+			"mac:AA:BB:CC:DD:EE:01",
+			"mac:aa:bb:cc:dd:ee:01",
+			"dev-already",
+			"mac:00:11:22:33:44:55",
+			"2001:0db8:0000:0000:0000:0000:0000:0009",
+			"dev-new",
+		},
+		"group": "  " + secretGroup + "  ",
+	}, nil)
+	expectStatus(t, assignResp, http.StatusOK)
+	assigned := decodeMetadataBulk(t, assignResp)
+	if !assigned.OK || assigned.Updated != 4 || len(assigned.Items) != 4 {
+		t.Fatalf("bulk assign response = %+v, want updated=4 and 4 unique changed items", assigned)
+	}
+	wantAssigned := []clientMetadataItem{
+		{ClientID: "mac:aa:bb:cc:dd:ee:01", Group: secretGroup, Note: secretExistingNote},
+		{ClientID: "mac:00:11:22:33:44:55", Group: secretGroup, Note: ""},
+		{ClientID: "ip:2001:db8::9", Group: secretGroup, Note: ""},
+		{ClientID: "dev-new", Group: secretGroup, Note: ""},
+	}
+	for i, want := range wantAssigned {
+		got := assigned.Items[i]
+		if got.ClientID != want.ClientID || got.Group != want.Group || got.Note != want.Note {
+			t.Fatalf("assigned.items[%d] = %+v, want %+v", i, got, want)
+		}
+		if got.UpdatedAt <= 0 || got.UpdatedAt != assigned.Items[0].UpdatedAt {
+			t.Fatalf("batch timestamps not deterministic: %+v", assigned.Items)
+		}
+	}
+	if count := countClientMetadataAudit(t, e); count != auditBefore+1 {
+		t.Fatalf("audit rows after bulk assign = %d, want %d", count, auditBefore+1)
+	}
+	action, target, result, detail := latestClientMetadataAudit(t, e)
+	if action != clientMetadataAudit || target != clientMetadataBulkTarget || result != "success" || detail != "批量设置 4 台终端分组" {
+		t.Fatalf("bulk assign audit = action %q target %q result %q detail %q", action, target, result, detail)
+	}
+	for _, forbidden := range []string{secretExistingNote, secretAlreadyNote, secretNoteOnlyNote, secretGroup} {
+		if strings.Contains(target, forbidden) || strings.Contains(detail, forbidden) {
+			t.Fatalf("audit leaked metadata text %q: target=%q detail=%q", forbidden, target, detail)
+		}
+	}
+
+	byID := metadataByID(decodeMetadataList(t, e.do(admin, http.MethodGet, "/api/clients/metadata", nil, nil)))
+	if len(byID) != 6 {
+		t.Fatalf("metadata after bulk assign = %#v, want 6 rows", byID)
+	}
+	if got := byID["mac:aa:bb:cc:dd:ee:01"]; got.Group != secretGroup || got.Note != secretExistingNote || got.UpdatedAt != assigned.Items[0].UpdatedAt {
+		t.Fatalf("updated existing row = %+v", got)
+	}
+	if got := byID["dev-already"]; got.Group != secretGroup || got.Note != secretAlreadyNote || got.UpdatedAt != already.UpdatedAt {
+		t.Fatalf("unchanged same-group row = %+v, want original timestamp %d", got, already.UpdatedAt)
+	}
+
+	clearResp := e.do(admin, http.MethodPost, metadataBulkPath, map[string]any{
+		"clientIds": []string{
+			"mac:aa:bb:cc:dd:ee:01",
+			"mac:00:11:22:33:44:55",
+			"ip:2001:db8::9",
+			"dev-new",
+			"dev-note-only",
+			"mac:ff:ff:ff:ff:ff:ff",
+		},
+		"group": "   ",
+	}, nil)
+	expectStatus(t, clearResp, http.StatusOK)
+	cleared := decodeMetadataBulk(t, clearResp)
+	if !cleared.OK || cleared.Updated != 4 || cleared.Items == nil || len(cleared.Items) != 1 {
+		t.Fatalf("bulk clear response = %+v, want updated=4 and only the note-bearing row", cleared)
+	}
+	if got := cleared.Items[0]; got.ClientID != "mac:aa:bb:cc:dd:ee:01" || got.Group != "" || got.Note != secretExistingNote || got.UpdatedAt <= 0 {
+		t.Fatalf("cleared note-bearing item = %+v", got)
+	}
+	if count := countClientMetadataAudit(t, e); count != auditBefore+2 {
+		t.Fatalf("audit rows after bulk clear = %d, want %d", count, auditBefore+2)
+	}
+	action, target, result, detail = latestClientMetadataAudit(t, e)
+	if action != clientMetadataAudit || target != clientMetadataBulkTarget || result != "success" || detail != "批量设置 4 台终端分组" {
+		t.Fatalf("bulk clear audit = action %q target %q result %q detail %q", action, target, result, detail)
+	}
+	for _, forbidden := range []string{secretExistingNote, secretAlreadyNote, secretNoteOnlyNote, secretGroup} {
+		if strings.Contains(target, forbidden) || strings.Contains(detail, forbidden) {
+			t.Fatalf("clear audit leaked metadata text %q: target=%q detail=%q", forbidden, target, detail)
+		}
+	}
+
+	byID = metadataByID(decodeMetadataList(t, e.do(admin, http.MethodGet, "/api/clients/metadata", nil, nil)))
+	if len(byID) != 3 {
+		t.Fatalf("metadata after bulk clear = %#v, want 3 rows", byID)
+	}
+	if got := byID["mac:aa:bb:cc:dd:ee:01"]; got.Group != "" || got.Note != secretExistingNote || got.UpdatedAt != cleared.Items[0].UpdatedAt {
+		t.Fatalf("cleared group row = %+v", got)
+	}
+	if got := byID["dev-note-only"]; got.Group != "" || got.Note != secretNoteOnlyNote || got.UpdatedAt != noteOnly.UpdatedAt {
+		t.Fatalf("already note-only row = %+v, want unchanged", got)
+	}
+	if got := byID["dev-already"]; got.Group != secretGroup || got.Note != secretAlreadyNote || got.UpdatedAt != already.UpdatedAt {
+		t.Fatalf("unselected row = %+v, want unchanged", got)
+	}
+	for _, removed := range []string{"mac:00:11:22:33:44:55", "ip:2001:db8::9", "dev-new", "mac:ff:ff:ff:ff:ff:ff"} {
+		if _, exists := byID[removed]; exists {
+			t.Fatalf("row %q survived clear with empty note: %#v", removed, byID)
+		}
+	}
+
+	// Repeating the clear is a timestamp-preserving no-op; nonexistent ids create no rows.
+	repeatResp := e.do(admin, http.MethodPost, metadataBulkPath, map[string]any{
+		"clientIds": []string{"mac:aa:bb:cc:dd:ee:01", "dev-note-only", "mac:ff:ff:ff:ff:ff:ff"},
+		"group":     "",
+	}, nil)
+	expectStatus(t, repeatResp, http.StatusOK)
+	repeated := decodeMetadataBulk(t, repeatResp)
+	if !repeated.OK || repeated.Updated != 0 || repeated.Items == nil || len(repeated.Items) != 0 {
+		t.Fatalf("repeated bulk clear = %+v, want updated=0 and items=[]", repeated)
+	}
+	if !strings.Contains(string(repeatResp.Body), `"items":[]`) {
+		t.Fatalf("empty bulk items must encode as []: %s", repeatResp.Body)
+	}
+	if count := countClientMetadataAudit(t, e); count != auditBefore+3 {
+		t.Fatalf("audit rows after no-op bulk clear = %d, want %d", count, auditBefore+3)
+	}
+	finalByID := metadataByID(decodeMetadataList(t, e.do(admin, http.MethodGet, "/api/clients/metadata", nil, nil)))
+	if len(finalByID) != 3 || finalByID["mac:aa:bb:cc:dd:ee:01"].UpdatedAt != cleared.Items[0].UpdatedAt ||
+		finalByID["dev-note-only"].UpdatedAt != noteOnly.UpdatedAt {
+		t.Fatalf("no-op clear changed metadata = %#v", finalByID)
+	}
+}
+
+func TestClientMetadataBulkValidation(t *testing.T) {
+	e := newAPI(t, nil)
+	admin := e.newClient()
+	e.mustLogin(admin, "admin", "admin")
+
+	seed := decodeMetadataSave(t, e.do(admin, http.MethodPut, metadataURL("dev-keep"),
+		map[string]any{"group": "保留分组", "note": "保留备注"}, nil)).Item
+	if seed == nil {
+		t.Fatal("seed metadata missing")
+	}
+	auditBefore := countClientMetadataAudit(t, e)
+
+	tooMany := make([]string, 501)
+	for i := range tooMany {
+		tooMany[i] = fmt.Sprintf("dev-limit-%03d", i)
+	}
+	badIDLists := []struct {
+		name string
+		ids  []string
+	}{
+		{"nil list", nil},
+		{"empty list", []string{}},
+		{"blank id", []string{""}},
+		{"whitespace id", []string{"   "}},
+		{"bad mac", []string{"mac:zz:bb:cc:dd:ee:ff"}},
+		{"short mac", []string{"mac:aa:bb:cc:dd:ee"}},
+		{"bad ip", []string{"ip:not-an-ip"}},
+		{"scoped ipv6", []string{"ip:fe80::1%eth0"}},
+		{"path traversal", []string{"../etc/passwd"}},
+		{"space in id", []string{"bad id"}},
+		{"too long slug", []string{strings.Repeat("a", 65)}},
+		{"too long raw id", []string{strings.Repeat("a", 129)}},
+		{"one invalid among valid", []string{"dev-keep", "mac:nope"}},
+		{"over 500 unique", tooMany},
+	}
+	for _, tc := range badIDLists {
+		resp := e.do(admin, http.MethodPost, metadataBulkPath,
+			map[string]any{"clientIds": tc.ids, "group": "x"}, nil)
+		expectError(t, resp, http.StatusBadRequest, "VALIDATION_ERROR")
+	}
+	expectError(t, e.do(admin, http.MethodPost, metadataBulkPath,
+		map[string]any{"group": "x"}, nil), http.StatusBadRequest, "VALIDATION_ERROR")
+	expectError(t, e.do(admin, http.MethodPost, metadataBulkPath,
+		map[string]any{"clientIds": []string{"dev-keep"}, "group": "x", "note": "forbidden"}, nil),
+		http.StatusBadRequest, "VALIDATION_ERROR")
+	expectError(t, e.do(admin, http.MethodPost, metadataBulkPath,
+		map[string]any{"clientIds": "dev-keep", "group": "x"}, nil), http.StatusBadRequest, "VALIDATION_ERROR")
+	expectError(t, e.do(admin, http.MethodPost, metadataBulkPath,
+		map[string]any{"clientIds": []string{"dev-keep"}, "group": 7}, nil), http.StatusBadRequest, "VALIDATION_ERROR")
+	expectError(t, e.do(admin, http.MethodPost, metadataBulkPath, `[]`, nil),
+		http.StatusBadRequest, "VALIDATION_ERROR")
+
+	badGroups := []string{
+		strings.Repeat("组", 33),
+		"bad\ngroup",
+		"bad\tgroup",
+		"bad\x00group",
+		"bad\x7fgroup",
+	}
+	for _, group := range badGroups {
+		resp := e.do(admin, http.MethodPost, metadataBulkPath,
+			map[string]any{"clientIds": []string{"dev-keep"}, "group": group}, nil)
+		expectError(t, resp, http.StatusBadRequest, "VALIDATION_ERROR")
+	}
+	for _, rawBody := range []string{`{"clientIds":[`, `{`} {
+		expectError(t, e.do(admin, http.MethodPost, metadataBulkPath, rawBody, nil),
+			http.StatusBadRequest, "INVALID_JSON")
+	}
+
+	unchanged := decodeMetadataList(t, e.do(admin, http.MethodGet, "/api/clients/metadata", nil, nil))
+	if len(unchanged) != 1 || unchanged[0] != *seed {
+		t.Fatalf("validation failures changed metadata: %#v, want %+v", unchanged, *seed)
+	}
+	if count := countClientMetadataAudit(t, e); count != auditBefore {
+		t.Fatalf("validation failures wrote metadata audit rows: got %d, want %d", count, auditBefore)
+	}
+
+	maxGroup := strings.Repeat("组", 32)
+	maxGroupResp := e.do(admin, http.MethodPost, metadataBulkPath,
+		map[string]any{"clientIds": []string{"dev-keep"}, "group": "  " + maxGroup + "  "}, nil)
+	expectStatus(t, maxGroupResp, http.StatusOK)
+	maxGroupBulk := decodeMetadataBulk(t, maxGroupResp)
+	if !maxGroupBulk.OK || maxGroupBulk.Updated != 1 || len(maxGroupBulk.Items) != 1 ||
+		maxGroupBulk.Items[0].Group != maxGroup || maxGroupBulk.Items[0].Note != "保留备注" {
+		t.Fatalf("32-rune group bulk response = %+v", maxGroupBulk)
+	}
+
+	maxIDs := make([]string, 500)
+	for i := range maxIDs {
+		maxIDs[i] = fmt.Sprintf("dev-bulk-%03d", i)
+	}
+	maxIDsResp := e.do(admin, http.MethodPost, metadataBulkPath,
+		map[string]any{"clientIds": maxIDs, "group": "上限批次"}, nil)
+	expectStatus(t, maxIDsResp, http.StatusOK)
+	maxIDsBulk := decodeMetadataBulk(t, maxIDsResp)
+	if !maxIDsBulk.OK || maxIDsBulk.Updated != 500 || len(maxIDsBulk.Items) != 500 {
+		t.Fatalf("500-id bulk response = ok %v updated %d items %d", maxIDsBulk.OK, maxIDsBulk.Updated, len(maxIDsBulk.Items))
+	}
+	seen := make(map[string]bool, len(maxIDsBulk.Items))
+	for _, item := range maxIDsBulk.Items {
+		if seen[item.ClientID] || item.Group != "上限批次" || item.Note != "" || item.UpdatedAt <= 0 {
+			t.Fatalf("unexpected 500-id bulk item = %+v", item)
+		}
+		seen[item.ClientID] = true
+	}
+	if count := countClientMetadataAudit(t, e); count != auditBefore+2 {
+		t.Fatalf("audit rows after boundary writes = %d, want %d", count, auditBefore+2)
+	}
+}
+
+func TestClientMetadataBulkRBACCSRFAndAudit(t *testing.T) {
+	e := newAPI(t, nil)
+	anonymous := e.newClient()
+	viewer := e.newClient()
+	e.mustLogin(viewer, "viewer", "view-demo")
+	operator := e.newClient()
+	e.mustLogin(operator, "operator", "ops-demo")
+	admin := e.newClient()
+	e.mustLogin(admin, "admin", "admin")
+
+	ids := []string{"mac:AA:BB:CC:DD:EE:21", "dev-rbac-new"}
+	const opGroup = "运维批量组"
+	const adminGroup = "管理员批量组"
+	payload := map[string]any{"clientIds": ids, "group": opGroup}
+
+	expectError(t, e.do(anonymous, http.MethodPost, metadataBulkPath, payload, nil), 401, "UNAUTHENTICATED")
+	expectError(t, e.do(viewer, http.MethodPost, metadataBulkPath, payload, nil), 403, "FORBIDDEN")
+	if count := countClientMetadataAudit(t, e); count != 0 {
+		t.Fatalf("viewer bulk attempt produced %d metadata audit rows", count)
+	}
+
+	withoutHeader := func(r *http.Request) { r.Header.Del("X-Vantage-Client") }
+	crossOrigin := func(r *http.Request) { r.Header.Set("Origin", "https://evil.example") }
+	wrongMediaType := func(r *http.Request) { r.Header.Set("Content-Type", "text/plain") }
+	expectError(t, e.do(operator, http.MethodPost, metadataBulkPath, payload, withoutHeader), 403, "CSRF_FAILED")
+	expectError(t, e.do(operator, http.MethodPost, metadataBulkPath, payload, crossOrigin), 403, "CSRF_FAILED")
+	expectError(t, e.do(operator, http.MethodPost, metadataBulkPath, payload, wrongMediaType), 415, "UNSUPPORTED_MEDIA_TYPE")
+	if count := countClientMetadataAudit(t, e); count != 0 {
+		t.Fatalf("CSRF-rejected bulk requests produced %d metadata audit rows", count)
+	}
+	if items := decodeMetadataList(t, e.do(admin, http.MethodGet, "/api/clients/metadata", nil, nil)); len(items) != 0 {
+		t.Fatalf("rejected bulk requests mutated metadata: %#v", items)
+	}
+
+	opResp := e.do(operator, http.MethodPost, metadataBulkPath, payload, nil)
+	expectStatus(t, opResp, http.StatusOK)
+	opBulk := decodeMetadataBulk(t, opResp)
+	if !opBulk.OK || opBulk.Updated != 2 || len(opBulk.Items) != 2 ||
+		opBulk.Items[0].ClientID != "mac:aa:bb:cc:dd:ee:21" || opBulk.Items[0].Group != opGroup ||
+		opBulk.Items[1].ClientID != "dev-rbac-new" || opBulk.Items[1].Group != opGroup {
+		t.Fatalf("operator bulk response = %+v", opBulk)
+	}
+	if count := countClientMetadataAudit(t, e); count != 1 {
+		t.Fatalf("metadata audit rows after operator bulk = %d, want 1", count)
+	}
+	action, target, result, detail := latestClientMetadataAudit(t, e)
+	if action != clientMetadataAudit || target != clientMetadataBulkTarget || result != "success" || detail != "批量设置 2 台终端分组" {
+		t.Fatalf("operator bulk audit = action %q target %q result %q detail %q", action, target, result, detail)
+	}
+	if strings.Contains(target, opGroup) || strings.Contains(detail, opGroup) {
+		t.Fatalf("operator bulk audit leaked group: target=%q detail=%q", target, detail)
+	}
+
+	adminResp := e.do(admin, http.MethodPost, metadataBulkPath,
+		map[string]any{"clientIds": ids, "group": adminGroup}, nil)
+	expectStatus(t, adminResp, http.StatusOK)
+	adminBulk := decodeMetadataBulk(t, adminResp)
+	if !adminBulk.OK || adminBulk.Updated != 2 || len(adminBulk.Items) != 2 || adminBulk.Items[0].Group != adminGroup {
+		t.Fatalf("admin bulk response = %+v", adminBulk)
+	}
+	if count := countClientMetadataAudit(t, e); count != 2 {
+		t.Fatalf("metadata audit rows after admin bulk = %d, want 2", count)
+	}
+	_, _, result, detail = latestClientMetadataAudit(t, e)
+	if result != "success" || detail != "批量设置 2 台终端分组" {
+		t.Fatalf("admin bulk audit result=%q detail=%q", result, detail)
+	}
+
+	viewerItems := decodeMetadataList(t, e.do(viewer, http.MethodGet, "/api/clients/metadata", nil, nil))
+	if len(viewerItems) != 2 || viewerItems[0].Group != adminGroup || viewerItems[1].Group != adminGroup {
+		t.Fatalf("viewer read after operator/admin bulk writes = %#v", viewerItems)
+	}
+
+	clearResp := e.do(operator, http.MethodPost, metadataBulkPath,
+		map[string]any{"clientIds": ids, "group": "  "}, nil)
+	expectStatus(t, clearResp, http.StatusOK)
+	cleared := decodeMetadataBulk(t, clearResp)
+	if !cleared.OK || cleared.Updated != 2 || cleared.Items == nil || len(cleared.Items) != 0 {
+		t.Fatalf("operator bulk clear response = %+v", cleared)
+	}
+	if items := decodeMetadataList(t, e.do(admin, http.MethodGet, "/api/clients/metadata", nil, nil)); len(items) != 0 {
+		t.Fatalf("metadata after clearing group-only rows = %#v", items)
+	}
+	if count := countClientMetadataAudit(t, e); count != 3 {
+		t.Fatalf("metadata audit rows after clear = %d, want 3", count)
+	}
+	action, target, result, detail = latestClientMetadataAudit(t, e)
+	if action != clientMetadataAudit || target != clientMetadataBulkTarget || result != "success" || detail != "批量设置 2 台终端分组" {
+		t.Fatalf("operator clear audit = action %q target %q result %q detail %q", action, target, result, detail)
+	}
+
+	rows, err := e.srv.Store.DB().Query("SELECT target, result, detail FROM audit_log WHERE action = ?", clientMetadataAudit)
+	if err != nil {
+		t.Fatalf("query metadata audit rows: %v", err)
+	}
+	defer rows.Close()
+	auditCount := 0
+	for rows.Next() {
+		var auditTarget, auditResult, auditDetail string
+		if err := rows.Scan(&auditTarget, &auditResult, &auditDetail); err != nil {
+			t.Fatalf("scan metadata audit row: %v", err)
+		}
+		auditCount++
+		if auditTarget != clientMetadataBulkTarget || auditResult != "success" {
+			t.Fatalf("unexpected bulk audit row target=%q result=%q", auditTarget, auditResult)
+		}
+		if strings.Contains(auditDetail, opGroup) || strings.Contains(auditDetail, adminGroup) {
+			t.Fatalf("bulk audit leaked group text: %q", auditDetail)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate metadata audit rows: %v", err)
+	}
+	if auditCount != 3 {
+		t.Fatalf("bulk audit row count = %d, want 3", auditCount)
 	}
 }

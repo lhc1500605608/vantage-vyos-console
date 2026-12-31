@@ -1965,6 +1965,33 @@ func prepareTypedChange(ctx *PrepareContext, typ string, payload json.RawMessage
 		action := NewAction(ActDhcpReservationAdd, DhcpReservationPayload{Reservation: reservation})
 		return finish(action, "添加静态地址分配 "+reservation.Hostname, fmt.Sprintf("%s · %s · %s", reservation.IP, reservation.Mac, pool.NetworkName), "low")
 
+	case ActDhcpReservationImport:
+		d, err := decodeStrict[reservationImportDraft](payload)
+		if err != nil {
+			return nil, err
+		}
+		if err := requireKeys(payload, "networkName", "subnet", "csv"); err != nil {
+			return nil, err
+		}
+		reservations, rowErrors, err := ValidateReservationImport(DhcpData{
+			Pools: ctx.DHCP.Pools, Leases: ctx.DHCP.Leases, Reservations: ctx.DHCP.Reservations,
+		}, d.NetworkName, d.Subnet, d.CSV, ctx.Mode)
+		if err != nil {
+			return nil, err
+		}
+		if len(rowErrors) > 0 {
+			return nil, reservationImportFailedError(rowErrors)
+		}
+		networkName := strings.TrimSpace(d.NetworkName)
+		subnet := strings.TrimSpace(d.Subnet)
+		for i := range reservations {
+			reservations[i].CreatedAt = Ptr(now)
+		}
+		action := NewAction(ActDhcpReservationImport, DhcpReservationImportPayload{
+			NetworkName: networkName, Subnet: subnet, Reservations: reservations,
+		})
+		return finish(action, fmt.Sprintf("批量导入 %d 条静态地址分配", len(reservations)), fmt.Sprintf("%s · %s · 新增 %d 条", networkName, subnet, len(reservations)), "low")
+
 	case ActDhcpReservationUpdate:
 		draft, err := decodeStrict[reservationUpdateDraft](payload)
 		if err != nil {

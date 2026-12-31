@@ -2114,3 +2114,80 @@
   border: 1px solid var(--line);
   white-space: nowrap;
 }
+/* Client governance: bulk selection and policy entry */
+.client-card.is-selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent), var(--shadow-sm);
+}
+.client-select-check {
+  width: 17px;
+  height: 17px;
+  flex: 0 0 auto;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.client-card-policy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+.client-policy-error {
+  color: var(--danger);
+  font-size: 0.76rem;
+}
+.client-bulk-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+}
+.client-bulk-bar > span {
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.client-bulk-input {
+  width: min(230px, 100%);
+  min-width: 140px;
+  height: 32px;
+  padding: 0 10px;
+  flex: 1 1 180px;
+}
+.client-policy-entry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 12px;
+  margin-bottom: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+}
+.client-policy-entry > div {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.client-policy-entry strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.84rem;
+}
+.client-policy-entry span {
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 560px) {
+  .client-bulk-bar .client-bulk-input { flex-basis: 100%; width: 100%; }
+}

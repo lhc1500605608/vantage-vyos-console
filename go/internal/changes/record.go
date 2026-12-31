@@ -67,6 +67,7 @@ const (
 	ActSecurityBlockSource      = "security.block_source"
 	ActSecurityUnblock          = "security.unblock_source"
 	ActDhcpReservationAdd       = "dhcp.reservation.add"
+	ActDhcpReservationImport    = "dhcp.reservation.import"
 	ActDhcpReservationUpdate    = "dhcp.reservation.update"
 	ActDhcpReservationDel       = "dhcp.reservation.delete"
 	ActWireGuardPeerAdd         = "wireguard.peer.add"
@@ -231,6 +232,12 @@ type SecurityUnblockSourcePayload struct {
 
 type DhcpReservationPayload struct {
 	Reservation DhcpReservation `json:"reservation"`
+}
+
+type DhcpReservationImportPayload struct {
+	NetworkName  string            `json:"networkName"`
+	Subnet       string            `json:"subnet"`
+	Reservations []DhcpReservation `json:"reservations"`
 }
 
 type DhcpReservationUpdatePayload struct {

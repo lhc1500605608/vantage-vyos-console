@@ -1276,6 +1276,7 @@ export type ChangeInput =
   | { type: 'security.block_source'; payload: { ip: string; reason: string; eventId?: string } }
   | { type: 'security.unblock_source'; payload: { groupId: string } }
   | { type: 'dhcp.reservation.add'; payload: ReservationDraft }
+  | { type: 'dhcp.reservation.import'; payload: { networkName: string; subnet: string; csv: string } }
   | { type: 'dhcp.reservation.update'; payload: ReservationUpdateDraft }
   | { type: 'dhcp.reservation.delete'; payload: { id: string } }
   | { type: 'wireguard.peer.add'; payload: WireGuardPeerDraft }
@@ -2328,4 +2329,80 @@ export interface ContainerInsightsData {
   retentionMs: number;
   report: ContainerInsightsReport;
   series: ContainerInsightPoint[];
+}
+
+// ── Client online history ──────────────────────────────────────────────────
+
+export type ClientHistoryRange = '24h' | '7d' | '30d';
+
+export interface ClientHistorySummary {
+  clients: number;
+  online: number;
+}
+
+export interface ClientHistoryBucket {
+  start: number;
+  end: number;
+  /** Distinct clients at the bucket midpoint, or at the latest real sample for a still-current bucket. */
+  online: number;
+}
+
+/** One tracked client row in GET /api/clients/history. Timestamps are epoch milliseconds. */
+export interface ClientHistoryClient {
+  clientId: string;
+  name: string;
+  ip: string;
+  mac: string;
+  /** True only when the latest sample was available and the client has an open interval. */
+  online: boolean;
+  onlineSeconds: number;
+  observedSeconds: number;
+  /** onlineSeconds / observedSeconds * 100, clamped to 0–100; null when observedSeconds is 0. */
+  onlinePercent: number | null;
+  sessions: number;
+  firstSeen: number;
+  lastSeen: number;
+}
+
+export interface ClientHistoryReport {
+  range: ClientHistoryRange;
+  from: number;
+  to: number;
+  generatedAt: number;
+  sampleIntervalSeconds: number;
+  /** Availability of the most recent sample attempt. */
+  observationAvailable: boolean;
+  /** Timestamp of the most recent successful sample, or null when none exists. */
+  lastSampledAt: number | null;
+  /** Timestamp of the earliest retained successful sample, or null when none exists. */
+  observedSince: number | null;
+  sampleCount: number;
+  summary: ClientHistorySummary;
+  buckets: ClientHistoryBucket[];
+  clients: ClientHistoryClient[];
+}
+
+export interface ClientHistoryDetailInterval {
+  start: number;
+  /** Effective end: ended_at for closed intervals, last_seen for open ones. */
+  end: number;
+  lastSeen: number;
+  ongoing: boolean;
+}
+
+export interface ClientHistoryDetailBucket {
+  start: number;
+  end: number;
+  online: boolean;
+}
+
+export interface ClientHistoryDetail {
+  clientId: string;
+  range: ClientHistoryRange;
+  from: number;
+  to: number;
+  generatedAt: number;
+  sampleIntervalSeconds: number;
+  intervals: ClientHistoryDetailInterval[];
+  buckets: ClientHistoryDetailBucket[];
 }

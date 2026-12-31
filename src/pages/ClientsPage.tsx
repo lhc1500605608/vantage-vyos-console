@@ -5,6 +5,7 @@ import {
   ArrowUp,
   Cable,
   FileText,
+  Gauge,
   Network,
   Pin,
   Power,
@@ -31,6 +32,15 @@ import {
   Spinner,
 } from '../components/ui';
 import { ClientGroupsPanel } from '../components/ClientGroupsPanel';
+import { ClientHistoryPanel } from '../components/ClientHistoryPanel';
+import { ClientPolicyDialog, type ClientPolicy } from '../components/ClientPolicyDialog';
+
+interface ClientPolicyListResponse {
+  supported: boolean;
+  reason?: string;
+  timezone?: string;
+  items: ClientPolicy[];
+}
 import { useApi } from '../hooks/useApi';
 import { canWrite, useAuth } from '../context/AuthContext';
 import { useChanges } from '../context/ChangesContext';
@@ -128,17 +138,44 @@ function hasManagedClientRule(firewall: FirewallData | null, clientId: string): 
   return false;
 }
 
+function formatPolicyRate(kbps: number): string {
+  if (kbps <= 0) return '不限';
+  return kbps >= 1000 && kbps % 1000 === 0 ? `${kbps / 1000} Mbps` : `${kbps} kbps`;
+}
+
+function policySummary(policy: ClientPolicy): string {
+  const parts: string[] = [];
+  if (policy.uploadKbps > 0 || policy.downloadKbps > 0) {
+    parts.push(`↑ ${formatPolicyRate(policy.uploadKbps)} · ↓ ${formatPolicyRate(policy.downloadKbps)}`);
+  }
+  if (policy.scheduleEnabled && policy.windows.length > 0) parts.push(`${policy.windows.length} 组断网时段`);
+  if (policy.runtime.state === 'error') parts.push('同步失败');
+  else if (policy.runtime.state === 'waiting') parts.push('等待终端上线');
+  else if (policy.runtime.state === 'pending') parts.push('同步中');
+  else if (policy.runtime.blockedNow) parts.push('断网中');
+  else if (policy.runtime.rateApplied) parts.push('已生效');
+  return parts.join(' · ') || '未设置';
+}
+
 function ClientCard({
   client,
   metadata,
   quarantined,
   live,
+  policy,
+  selectMode,
+  selected,
+  onToggleSelect,
   onOpen,
 }: {
   client: ClientRecord;
   metadata?: ClientMetadata;
   quarantined: boolean;
   live: boolean;
+  policy?: ClientPolicy;
+  selectMode?: boolean;
+  selected?: boolean;
+  onToggleSelect?: () => void;
   onOpen: () => void;
 }) {
   const Icon = deviceIcon(client.deviceType);
@@ -148,10 +185,11 @@ function ClientCard({
   const ips = Array.isArray(client.ips) ? client.ips : [];
   return (
     <article
-      className={cx('card client-card', !client.online && 'is-offline', quarantined && 'is-quarantined', live && 'is-live')}
+      className={cx('card client-card', !client.online && 'is-offline', quarantined && 'is-quarantined', live && 'is-live', selected && 'is-selected')}
       role="button"
       tabIndex={0}
-      aria-label={`查看终端 ${client.name}`}
+      aria-pressed={selectMode ? Boolean(selected) : undefined}
+      aria-label={selectMode ? `${selected ? '取消选择' : '选择'}终端 ${client.name}` : `查看终端 ${client.name}`}
       onClick={onOpen}
       onKeyDown={(event) => {
         if (event.key === 'Enter' || event.key === ' ') {
@@ -161,6 +199,16 @@ function ClientCard({
       }}
     >
       <div className="client-card-head">
+        {selectMode && (
+          <input
+            type="checkbox"
+            className="client-select-check"
+            checked={Boolean(selected)}
+            aria-label={`选择终端 ${client.name}`}
+            onClick={(event) => event.stopPropagation()}
+            onChange={onToggleSelect}
+          />
+        )}
         <span className={`client-avatar device-${client.deviceType}`}><Icon size={20} /></span>
         <div className="client-title">
           <h3>{client.name}</h3>
@@ -188,6 +236,22 @@ function ClientCard({
         </div>
       </div>
 
+      {policy && (
+        <div className="client-card-policy">
+          {(policy.uploadKbps > 0 || policy.downloadKbps > 0) && (
+            <Badge tone={policy.runtime.state === 'error' ? 'danger' : 'info'}>
+              <Gauge size={11} aria-hidden="true" />
+              {policy.runtime.rateApplied ? '限速中' : '限速'}
+            </Badge>
+          )}
+          {policy.scheduleEnabled && policy.windows.length > 0 && (
+            <Badge tone={policy.runtime.state === 'error' ? 'danger' : policy.runtime.blockedNow ? 'warning' : 'neutral'}>
+              {policy.runtime.blockedNow ? '时段断网中' : '时段断网'}
+            </Badge>
+          )}
+          {policy.runtime.state === 'error' && <span className="client-policy-error">策略异常</span>}
+        </div>
+      )}
       {metadata && (metadata.group || metadata.note) && (
         <div className="client-card-meta">
           {metadata.group && (
@@ -261,6 +325,13 @@ export function ClientsPage() {
   const selectedId = searchParams.get('client');
   const { data, error, loading, refreshing, refetch } = useApi<ClientData<ClientRecord>>('/clients', { refreshMs: 15000 });
   const metadataApi = useApi<ClientMetadataList>('/clients/metadata', { refreshMs: 60000 });
+  const policiesApi = useApi<ClientPolicyListResponse>('/clients/policies', { refreshMs: 5000 });
+  const [view, setView] = useState<'clients' | 'history'>('clients');
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [bulkGroup, setBulkGroup] = useState('');
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [policyOpen, setPolicyOpen] = useState(false);
   const { data: firewall } = useApi<FirewallData>(selectedId ? '/firewall' : null);
   const { data: dhcp, loading: dhcpLoading, error: dhcpError } = useApi<DhcpData>(selectedId ? '/dhcp' : null);
   const [query, setQuery] = useState('');
@@ -288,6 +359,11 @@ export function ClientsPage() {
     for (const item of metadataApi.data?.items ?? []) map.set(item.clientId, item);
     return map;
   }, [metadataApi.data]);
+  const policiesByClient = useMemo(() => {
+    const map = new Map<string, ClientPolicy>();
+    for (const item of policiesApi.data?.items ?? []) map.set(item.clientId, item);
+    return map;
+  }, [policiesApi.data]);
   const allGroups = useMemo(() => Array.from(new Set(
     (metadataApi.data?.items ?? []).map((item) => item.group).filter(Boolean),
   )).sort((a, b) => a.localeCompare(b, 'zh-Hans-CN')), [metadataApi.data]);
@@ -314,6 +390,7 @@ export function ClientsPage() {
     : false;
   const selectedPool = pools.find((pool) => pool.id === reservationPoolId);
   const selectedMetadata = selected ? metadataByClient.get(selected.id) : undefined;
+  const selectedPolicy = selected ? policiesByClient.get(selected.id) : undefined;
 
   const online = clients.filter((client) => client.online).length;
   const wireless = clients.filter((client) => client.connection === 'wireless' && client.online).length;
@@ -356,12 +433,73 @@ export function ClientsPage() {
     });
   };
 
+  const applyPolicy = (clientId: string, item: ClientPolicy | null) => {
+    policiesApi.setData((previous) => {
+      const items = (previous?.items ?? []).filter((entry) => entry.clientId !== clientId);
+      if (item) items.push(item);
+      items.sort((a, b) => a.clientId.localeCompare(b.clientId));
+      return {
+        supported: previous?.supported ?? true,
+        reason: previous?.reason,
+        timezone: previous?.timezone,
+        items,
+      };
+    });
+    window.setTimeout(() => { void policiesApi.refetch(); }, 1600);
+  };
+
+  const toggleSelection = (id: string) => {
+    setSelectedIds((previous) => {
+      const next = new Set(previous);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectMode = () => {
+    setSelectMode((current) => !current);
+    setSelectedIds(new Set());
+    setBulkGroup('');
+  };
+
+  const visibleSelectedAll = filtered.length > 0 && filtered.every((client) => selectedIds.has(client.id));
+  const toggleSelectAllVisible = () => {
+    setSelectedIds((previous) => {
+      const next = new Set(previous);
+      if (visibleSelectedAll) filtered.forEach((client) => next.delete(client.id));
+      else filtered.forEach((client) => next.add(client.id));
+      return next;
+    });
+  };
+
+  const handleBulkGroup = async () => {
+    if (!editable || bulkBusy || selectedIds.size === 0) return;
+    setBulkBusy(true);
+    try {
+      const result = await api<{ ok: boolean; updated: number }>('/clients/metadata/bulk', {
+        method: 'POST',
+        body: { clientIds: Array.from(selectedIds), group: bulkGroup.trim() },
+      });
+      toast.success(result.updated > 0 ? `已更新 ${result.updated} 台终端分组` : '分组没有变化。', '终端分组');
+      await metadataApi.refetch();
+      setSelectMode(false);
+      setSelectedIds(new Set());
+      setBulkGroup('');
+    } catch (err) {
+      toast.error(errorMessage(err), '无法更新分组');
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
   const openClient = (id: string) => setSearchParams({ client: id }, { replace: true });
   const closeClient = () => {
     setIsolationConfirmOpen(false);
     setReservationOpen(false);
     setReservationError(null);
     setReservationEditingId(null);
+    setPolicyOpen(false);
     setSearchParams({}, { replace: true });
   };
 
@@ -496,19 +634,39 @@ export function ClientsPage() {
     <div className="page clients-page">
       <PageHeader
         title="终端设备"
-        description="查看接入终端，管理拉黑与固定 IP。"
+        description="管理接入终端、分组、限速与在线记录。"
         actions={
-          <button type="button" className="btn btn-secondary" onClick={refetch} disabled={refreshing}>
-            <RefreshCw size={15} className={refreshing ? 'spin' : undefined} />
-            {refreshing ? '同步中' : '刷新列表'}
-          </button>
+          <>
+            <Segmented
+              ariaLabel="终端视图"
+              value={view}
+              onChange={setView}
+              options={[
+                { value: 'clients', label: '终端' },
+                { value: 'history', label: '在线报表' },
+              ]}
+            />
+            {view === 'clients' && (
+              <button type="button" className="btn btn-secondary" onClick={refetch} disabled={refreshing}>
+                <RefreshCw size={15} className={refreshing ? 'spin' : undefined} />
+                {refreshing ? '同步中' : '刷新列表'}
+              </button>
+            )}
+          </>
         }
       />
 
-      {loading && !data && <LoadingState label="正在读取终端…" rows={4} />}
-      {error && !data && <ErrorState message={error} onRetry={refetch} />}
+      {view === 'history' && (
+        <ClientHistoryPanel
+          metadata={metadataApi.data ?? undefined}
+          onOpenClient={(id) => { setView('clients'); openClient(id); }}
+        />
+      )}
 
-      {data && (
+      {view === 'clients' && loading && !data && <LoadingState label="正在读取终端…" rows={4} />}
+      {view === 'clients' && error && !data && <ErrorState message={error} onRetry={refetch} />}
+
+      {view === 'clients' && data && (
         <>
           {liveInventory ? (
             <section className="sec-strip" aria-label="终端汇总">
@@ -592,7 +750,41 @@ export function ClientsPage() {
                   </select>
                 </label>
                 <span className="toolbar-result">{filtered.length} 台设备</span>
+                {editable && (
+                  <button type="button" className={cx('btn btn-sm', selectMode ? 'btn-secondary' : 'btn-ghost')} onClick={toggleSelectMode}>
+                    {selectMode ? '退出批量' : '批量分组'}
+                  </button>
+                )}
               </div>
+
+              {selectMode && editable && (
+                <div className="client-bulk-bar" role="group" aria-label="批量设置终端分组">
+                  <span>已选 <strong>{selectedIds.size}</strong> 台</span>
+                  <button type="button" className="btn btn-sm btn-secondary" onClick={toggleSelectAllVisible}>
+                    {visibleSelectedAll ? '取消全选当前' : '全选当前'}
+                  </button>
+                  <input
+                    className="input client-bulk-input"
+                    list="client-bulk-groups"
+                    value={bulkGroup}
+                    onChange={(event) => setBulkGroup(event.target.value)}
+                    placeholder="分组名称，留空清除"
+                    maxLength={32}
+                    aria-label="批量分组名称"
+                  />
+                  <datalist id="client-bulk-groups">
+                    {allGroups.map((group) => <option key={group} value={group} />)}
+                  </datalist>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    onClick={() => void handleBulkGroup()}
+                    disabled={bulkBusy || selectedIds.size === 0}
+                  >
+                    {bulkBusy ? '应用中…' : bulkGroup.trim() ? '应用分组' : '清除分组'}
+                  </button>
+                </div>
+              )}
 
               {filtered.length === 0 ? (
                 <div className="card">
@@ -612,7 +804,11 @@ export function ClientsPage() {
                       metadata={metadataByClient.get(client.id)}
                       quarantined={quarantinedIds.includes(client.id)}
                       live={liveInventory}
-                      onOpen={() => openClient(client.id)}
+                      policy={policiesByClient.get(client.id)}
+                      selectMode={selectMode}
+                      selected={selectedIds.has(client.id)}
+                      onToggleSelect={() => toggleSelection(client.id)}
+                      onOpen={() => { if (selectMode) toggleSelection(client.id); else openClient(client.id); }}
                     />
                   ))}
                 </section>
@@ -717,6 +913,18 @@ export function ClientsPage() {
                 )}
               </div>
 
+              <div className="client-policy-entry">
+                <div>
+                  <strong><Gauge size={14} aria-hidden="true" /> 限速与时段</strong>
+                  <span>{selectedPolicy ? policySummary(selectedPolicy) : '未设置'}</span>
+                </div>
+                {editable && (
+                  <button type="button" className="btn btn-sm btn-secondary" onClick={() => setPolicyOpen(true)}>
+                    配置
+                  </button>
+                )}
+              </div>
+
               <ClientGroupsPanel
                 key={selected.id}
                 clientId={selected.id}
@@ -810,6 +1018,19 @@ export function ClientsPage() {
           );
         })()}
       </Drawer>
+
+      {policyOpen && selected && (
+        <ClientPolicyDialog
+          key={selected.id}
+          client={{ id: selected.id, name: selected.name, ip: selected.ip, mac: selected.mac }}
+          policy={selectedPolicy ?? null}
+          supported={policiesApi.data?.supported}
+          supportedReason={policiesApi.data?.reason}
+          defaultTimezone={policiesApi.data?.timezone}
+          onSaved={(saved) => applyPolicy(selected.id, saved)}
+          onClose={() => setPolicyOpen(false)}
+        />
+      )}
 
       <ConfirmDialog
         open={Boolean(selected) && isolationConfirmOpen}

@@ -131,6 +131,7 @@ type ruleTag struct {
 var (
 	securityTagPattern = regexp.MustCompile(`^\[VP:sec:([^\]]+)\]\s*`)
 	clientTagPattern   = regexp.MustCompile(`^\[VP:client:([^\]]+)\]\s*`)
+	scheduleTagPattern = regexp.MustCompile(`^\[VP:schedule:([^\]]+)\]\s*`)
 )
 
 func stripTag(raw string) ruleTag {
@@ -141,6 +142,10 @@ func stripTag(raw string) ruleTag {
 	if m := clientTagPattern.FindStringSubmatchIndex(raw); m != nil {
 		client := raw[m[2]:m[3]]
 		return ruleTag{Description: raw[m[1]:], ManagedBy: changes.Ptr("client"), ClientID: &client, GroupID: nil}
+	}
+	if m := scheduleTagPattern.FindStringSubmatchIndex(raw); m != nil {
+		client := raw[m[2]:m[3]]
+		return ruleTag{Description: raw[m[1]:], ManagedBy: changes.Ptr("schedule"), ClientID: &client, GroupID: nil}
 	}
 	return ruleTag{Description: raw}
 }

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -166,6 +167,43 @@ func (s *Service) queryRecords(ctx context.Context, query string, args ...any) (
 		return nil, err
 	}
 	return records, nil
+}
+
+// ReservedFirewallRuleIDs lists rule numbers referenced by staged changes so
+// the automatic client-policy engine does not collide with a pending draft.
+func (s *Service) ReservedFirewallRuleIDs(ctx context.Context) []int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.db.QueryContext(ctx, `SELECT operations_json FROM changes WHERE status = 'staged'`)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	seen := map[int]bool{}
+	ids := []int{}
+	for rows.Next() {
+		var raw string
+		if rows.Scan(&raw) != nil {
+			continue
+		}
+		var ops []VyosOp
+		if json.Unmarshal([]byte(raw), &ops) != nil {
+			continue
+		}
+		for _, op := range ops {
+			path := op.Path
+			if len(path) < 6 || path[0] != "firewall" || path[3] != "filter" || path[4] != "rule" {
+				continue
+			}
+			id, err := strconv.Atoi(path[5])
+			if err != nil || id < 1 || seen[id] {
+				continue
+			}
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 // State returns staged changes, the pending confirmation (if any), history and
