@@ -33,6 +33,7 @@ type PrepareDHCP struct {
 	Pools        []DhcpPool
 	Leases       []DhcpLease
 	Reservations []DhcpReservation
+	HostMappings []StaticHostMapping
 }
 
 // ReservedIDs are identifiers present in the running config that the UI cannot
@@ -1446,7 +1447,7 @@ func prepareTypedChange(ctx *PrepareContext, typ string, payload json.RawMessage
 			return nil, err
 		}
 		d.Description = description
-		if d.Protocol != "tcp" && d.Protocol != "udp" {
+		if d.Protocol != "tcp" && d.Protocol != "udp" && d.Protocol != "tcp_udp" {
 			return nil, validationError("输入参数无效：protocol。")
 		}
 		d.InboundInterface = strings.TrimSpace(d.InboundInterface)
@@ -2451,6 +2452,19 @@ func prepareTypedChange(ctx *PrepareContext, typ string, payload json.RawMessage
 			summary += "（含预共享密钥）"
 		}
 		return finish(action, "删除 WireGuard 对等端 "+existing.Name, summary, "high")
+
+	case ActDhcpPoolUpsert:
+		return prepareDhcpPoolUpsert(ctx, payload)
+	case ActDhcpPoolDelete:
+		return prepareDhcpPoolDelete(ctx, payload)
+	case ActDnsHostMappingUpsert:
+		return prepareDnsHostMappingUpsert(ctx, payload)
+	case ActDnsHostMappingDelete:
+		return prepareDnsHostMappingDelete(ctx, payload)
+	case ActFirewallRuleSwap:
+		return prepareFirewallRuleSwap(ctx, payload)
+	case ActNatPortForwardWizard:
+		return prepareNatPortForwardWizard(ctx, payload, now)
 
 	default:
 		return nil, Errorf(400, "UNSUPPORTED_CHANGE", "不支持的变更类型：%s", typ)

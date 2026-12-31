@@ -785,6 +785,42 @@ func OperationsForAction(action Action, dialect OperationDialect) ([]VyosOp, err
 			return nil, err
 		}
 		return []VyosOp{deleteOp(wireGuardPeerBase(p.Interface, p.Peer.Name))}, nil
+	case ActDhcpPoolUpsert:
+		var p DhcpPoolUpsertPayload
+		if err := action.Decode(&p); err != nil {
+			return nil, err
+		}
+		return dhcpPoolUpsertOps(p), nil
+	case ActDhcpPoolDelete:
+		var p DhcpPoolDeletePayload
+		if err := action.Decode(&p); err != nil {
+			return nil, err
+		}
+		return dhcpPoolDeleteOps(p), nil
+	case ActDnsHostMappingUpsert:
+		var p DnsHostMappingUpsertPayload
+		if err := action.Decode(&p); err != nil {
+			return nil, err
+		}
+		return dnsHostMappingUpsertOps(p), nil
+	case ActDnsHostMappingDelete:
+		var p DnsHostMappingDeletePayload
+		if err := action.Decode(&p); err != nil {
+			return nil, err
+		}
+		return dnsHostMappingDeleteOps(p), nil
+	case ActFirewallRuleSwap:
+		var p FirewallRuleSwapPayload
+		if err := action.Decode(&p); err != nil {
+			return nil, err
+		}
+		return firewallRuleSwapOps(p)
+	case ActNatPortForwardWizard:
+		var p NatPortForwardWizardPayload
+		if err := action.Decode(&p); err != nil {
+			return nil, err
+		}
+		return natPortForwardWizardOps(p)
 	default:
 		return nil, fmt.Errorf("unsupported change type %q", action.Type)
 	}
@@ -1203,6 +1239,12 @@ func DiffForAction(action Action, dialect OperationDialect) (string, error) {
 			return "", err
 		}
 		lines = append(lines, "- delete interfaces wireguard "+p.Interface+" peer "+p.Peer.Name)
+	case ActDhcpPoolUpsert, ActDhcpPoolDelete, ActDnsHostMappingUpsert, ActDnsHostMappingDelete, ActFirewallRuleSwap, ActNatPortForwardWizard:
+		ops, err := OperationsForAction(action, dialect)
+		if err != nil {
+			return "", err
+		}
+		lines = append(lines, phase4DiffLines(ops)...)
 	default:
 		return "", fmt.Errorf("unsupported change type %q", action.Type)
 	}

@@ -763,11 +763,19 @@ export interface DhcpPool {
   id: string;
   networkName: string;
   subnet: string;
+  subnetId?: number;
+  rangeName?: string;
   rangeStart: string;
   rangeEnd: string;
   gateway: string;
   dnsServers: string[];
   leaseTimeSeconds: number;
+}
+
+export interface StaticHostMapping {
+  hostname: string;
+  ip: string;
+  aliases: string[];
 }
 
 export interface DhcpLease {
@@ -826,6 +834,7 @@ export interface DhcpData {
   leases: DhcpLease[];
   reservations: DhcpReservation[];
   dnsUpstreams: DnsUpstream[];
+  hostMappings?: StaticHostMapping[];
   /** Live always returns the object; demo/legacy omit it (absent or null). */
   leaseSummary?: DhcpLeaseSummary | null;
   notices?: string[];
@@ -1258,12 +1267,36 @@ export interface FirewallAliasDraft {
 
 export interface NatRuleDraft {
   description: string;
-  protocol: 'tcp' | 'udp';
+  protocol: 'tcp' | 'udp' | 'tcp_udp';
   inboundInterface: string;
   externalPort: number;
   internalAddress: string;
   internalPort: number;
   sourceCidr?: string;
+}
+
+export interface NatPortForwardWizardDraft extends NatRuleDraft {
+  autoFirewall: boolean;
+  hairpinNat: boolean;
+  lanInterface?: string;
+  lanCidr?: string;
+  wanAddress?: string;
+}
+
+export interface DhcpPoolDraft {
+  networkName: string;
+  subnet: string;
+  rangeStart: string;
+  rangeEnd: string;
+  gateway: string;
+  dnsServers: string[];
+  leaseTimeSeconds: number;
+}
+
+export interface DnsHostMappingDraft {
+  hostname: string;
+  ip: string;
+  aliases?: string[];
 }
 
 export interface RouteDraft {
@@ -1289,11 +1322,13 @@ export type ChangeInput =
   | { type: 'firewall.rule.edit'; payload: FirewallRuleDraft & { id: number } }
   | { type: 'firewall.rule.toggle'; payload: { chain: FirewallChain; id: number; enabled: boolean; family?: FirewallFamily } }
   | { type: 'firewall.rule.delete'; payload: { chain: FirewallChain; id: number; family?: FirewallFamily } }
+  | { type: 'firewall.rule.swap'; payload: { chain: FirewallChain; family?: FirewallFamily; firstId: number; secondId: number } }
   | { type: 'firewall.chain.default.set'; payload: { chain: FirewallChain; defaultAction: 'accept' | 'drop'; family?: FirewallFamily } }
   | { type: 'firewall.alias.add'; payload: FirewallAliasDraft }
   | { type: 'firewall.alias.update'; payload: FirewallAliasDraft }
   | { type: 'firewall.alias.delete'; payload: { name: string } }
   | { type: 'nat.rule.add'; payload: NatRuleDraft }
+  | { type: 'nat.port_forward.wizard'; payload: NatPortForwardWizardDraft }
   | { type: 'nat.rule.toggle'; payload: { id: number; enabled: boolean } }
   | { type: 'nat.rule.delete'; payload: { id: number } }
   | { type: 'route.add'; payload: RouteDraft }
@@ -1315,6 +1350,10 @@ export type ChangeInput =
   | { type: 'dhcp.reservation.import'; payload: { networkName: string; subnet: string; csv: string } }
   | { type: 'dhcp.reservation.update'; payload: ReservationUpdateDraft }
   | { type: 'dhcp.reservation.delete'; payload: { id: string } }
+  | { type: 'dhcp.pool.upsert'; payload: DhcpPoolDraft }
+  | { type: 'dhcp.pool.delete'; payload: { networkName: string; subnet: string } }
+  | { type: 'dns.host_mapping.upsert'; payload: DnsHostMappingDraft }
+  | { type: 'dns.host_mapping.delete'; payload: { hostname: string } }
   | { type: 'wireguard.peer.add'; payload: WireGuardPeerDraft }
   | { type: 'wireguard.peer.edit'; payload: WireGuardPeerDraft }
   | { type: 'wireguard.peer.delete'; payload: { interface: string; name: string } }

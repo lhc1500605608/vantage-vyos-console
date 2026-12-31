@@ -1034,6 +1034,7 @@ type parsedDhcp struct {
 	Pools        []changes.DhcpPool
 	Reservations []changes.DhcpReservation
 	DNSUpstreams []changes.DnsUpstream
+	HostMappings []changes.StaticHostMapping
 }
 
 func parseDhcp(config configMap) parsedDhcp {
@@ -1045,10 +1046,18 @@ func parseDhcp(config configMap) parsedDhcp {
 		subnets := asObj(asObj(rawNetwork)["subnet"])
 		for _, subnet := range sortedKeys(subnets) {
 			node := asObj(subnets[subnet])
+			var subnetID *int
+			if sidRaw := asString(node["subnet-id"]); sidRaw != nil {
+				if sid, err := strconv.Atoi(strings.TrimSpace(*sidRaw)); err == nil && sid > 0 {
+					subnetID = &sid
+				}
+			}
 			ranges := asObj(node["range"])
+			rangeName := ""
 			firstRange := configMap{}
 			if len(ranges) > 0 {
-				firstRange = asObj(ranges[sortedKeys(ranges)[0]])
+				rangeName = sortedKeys(ranges)[0]
+				firstRange = asObj(ranges[rangeName])
 			}
 			option := asObj(node["option"])
 			nameServer := node["name-server"]
@@ -1086,6 +1095,7 @@ func parseDhcp(config configMap) parsedDhcp {
 			}
 			pools = append(pools, changes.DhcpPool{
 				ID: networkName + "-" + subnet, NetworkName: networkName, Subnet: subnet,
+				SubnetID: subnetID, RangeName: rangeName,
 				RangeStart: rangeStart, RangeEnd: rangeEnd, Gateway: gateway,
 				DNSServers: dnsServers, LeaseTimeSeconds: leaseSeconds,
 			})
@@ -1120,7 +1130,25 @@ func parseDhcp(config configMap) parsedDhcp {
 			})
 		}
 	}
-	return parsedDhcp{Pools: pools, Reservations: reservations, DNSUpstreams: dnsUpstreams}
+	hostMappings := []changes.StaticHostMapping{}
+	staticHosts := asObj(asObj(asObj(config["system"])["static-host-mapping"])["host-name"])
+	for _, hostName := range sortedKeys(staticHosts) {
+		entry := asObj(staticHosts[hostName])
+		inets := valueList(entry["inet"])
+		if len(inets) == 0 || inets[0] == "" {
+			continue
+		}
+		aliases := valueList(entry["alias"])
+		if aliases == nil {
+			aliases = []string{}
+		}
+		hostMappings = append(hostMappings, changes.StaticHostMapping{
+			Hostname: hostName,
+			IP:       inets[0],
+			Aliases:  aliases,
+		})
+	}
+	return parsedDhcp{Pools: pools, Reservations: reservations, DNSUpstreams: dnsUpstreams, HostMappings: hostMappings}
 }
 
 // activeBlocksFromChains mirrors activeBlocksFrom in server/routers/live.ts.

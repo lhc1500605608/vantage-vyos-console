@@ -1,6 +1,8 @@
 import { Fragment, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
+  ArrowDown,
+  ArrowUp,
   Boxes,
   CheckCircle2,
   ChevronRight,
@@ -577,6 +579,25 @@ export function FirewallPage() {
     }
   };
 
+  const [swapping, setSwapping] = useState<string | null>(null);
+
+  const handleSwap = async (first: FirewallRule, second: FirewallRule) => {
+    if (!editable || ruleIsLocked(first, activeFamily) || ruleIsLocked(second, activeFamily)) return;
+    const key = `${first.id}-${second.id}`;
+    setSwapping(key);
+    try {
+      const change = await changes.stage({
+        type: 'firewall.rule.swap',
+        payload: { chain: activeChain, family: activeFamily, firstId: first.id, secondId: second.id },
+      });
+      toast.info(`“${change.title}”已暂存，请在页面底部应用。`, '已加入变更队列');
+    } catch (err) {
+      toast.error(errorMessage(err), '无法调整规则顺序');
+    } finally {
+      setSwapping(null);
+    }
+  };
+
   const handleDelete = async () => {
     if (!deleteTarget || ruleIsLocked(deleteTarget.rule, deleteTarget.family)) return;
     setDeleting(true);
@@ -840,6 +861,36 @@ export function FirewallPage() {
                           </td>
                           <td>
                             <div className="row-actions">
+                              {(() => {
+                                const canMoveThis = editable && !locked && !rule.managedBy;
+                                const idx = rules.findIndex((r) => r.id === rule.id);
+                                const prevRule = idx > 0 ? rules.slice(0, idx).reverse().find((r) => !ruleIsLocked(r, activeFamily) && !r.managedBy) : undefined;
+                                const nextRule = idx >= 0 ? rules.slice(idx + 1).find((r) => !ruleIsLocked(r, activeFamily) && !r.managedBy) : undefined;
+                                return (
+                                  <>
+                                    <button
+                                      type="button"
+                                      className="icon-btn"
+                                      title={prevRule ? `上移优先级（与 #${prevRule.id} 交换）` : '已位于最高可调优先级'}
+                                      aria-label={`上移防火墙规则 #${rule.id}`}
+                                      onClick={() => prevRule && void handleSwap(prevRule, rule)}
+                                      disabled={!canMoveThis || !prevRule || swapping !== null}
+                                    >
+                                      <ArrowUp size={14} />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="icon-btn"
+                                      title={nextRule ? `下移优先级（与 #${nextRule.id} 交换）` : '已位于最低可调优先级'}
+                                      aria-label={`下移防火墙规则 #${rule.id}`}
+                                      onClick={() => nextRule && void handleSwap(rule, nextRule)}
+                                      disabled={!canMoveThis || !nextRule || swapping !== null}
+                                    >
+                                      <ArrowDown size={14} />
+                                    </button>
+                                  </>
+                                );
+                              })()}
                               <button
                                 type="button"
                                 className="icon-btn"

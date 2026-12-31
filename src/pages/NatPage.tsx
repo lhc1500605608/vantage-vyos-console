@@ -91,12 +91,17 @@ export function NatPage() {
   const [formError, setFormError] = useState<string | null>(null);
   const [form, setForm] = useState({
     description: '',
-    protocol: 'tcp' as 'tcp' | 'udp',
+    protocol: 'tcp' as 'tcp' | 'udp' | 'tcp_udp',
     inboundInterface: 'eth0',
     externalPort: '',
     internalAddress: '',
     internalPort: '',
     sourceCidr: '',
+    autoFirewall: true,
+    hairpinNat: false,
+    lanInterface: '',
+    lanCidr: '',
+    wanAddress: '',
   });
   const editable = canWrite(user?.role);
   const rules = data?.rules ?? [];
@@ -124,14 +129,24 @@ export function NatPage() {
   }, [interfaces]);
 
   const openModal = () => {
+    const firstWan = interfaceNames.includes('eth0') ? 'eth0' : interfaceNames[0];
+    const lanCandidate = (interfaces ?? []).find((iface) => iface.name !== firstWan && iface.addresses.some((a) => /^\d+\.\d+\.\d+\.\d+\/\d+$/.test(a)));
+    const lanAddr = lanCandidate?.addresses.find((a) => /^\d+\.\d+\.\d+\.\d+\/\d+$/.test(a)) ?? '';
+    const wanObj = (interfaces ?? []).find((iface) => iface.name === firstWan);
+    const wanIp = wanObj?.addresses.find((a) => /^\d+\.\d+\.\d+\.\d+\/\d+$/.test(a))?.split('/')[0] ?? '';
     setForm({
       description: '',
       protocol: 'tcp',
-      inboundInterface: interfaceNames.includes('eth0') ? 'eth0' : interfaceNames[0],
+      inboundInterface: firstWan,
       externalPort: '',
       internalAddress: '',
       internalPort: '',
       sourceCidr: '',
+      autoFirewall: true,
+      hairpinNat: false,
+      lanInterface: lanCandidate?.name ?? interfaceNames[0] ?? 'eth1',
+      lanCidr: lanAddr,
+      wanAddress: wanIp,
     });
     setFormError(null);
     setModalOpen(true);
@@ -149,18 +164,37 @@ export function NatPage() {
     setSaving(true);
     setFormError(null);
     try {
-      const change = await changes.stage({
-        type: 'nat.rule.add',
-        payload: {
-          description: form.description.trim(),
-          protocol: form.protocol,
-          inboundInterface: form.inboundInterface,
-          externalPort: Number(form.externalPort),
-          internalAddress: form.internalAddress.trim(),
-          internalPort: Number(form.internalPort),
-          sourceCidr: form.sourceCidr.trim() || undefined,
-        },
-      });
+      const useWizard = form.autoFirewall || form.hairpinNat;
+      const change = useWizard
+        ? await changes.stage({
+            type: 'nat.port_forward.wizard',
+            payload: {
+              description: form.description.trim(),
+              protocol: form.protocol,
+              inboundInterface: form.inboundInterface,
+              externalPort: Number(form.externalPort),
+              internalAddress: form.internalAddress.trim(),
+              internalPort: Number(form.internalPort),
+              sourceCidr: form.sourceCidr.trim() || undefined,
+              autoFirewall: form.autoFirewall,
+              hairpinNat: form.hairpinNat,
+              lanInterface: form.hairpinNat ? form.lanInterface.trim() : undefined,
+              lanCidr: form.hairpinNat ? form.lanCidr.trim() : undefined,
+              wanAddress: form.hairpinNat && form.wanAddress.trim() ? form.wanAddress.trim() : undefined,
+            },
+          })
+        : await changes.stage({
+            type: 'nat.rule.add',
+            payload: {
+              description: form.description.trim(),
+              protocol: form.protocol,
+              inboundInterface: form.inboundInterface,
+              externalPort: Number(form.externalPort),
+              internalAddress: form.internalAddress.trim(),
+              internalPort: Number(form.internalPort),
+              sourceCidr: form.sourceCidr.trim() || undefined,
+            },
+          });
       toast.info(`“${change.title}”已暂存，请在页面底部应用更改。`, '已加入变更队列');
       setModalOpen(false);
     } catch (err) {
@@ -545,9 +579,10 @@ export function NatPage() {
             </label>
             <label className="field">
               <span className="field-label">协议 <em>*</em></span>
-              <select className="select" value={form.protocol} onChange={(event) => updateForm('protocol', event.target.value as 'tcp' | 'udp')} disabled={saving}>
+              <select className="select" value={form.protocol} onChange={(event) => updateForm('protocol', event.target.value as 'tcp' | 'udp' | 'tcp_udp')} disabled={saving}>
                 <option value="tcp">TCP</option>
                 <option value="udp">UDP</option>
+                <option value="tcp_udp">TCP + UDP</option>
               </select>
             </label>
           </div>
@@ -579,6 +614,40 @@ export function NatPage() {
               <span className="field-hint">IPv4 CIDR，例如 203.0.113.0/24</span>
             </label>
           </div>
+          <div className="form-grid">
+            <div className="field" style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: '10px 12px', borderRadius: 10, border: '1px solid var(--border)' }}>
+              <div>
+                <span className="field-label" style={{ marginBottom: 2 }}>联动防火墙转发放行</span>
+                <span className="field-hint">同步生成 forward 链 accept 规则</span>
+              </div>
+              <Switch checked={form.autoFirewall} onChange={(v) => updateForm('autoFirewall', v)} disabled={saving} label="联动防火墙转发放行" />
+            </div>
+            <div className="field" style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: '10px 12px', borderRadius: 10, border: '1px solid var(--border)' }}>
+              <div>
+                <span className="field-label" style={{ marginBottom: 2 }}>启用 Hairpin NAT（内网回流）</span>
+                <span className="field-hint">允许内网设备通过公网 IP/域名访问</span>
+              </div>
+              <Switch checked={form.hairpinNat} onChange={(v) => updateForm('hairpinNat', v)} disabled={saving} label="启用 Hairpin NAT" />
+            </div>
+          </div>
+          {form.hairpinNat && (
+            <div className="form-grid form-grid-3">
+              <label className="field">
+                <span className="field-label">内网接口 <em>*</em></span>
+                <select className="select mono" value={form.lanInterface} onChange={(event) => updateForm('lanInterface', event.target.value)} disabled={saving}>
+                  {interfaceNames.map((name) => <option key={name} value={name}>{name}</option>)}
+                </select>
+              </label>
+              <label className="field">
+                <span className="field-label">内网网段 CIDR <em>*</em></span>
+                <input className="input mono" value={form.lanCidr} onChange={(event) => updateForm('lanCidr', event.target.value)} placeholder="192.168.10.0/24" spellCheck={false} disabled={saving} />
+              </label>
+              <label className="field">
+                <span className="field-label">公网 / WAN IP（可选）</span>
+                <input className="input mono" value={form.wanAddress} onChange={(event) => updateForm('wanAddress', event.target.value)} placeholder="留空匹配端口" spellCheck={false} disabled={saving} />
+              </label>
+            </div>
+          )}
           {formError && <Notice tone="danger">{formError}</Notice>}
           <Notice tone="warning" compact>
             端口映射会暴露内部服务，请确认其具备强认证，勿映射管理端口。

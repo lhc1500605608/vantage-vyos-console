@@ -4,6 +4,7 @@ import {
   Globe2,
   HardDrive,
   LockKeyhole,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
@@ -31,7 +32,7 @@ import { useToast } from '../context/ToastContext';
 import { useDocumentTitle } from '../components/AppShell';
 import { errorMessage } from '../api';
 import { cx, formatDateTime, formatNumber } from '../lib/format';
-import type { DhcpData, DhcpReservation, DnsUpstream } from '../../shared/types';
+import type { DhcpData, DhcpPool, DhcpReservation, DnsUpstream, StaticHostMapping } from '../../shared/types';
 import '../styles/secondary.css';
 
 function ipv4ToNumber(ip: string): number | null {
@@ -73,10 +74,36 @@ export function DhcpPage() {
   const [deleteTarget, setDeleteTarget] = useState<DhcpReservation | null>(null);
   const [deleting, setDeleting] = useState(false);
 
+  // Pool modal state
+  const [poolModalOpen, setPoolModalOpen] = useState(false);
+  const [poolEditing, setPoolEditing] = useState(false);
+  const [poolSaving, setPoolSaving] = useState(false);
+  const [poolError, setPoolError] = useState<string | null>(null);
+  const [poolForm, setPoolForm] = useState({
+    networkName: '',
+    subnet: '',
+    rangeStart: '',
+    rangeEnd: '',
+    gateway: '',
+    dnsText: '',
+    leaseTimeSeconds: '86400',
+  });
+  const [deletePoolTarget, setDeletePoolTarget] = useState<DhcpPool | null>(null);
+  const [deletingPool, setDeletingPool] = useState(false);
+
+  // Static DNS host mapping modal state
+  const [hostModalOpen, setHostModalOpen] = useState(false);
+  const [hostSaving, setHostSaving] = useState(false);
+  const [hostError, setHostError] = useState<string | null>(null);
+  const [hostForm, setHostForm] = useState({ hostname: '', ip: '', aliasesText: '' });
+  const [deleteHostTarget, setDeleteHostTarget] = useState<StaticHostMapping | null>(null);
+  const [deletingHost, setDeletingHost] = useState(false);
+
   const pools = data?.pools ?? [];
   const leases = data?.leases ?? [];
   const reservations = data?.reservations ?? [];
   const upstreams = data?.dnsUpstreams ?? [];
+  const hostMappings = data?.hostMappings ?? [];
 
   const activeLeases = leases.filter((lease) => lease.status === 'active');
   const expiredLeases = leases.filter((lease) => lease.status === 'expired');
@@ -166,6 +193,138 @@ export function DhcpPage() {
   };
 
   const selectedPool = pools.find((pool) => pool.id === poolId) ?? pools[0];
+
+  const openCreatePoolModal = () => {
+    setPoolEditing(false);
+    setPoolForm({
+      networkName: 'LAN',
+      subnet: '192.168.10.0/24',
+      rangeStart: '192.168.10.100',
+      rangeEnd: '192.168.10.200',
+      gateway: '192.168.10.1',
+      dnsText: '192.168.10.1, 223.5.5.5',
+      leaseTimeSeconds: '86400',
+    });
+    setPoolError(null);
+    setPoolModalOpen(true);
+  };
+
+  const openEditPoolModal = (pool: DhcpPool) => {
+    setPoolEditing(true);
+    setPoolForm({
+      networkName: pool.networkName,
+      subnet: pool.subnet,
+      rangeStart: pool.rangeStart,
+      rangeEnd: pool.rangeEnd,
+      gateway: pool.gateway,
+      dnsText: pool.dnsServers.join(', '),
+      leaseTimeSeconds: String(pool.leaseTimeSeconds || 86400),
+    });
+    setPoolError(null);
+    setPoolModalOpen(true);
+  };
+
+  const handleSavePool = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!editable) return;
+    setPoolSaving(true);
+    setPoolError(null);
+    try {
+      const dnsServers = poolForm.dnsText
+        .split(/[\s,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const change = await changes.stage({
+        type: 'dhcp.pool.upsert',
+        payload: {
+          networkName: poolForm.networkName.trim(),
+          subnet: poolForm.subnet.trim(),
+          rangeStart: poolForm.rangeStart.trim(),
+          rangeEnd: poolForm.rangeEnd.trim(),
+          gateway: poolForm.gateway.trim(),
+          dnsServers,
+          leaseTimeSeconds: Number(poolForm.leaseTimeSeconds) || 86400,
+        },
+      });
+      toast.info(`“${change.title}”已加入待应用队列。`, '已暂存变更');
+      setPoolModalOpen(false);
+    } catch (err) {
+      setPoolError(errorMessage(err));
+    } finally {
+      setPoolSaving(false);
+    }
+  };
+
+  const handleDeletePool = async () => {
+    if (!deletePoolTarget || !editable) return;
+    setDeletingPool(true);
+    try {
+      const change = await changes.stage({
+        type: 'dhcp.pool.delete',
+        payload: { networkName: deletePoolTarget.networkName, subnet: deletePoolTarget.subnet },
+      });
+      toast.info(`“${change.title}”已加入待应用队列。`, '已暂存变更');
+      setDeletePoolTarget(null);
+    } catch (err) {
+      toast.error(errorMessage(err), '无法删除地址池');
+    } finally {
+      setDeletingPool(false);
+    }
+  };
+
+  const openHostModal = (existing?: StaticHostMapping) => {
+    setHostForm({
+      hostname: existing?.hostname ?? '',
+      ip: existing?.ip ?? '',
+      aliasesText: existing?.aliases?.join(', ') ?? '',
+    });
+    setHostError(null);
+    setHostModalOpen(true);
+  };
+
+  const handleSaveHost = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!editable) return;
+    setHostSaving(true);
+    setHostError(null);
+    try {
+      const aliases = hostForm.aliasesText
+        .split(/[\s,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const change = await changes.stage({
+        type: 'dns.host_mapping.upsert',
+        payload: {
+          hostname: hostForm.hostname.trim(),
+          ip: hostForm.ip.trim(),
+          aliases,
+        },
+      });
+      toast.info(`“${change.title}”已加入待应用队列。`, '已暂存变更');
+      setHostModalOpen(false);
+    } catch (err) {
+      setHostError(errorMessage(err));
+    } finally {
+      setHostSaving(false);
+    }
+  };
+
+  const handleDeleteHost = async () => {
+    if (!deleteHostTarget || !editable) return;
+    setDeletingHost(true);
+    try {
+      const change = await changes.stage({
+        type: 'dns.host_mapping.delete',
+        payload: { hostname: deleteHostTarget.hostname },
+      });
+      toast.info(`“${change.title}”已加入待应用队列。`, '已暂存变更');
+      setDeleteHostTarget(null);
+    } catch (err) {
+      toast.error(errorMessage(err), '无法删除主机映射');
+    } finally {
+      setDeletingHost(false);
+    }
+  };
 
   const handleAdd = async (event: FormEvent) => {
     event.preventDefault();
@@ -400,9 +559,12 @@ export function DhcpPage() {
                     <div className="card-title"><HardDrive size={16} />地址池</div>
                     <div className="card-sub">{pools.length} 个已配置子网</div>
                   </div>
+                  {editable && (
+                    <button type="button" className="card-link" onClick={openCreatePoolModal}><Plus size={14} /> 新建地址池</button>
+                  )}
                 </div>
                 <div className="card-body pools-body">
-                  {pools.length === 0 && <EmptyState compact icon={HardDrive} title="暂无 DHCP 地址池" description="运行配置中没有地址池。" />}
+                  {pools.length === 0 && <EmptyState compact icon={HardDrive} title="暂无 DHCP 地址池" description="点击右上角“新建地址池”以配置子网动态分配。" />}
                   {poolStats.map(({ pool, active, capacity, percent }) => (
                     <div key={pool.id} className="pool-item">
                       <div className="pool-head">
@@ -410,7 +572,19 @@ export function DhcpPage() {
                           <strong>{pool.networkName}</strong>
                           <span className="mono">{pool.subnet}</span>
                         </div>
-                        <span className="pool-count"><strong>{active === null ? '未知' : active}</strong> / {capacity ?? '—'} 已租用</span>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <span className="pool-count"><strong>{active === null ? '未知' : active}</strong> / {capacity ?? '—'} 已租用</span>
+                          {editable && (
+                            <>
+                              <button type="button" className="icon-btn" onClick={() => openEditPoolModal(pool)} title="编辑地址池" aria-label={`编辑地址池 ${pool.networkName}`}>
+                                <Pencil size={14} />
+                              </button>
+                              <button type="button" className="icon-btn danger-hover" onClick={() => setDeletePoolTarget(pool)} title="删除地址池" aria-label={`删除地址池 ${pool.networkName}`}>
+                                <Trash2 size={14} />
+                              </button>
+                            </>
+                          )}
+                        </div>
                       </div>
                       <div className="pool-bar"><span style={{ width: `${percent === null ? 0 : Math.max(percent > 0 ? 2 : 0, percent)}%` }} /></div>
                       <div className="pool-meta">
@@ -465,6 +639,63 @@ export function DhcpPage() {
               </section>
             </div>
           </div>
+
+          <section className="card dns-card">
+            <div className="card-head">
+              <div>
+                <div className="card-title"><Globe2 size={16} />静态 DNS 主机映射</div>
+                <div className="card-sub">将自定义内网域名固定解析到指定 IP（system static-host-mapping）</div>
+              </div>
+              {editable && (
+                <button type="button" className="card-link" onClick={() => openHostModal()}><Plus size={14} /> 添加主机映射</button>
+              )}
+            </div>
+            <div className="card-body">
+              {hostMappings.length === 0 ? (
+                <EmptyState compact icon={Globe2} title="暂无静态 DNS 主机映射" description="可为 NAS、服务器等内网设备绑定易记域名（如 nas.lan）。" />
+              ) : (
+                <div className="table-wrap">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>主机名 / 域名</th>
+                        <th>目标 IP</th>
+                        <th>别名</th>
+                        {editable && <th className="col-action">操作</th>}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {hostMappings.map((item) => (
+                        <tr key={item.hostname}>
+                          <td><strong className="mono">{item.hostname}</strong></td>
+                          <td className="mono">{item.ip}</td>
+                          <td>
+                            {item.aliases && item.aliases.length > 0 ? (
+                              <div className="inline-badges">
+                                {item.aliases.map((alias) => <Badge key={alias} tone="neutral">{alias}</Badge>)}
+                              </div>
+                            ) : (
+                              <span className="cell-muted">—</span>
+                            )}
+                          </td>
+                          {editable && (
+                            <td className="col-action">
+                              <button type="button" className="icon-btn" onClick={() => openHostModal(item)} title="编辑映射">
+                                <Pencil size={14} />
+                              </button>
+                              <button type="button" className="icon-btn danger-hover" onClick={() => setDeleteHostTarget(item)} title="删除映射">
+                                <Trash2 size={14} />
+                              </button>
+                            </td>
+                          )}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </section>
 
           <section className="card dns-card">
             <div className="card-head">
@@ -583,6 +814,119 @@ export function DhcpPage() {
         onConfirm={() => void handleDelete()}
       />
       {importOpen && <DhcpImportDialog pools={pools} initialPoolId={pools[0]?.id} onClose={() => setImportOpen(false)} onStaged={() => { void refetch(); }} />}
+
+      <Modal
+        open={poolModalOpen}
+        onClose={() => { if (!poolSaving) setPoolModalOpen(false); }}
+        title={poolEditing ? '编辑 DHCP 地址池' : '新建 DHCP 地址池'}
+        subtitle="配置子网动态分配范围、默认网关、DNS 服务器与租期（自动分配唯一 subnet-id）。"
+        icon={<HardDrive size={20} />}
+        size="lg"
+        closeDisabled={poolSaving}
+        footer={
+          <>
+            <button type="button" className="btn btn-secondary" onClick={() => setPoolModalOpen(false)} disabled={poolSaving}>取消</button>
+            <button type="submit" form="dhcp-pool-form" className="btn btn-primary" disabled={poolSaving}>
+              {poolSaving ? <Spinner size={15} /> : <Plus size={15} />}
+              暂存更改
+            </button>
+          </>
+        }
+      >
+        <form id="dhcp-pool-form" className="form-stack" onSubmit={handleSavePool}>
+          <div className="form-grid">
+            <label className="field">
+              <span className="field-label">共享网络名称 <em>*</em></span>
+              <input className="input mono" value={poolForm.networkName} onChange={(e) => setPoolForm((p) => ({ ...p, networkName: e.target.value }))} placeholder="LAN" disabled={poolSaving || poolEditing} spellCheck={false} />
+            </label>
+            <label className="field">
+              <span className="field-label">子网 CIDR <em>*</em></span>
+              <input className="input mono" value={poolForm.subnet} onChange={(e) => setPoolForm((p) => ({ ...p, subnet: e.target.value }))} placeholder="192.168.10.0/24" disabled={poolSaving || poolEditing} spellCheck={false} />
+            </label>
+          </div>
+          <div className="form-grid">
+            <label className="field">
+              <span className="field-label">起始 IP <em>*</em></span>
+              <input className="input mono" value={poolForm.rangeStart} onChange={(e) => setPoolForm((p) => ({ ...p, rangeStart: e.target.value }))} placeholder="192.168.10.100" disabled={poolSaving} spellCheck={false} />
+            </label>
+            <label className="field">
+              <span className="field-label">结束 IP <em>*</em></span>
+              <input className="input mono" value={poolForm.rangeEnd} onChange={(e) => setPoolForm((p) => ({ ...p, rangeEnd: e.target.value }))} placeholder="192.168.10.200" disabled={poolSaving} spellCheck={false} />
+            </label>
+          </div>
+          <div className="form-grid">
+            <label className="field">
+              <span className="field-label">默认网关 <em>*</em></span>
+              <input className="input mono" value={poolForm.gateway} onChange={(e) => setPoolForm((p) => ({ ...p, gateway: e.target.value }))} placeholder="192.168.10.1" disabled={poolSaving} spellCheck={false} />
+            </label>
+            <label className="field">
+              <span className="field-label">租期（秒）</span>
+              <input className="input mono" type="number" min={60} max={2592000} value={poolForm.leaseTimeSeconds} onChange={(e) => setPoolForm((p) => ({ ...p, leaseTimeSeconds: e.target.value }))} placeholder="86400" disabled={poolSaving} />
+            </label>
+          </div>
+          <label className="field">
+            <span className="field-label">下发 DNS 服务器（逗号分隔）</span>
+            <input className="input mono" value={poolForm.dnsText} onChange={(e) => setPoolForm((p) => ({ ...p, dnsText: e.target.value }))} placeholder="192.168.10.1, 223.5.5.5" disabled={poolSaving} spellCheck={false} />
+          </label>
+          {poolError && <Notice tone="danger">{poolError}</Notice>}
+        </form>
+      </Modal>
+
+      <ConfirmDialog
+        open={Boolean(deletePoolTarget)}
+        title="暂存删除 DHCP 地址池？"
+        description={deletePoolTarget ? <>将删除共享网络 <strong>{deletePoolTarget.networkName}</strong> 下的子网 <span className="mono">{deletePoolTarget.subnet}</span>。</> : undefined}
+        confirmLabel="暂存删除"
+        busy={deletingPool}
+        onClose={() => { if (!deletingPool) setDeletePoolTarget(null); }}
+        onConfirm={() => void handleDeletePool()}
+      />
+
+      <Modal
+        open={hostModalOpen}
+        onClose={() => { if (!hostSaving) setHostModalOpen(false); }}
+        title="静态 DNS 主机映射"
+        subtitle="将内网域名固定解析到指定 IPv4/IPv6 地址。"
+        icon={<Globe2 size={20} />}
+        closeDisabled={hostSaving}
+        footer={
+          <>
+            <button type="button" className="btn btn-secondary" onClick={() => setHostModalOpen(false)} disabled={hostSaving}>取消</button>
+            <button type="submit" form="dns-host-form" className="btn btn-primary" disabled={hostSaving}>
+              {hostSaving ? <Spinner size={15} /> : <Plus size={15} />}
+              暂存更改
+            </button>
+          </>
+        }
+      >
+        <form id="dns-host-form" className="form-stack" onSubmit={handleSaveHost}>
+          <div className="form-grid">
+            <label className="field">
+              <span className="field-label">主机名 / 域名 <em>*</em></span>
+              <input className="input mono" value={hostForm.hostname} onChange={(e) => setHostForm((p) => ({ ...p, hostname: e.target.value }))} placeholder="nas.lan" disabled={hostSaving} spellCheck={false} />
+            </label>
+            <label className="field">
+              <span className="field-label">目标 IP 地址 <em>*</em></span>
+              <input className="input mono" value={hostForm.ip} onChange={(e) => setHostForm((p) => ({ ...p, ip: e.target.value }))} placeholder="192.168.10.20" disabled={hostSaving} spellCheck={false} />
+            </label>
+          </div>
+          <label className="field">
+            <span className="field-label">别名（可选，逗号分隔）</span>
+            <input className="input mono" value={hostForm.aliasesText} onChange={(e) => setHostForm((p) => ({ ...p, aliasesText: e.target.value }))} placeholder="files.lan, storage.lan" disabled={hostSaving} spellCheck={false} />
+          </label>
+          {hostError && <Notice tone="danger">{hostError}</Notice>}
+        </form>
+      </Modal>
+
+      <ConfirmDialog
+        open={Boolean(deleteHostTarget)}
+        title="暂存删除静态 DNS 映射？"
+        description={deleteHostTarget ? <>将移除 <strong className="mono">{deleteHostTarget.hostname}</strong> → <span className="mono">{deleteHostTarget.ip}</span>。</> : undefined}
+        confirmLabel="暂存删除"
+        busy={deletingHost}
+        onClose={() => { if (!deletingHost) setDeleteHostTarget(null); }}
+        onConfirm={() => void handleDeleteHost()}
+      />
     </div>
   );
 }

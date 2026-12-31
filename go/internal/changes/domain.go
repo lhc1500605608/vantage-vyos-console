@@ -251,6 +251,8 @@ type DhcpPool struct {
 	ID               string   `json:"id"`
 	NetworkName      string   `json:"networkName"`
 	Subnet           string   `json:"subnet"`
+	SubnetID         *int     `json:"subnetId,omitempty"`
+	RangeName        string   `json:"rangeName,omitempty"`
 	RangeStart       string   `json:"rangeStart"`
 	RangeEnd         string   `json:"rangeEnd"`
 	Gateway          string   `json:"gateway"`
@@ -287,13 +289,20 @@ type DnsUpstream struct {
 	Queries24h *int64 `json:"queries24h"`
 }
 
+type StaticHostMapping struct {
+	Hostname string   `json:"hostname"`
+	IP       string   `json:"ip"`
+	Aliases  []string `json:"aliases"`
+}
+
 type DhcpData struct {
-	Mode         string            `json:"mode"`
-	Pools        []DhcpPool        `json:"pools"`
-	Leases       []DhcpLease       `json:"leases"`
-	Reservations []DhcpReservation `json:"reservations"`
-	DNSUpstreams []DnsUpstream     `json:"dnsUpstreams"`
-	Notices      []string          `json:"notices,omitempty"`
+	Mode         string              `json:"mode"`
+	Pools        []DhcpPool          `json:"pools"`
+	Leases       []DhcpLease         `json:"leases"`
+	Reservations []DhcpReservation   `json:"reservations"`
+	DNSUpstreams []DnsUpstream       `json:"dnsUpstreams"`
+	HostMappings []StaticHostMapping `json:"hostMappings"`
+	Notices      []string            `json:"notices,omitempty"`
 }
 
 type SecurityEvent struct {

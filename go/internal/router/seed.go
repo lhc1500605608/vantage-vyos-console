@@ -36,10 +36,11 @@ type DemoNat struct {
 }
 
 type DemoDhcp struct {
-	Pools        []changes.DhcpPool        `json:"pools"`
-	Leases       []changes.DhcpLease       `json:"leases"`
-	Reservations []changes.DhcpReservation `json:"reservations"`
-	DNSUpstreams []changes.DnsUpstream     `json:"dnsUpstreams"`
+	Pools        []changes.DhcpPool          `json:"pools"`
+	Leases       []changes.DhcpLease         `json:"leases"`
+	Reservations []changes.DhcpReservation   `json:"reservations"`
+	DNSUpstreams []changes.DnsUpstream       `json:"dnsUpstreams"`
+	HostMappings []changes.StaticHostMapping `json:"hostMappings"`
 }
 
 // createWireGuardSeed builds the single wg0 interface with fresh X25519 keys.

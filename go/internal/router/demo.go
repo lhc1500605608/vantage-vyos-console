@@ -587,12 +587,17 @@ func (s *DemoService) DHCP(ctx context.Context) (*DhcpData, error) {
 	for _, upstream := range upstreams {
 		converted = append(converted, demoDNSUpstream(upstream))
 	}
+	hostMappings := cloneJSON(s.state.Dhcp.HostMappings)
+	if hostMappings == nil {
+		hostMappings = []changes.StaticHostMapping{}
+	}
 	return &DhcpData{
 		DhcpData: changes.DhcpData{
 			Mode:         changes.ModeDemo,
 			Pools:        cloneJSON(s.state.Dhcp.Pools),
 			Leases:       cloneJSON(s.state.Dhcp.Leases),
 			Reservations: cloneJSON(s.state.Dhcp.Reservations),
+			HostMappings: hostMappings,
 		},
 		DNSUpstreams: converted,
 	}, nil
@@ -900,6 +905,7 @@ func (s *DemoService) PrepareChange(ctx context.Context, input json.RawMessage) 
 			Pools:        state.Dhcp.Pools,
 			Leases:       state.Dhcp.Leases,
 			Reservations: state.Dhcp.Reservations,
+			HostMappings: state.Dhcp.HostMappings,
 		},
 		WireGuard: &WireGuardData{Mode: changes.ModeDemo, Interfaces: state.WireguardInterfaces, Notices: []string{}},
 	}
@@ -1348,6 +1354,98 @@ func applyDemoAction(state *DemoState, action changes.Action) error {
 		iface.Peers = append(iface.Peers[:index], iface.Peers[index+1:]...)
 	case changes.ActInterfaceAdminSet, changes.ActInterfaceVirtualCreate, changes.ActInterfaceVirtualDelete, changes.ActInterfaceBridgeMemberSet:
 		return applyDemoInterfaceAction(state, action)
+	case changes.ActDhcpPoolUpsert:
+		var p changes.DhcpPoolUpsertPayload
+		if err := action.Decode(&p); err != nil {
+			return err
+		}
+		replaced := false
+		for i := range state.Dhcp.Pools {
+			if state.Dhcp.Pools[i].NetworkName == p.Pool.NetworkName && state.Dhcp.Pools[i].Subnet == p.Pool.Subnet {
+				state.Dhcp.Pools[i] = cloneJSON(p.Pool)
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			state.Dhcp.Pools = append(state.Dhcp.Pools, cloneJSON(p.Pool))
+		}
+	case changes.ActDhcpPoolDelete:
+		var p changes.DhcpPoolDeletePayload
+		if err := action.Decode(&p); err != nil {
+			return err
+		}
+		kept := state.Dhcp.Pools[:0]
+		for _, pool := range state.Dhcp.Pools {
+			if pool.NetworkName == p.Pool.NetworkName && pool.Subnet == p.Pool.Subnet {
+				continue
+			}
+			kept = append(kept, pool)
+		}
+		state.Dhcp.Pools = kept
+	case changes.ActDnsHostMappingUpsert:
+		var p changes.DnsHostMappingUpsertPayload
+		if err := action.Decode(&p); err != nil {
+			return err
+		}
+		replaced := false
+		for i := range state.Dhcp.HostMappings {
+			if strings.EqualFold(state.Dhcp.HostMappings[i].Hostname, p.Mapping.Hostname) {
+				state.Dhcp.HostMappings[i] = cloneJSON(p.Mapping)
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			state.Dhcp.HostMappings = append(state.Dhcp.HostMappings, cloneJSON(p.Mapping))
+		}
+	case changes.ActDnsHostMappingDelete:
+		var p changes.DnsHostMappingDeletePayload
+		if err := action.Decode(&p); err != nil {
+			return err
+		}
+		kept := make([]changes.StaticHostMapping, 0, len(state.Dhcp.HostMappings))
+		for _, m := range state.Dhcp.HostMappings {
+			if strings.EqualFold(m.Hostname, p.Mapping.Hostname) {
+				continue
+			}
+			kept = append(kept, m)
+		}
+		state.Dhcp.HostMappings = kept
+	case changes.ActFirewallRuleSwap:
+		var p changes.FirewallRuleSwapPayload
+		if err := action.Decode(&p); err != nil {
+			return err
+		}
+		cs := state.Firewall[p.Chain]
+		if cs == nil {
+			return changes.NewAppError(409, "RULE_MISSING", "目标规则链不存在。")
+		}
+		targetSlice := &cs.Rules
+		if p.Family == changes.FirewallFamilyIPv6 && cs.IPv6 != nil {
+			targetSlice = &cs.IPv6.Rules
+		}
+		for i := range *targetSlice {
+			if (*targetSlice)[i].ID == p.FirstID {
+				(*targetSlice)[i] = cloneJSON(p.NewFirst)
+			} else if (*targetSlice)[i].ID == p.SecondID {
+				(*targetSlice)[i] = cloneJSON(p.NewSec)
+			}
+		}
+		sort.SliceStable(*targetSlice, func(i, j int) bool { return (*targetSlice)[i].ID < (*targetSlice)[j].ID })
+	case changes.ActNatPortForwardWizard:
+		var p changes.NatPortForwardWizardPayload
+		if err := action.Decode(&p); err != nil {
+			return err
+		}
+		state.Nat.Rules = append(state.Nat.Rules, cloneJSON(p.Rule))
+		sort.SliceStable(state.Nat.Rules, func(i, j int) bool { return state.Nat.Rules[i].ID < state.Nat.Rules[j].ID })
+		if p.FirewallRule != nil {
+			if cs := state.Firewall[p.FirewallRule.Chain]; cs != nil {
+				cs.Rules = append(cs.Rules, cloneJSON(p.FirewallRule.FirewallRule))
+				sort.SliceStable(cs.Rules, func(i, j int) bool { return cs.Rules[i].ID < cs.Rules[j].ID })
+			}
+		}
 	default:
 		return changes.Errorf(400, "UNSUPPORTED_CHANGE", "不支持的变更类型：%s", action.Type)
 	}

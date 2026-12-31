@@ -4,6 +4,7 @@ import {
   ArrowDown,
   ArrowUp,
   Copy,
+  Download,
   KeyRound,
   Laptop,
   Lock,
@@ -11,11 +12,19 @@ import {
   Network,
   Pencil,
   Plus,
+  QrCode,
   RefreshCw,
+  Sparkles,
   Trash2,
   Users,
   Waypoints,
 } from 'lucide-react';
+import { QRCodeSVG } from 'qrcode.react';
+import {
+  buildWireGuardClientConfig,
+  generateWireGuardKeyPair,
+  suggestNextTunnelAddress,
+} from '../lib/wireguard';
 import {
   Badge,
   ConfirmDialog,
@@ -712,13 +721,41 @@ export function VpnPage() {
     void copyToClipboard(text, label);
   };
 
+  const [generatedPrivKey, setGeneratedPrivKey] = useState<string | null>(null);
+  const [clientConfigModal, setClientConfigModal] = useState<{
+    peerName: string;
+    clientPrivateKey: string;
+    clientAddress: string;
+    serverPublicKey: string;
+    serverEndpoint: string;
+    dns: string;
+    allowedIps: string;
+    persistentKeepalive: number;
+  } | null>(null);
+
   const openCreate = (interfaceName?: string) => {
     if (!editable) return;
     const fallback = interfaces[0]?.name ?? '';
     setEditing(null);
+    setGeneratedPrivKey(null);
     setForm({ ...EMPTY_PEER_FORM, interface: interfaceName ?? fallback });
     setFormError(null);
     setModalOpen(true);
+  };
+
+  const handleGenerateClientKeys = () => {
+    const pair = generateWireGuardKeyPair();
+    const targetIface = interfaces.find((iface) => iface.name === form.interface) ?? interfaces[0];
+    const usedIps = targetIface ? targetIface.peers.flatMap((p) => p.allowedIps) : [];
+    const suggestedIp = targetIface ? suggestNextTunnelAddress(targetIface.addresses, usedIps) : '10.66.66.2/32';
+    setGeneratedPrivKey(pair.privateKey);
+    setForm((prev) => ({
+      ...prev,
+      publicKey: pair.publicKey,
+      allowedIpsText: prev.allowedIpsText.trim() ? prev.allowedIpsText : suggestedIp,
+      persistentKeepalive: prev.persistentKeepalive.trim() ? prev.persistentKeepalive : '25',
+    }));
+    toast.success('已在浏览器本地生成 WireGuard 密钥对并自动分配隧道地址。', '密钥对已生成');
   };
 
   const openEdit = (iface: WireGuardInterface, peer: WireGuardPeer) => {
@@ -829,6 +866,22 @@ export function VpnPage() {
     try {
       const change = await changes.stage(editing ? { type: 'wireguard.peer.edit', payload } : { type: 'wireguard.peer.add', payload });
       toast.info(`“${change.title}”已暂存，请在页面底部应用。`, '已加入变更队列');
+      const targetIface = interfaces.find((iface) => iface.name === interfaceName);
+      if (!editing && generatedPrivKey && targetIface) {
+        const port = targetIface.listenPort ?? 51820;
+        const host = window.location.hostname || 'vpn.example.com';
+        setClientConfigModal({
+          peerName: name,
+          clientPrivateKey: generatedPrivKey,
+          clientAddress: allowedIps[0] ?? '10.66.66.2/32',
+          serverPublicKey: targetIface.publicKey ?? '<ROUTER_PUBLIC_KEY>',
+          serverEndpoint: `${host}:${port}`,
+          dns: '1.1.1.1',
+          allowedIps: '0.0.0.0/0, ::/0',
+          persistentKeepalive: persistentKeepalive ?? 25,
+        });
+      }
+      setGeneratedPrivKey(null);
       setModalOpen(false);
       setEditing(null);
     } catch (err) {
@@ -1024,12 +1077,24 @@ export function VpnPage() {
           </label>
 
           <label className="field">
-            <span className="field-label">客户端公钥 <em>*</em></span>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <span className="field-label">客户端公钥 <em>*</em></span>
+              {!editing && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={handleGenerateClientKeys}
+                  disabled={saving}
+                >
+                  <Sparkles size={13} /> 本地生成密钥对与配置
+                </button>
+              )}
+            </div>
             <input
               className="input mono"
               value={form.publicKey}
-              onChange={(event) => updateForm('publicKey', event.target.value)}
-              placeholder="粘贴客户端生成的 Base64 公钥"
+              onChange={(event) => { setGeneratedPrivKey(null); updateForm('publicKey', event.target.value); }}
+              placeholder="粘贴客户端生成的 Base64 公钥，或点击右上角本地生成"
               maxLength={64}
               spellCheck={false}
               autoComplete="off"
@@ -1037,7 +1102,11 @@ export function VpnPage() {
               data-autofocus={editing ? true : undefined}
               disabled={saving}
             />
-            <span className="field-hint">由客户端生成，标准 Base64 共 44 个字符（43 个密钥字符加 =）。只需客户端公钥，不接收或保存私钥。</span>
+            <span className="field-hint">
+              {generatedPrivKey
+                ? '已在浏览器本地生成 Curve25519 密钥对（私钥仅留存本机内存，不发送至路由器）。暂存后可直接扫码或下载 .conf。'
+                : '由客户端生成，标准 Base64 共 44 个字符（43 个密钥字符加 =）。只需客户端公钥，不接收或保存私钥。'}
+            </span>
           </label>
 
           <label className="field">
@@ -1110,6 +1179,92 @@ export function VpnPage() {
           </div>
         )}
       </ConfirmDialog>
+
+      <Modal
+        open={Boolean(clientConfigModal)}
+        onClose={() => setClientConfigModal(null)}
+        title={`WireGuard 客户端配置 · ${clientConfigModal?.peerName ?? ''}`}
+        subtitle="私钥仅在当前浏览器内存中生成，关闭后不再留存；请扫码或下载 .conf 保存。"
+        icon={<QrCode size={20} />}
+        size="lg"
+        footer={
+          clientConfigModal ? (
+            <>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  const text = buildWireGuardClientConfig(clientConfigModal);
+                  void copyToClipboard(text, 'WireGuard 客户端配置');
+                }}
+              >
+                <Copy size={15} /> 复制配置
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  const text = buildWireGuardClientConfig(clientConfigModal);
+                  const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = `${clientConfigModal.peerName}.conf`;
+                  a.click();
+                  URL.revokeObjectURL(url);
+                }}
+              >
+                <Download size={15} /> 下载 {clientConfigModal.peerName}.conf
+              </button>
+            </>
+          ) : undefined
+        }
+      >
+        {clientConfigModal && (() => {
+          const confText = buildWireGuardClientConfig(clientConfigModal);
+          return (
+            <div className="form-stack">
+              <div className="form-grid">
+                <label className="field">
+                  <span className="field-label">服务器 Endpoint（公网域名或 IP:端口）</span>
+                  <input
+                    className="input mono"
+                    value={clientConfigModal.serverEndpoint}
+                    onChange={(e) => setClientConfigModal((prev) => prev ? { ...prev, serverEndpoint: e.target.value } : null)}
+                    spellCheck={false}
+                  />
+                </label>
+                <label className="field">
+                  <span className="field-label">客户端 DNS</span>
+                  <input
+                    className="input mono"
+                    value={clientConfigModal.dns}
+                    onChange={(e) => setClientConfigModal((prev) => prev ? { ...prev, dns: e.target.value } : null)}
+                    spellCheck={false}
+                  />
+                </label>
+              </div>
+              <label className="field">
+                <span className="field-label">客户端路由 AllowedIPs（默认全局代理，仅访问内网可改为内网网段）</span>
+                <input
+                  className="input mono"
+                  value={clientConfigModal.allowedIps}
+                  onChange={(e) => setClientConfigModal((prev) => prev ? { ...prev, allowedIps: e.target.value } : null)}
+                  spellCheck={false}
+                />
+              </label>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 18, alignItems: 'center' }}>
+                <div style={{ background: '#fff', padding: 12, borderRadius: 12, border: '1px solid var(--border)' }}>
+                  <QRCodeSVG value={confText} size={180} level="M" />
+                </div>
+                <pre className="mono" style={{ flex: '1 1 280px', margin: 0, padding: 12, borderRadius: 10, background: 'var(--surface-sunken, rgba(0,0,0,0.06))', fontSize: 12, overflowX: 'auto', lineHeight: 1.55 }}>
+                  {confText}
+                </pre>
+              </div>
+            </div>
+          );
+        })()}
+      </Modal>
     </div>
   );
 }
