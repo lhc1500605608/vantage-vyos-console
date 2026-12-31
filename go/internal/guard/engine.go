@@ -559,12 +559,21 @@ func (e *Engine) Confirm(ctx context.Context, expectedTxID string) (Journal, err
 func (e *Engine) verifyFingerprintLocked(ctx context.Context, expected string) (bool, error) {
 	var lastErr error
 	deadline := time.Now().Add(e.cfg.VerifyTimeout)
+	fpCapturer, hasFastFP := e.backend.(vyos.FingerprintCapturer)
 	for attempt := 0; attempt < 4; attempt++ {
 		if ctx.Err() != nil {
 			return false, ctx.Err()
 		}
-		snapshot, err := e.backend.Capture(ctx)
-		if err == nil && snapshot.Fingerprint == expected {
+		var fp string
+		var err error
+		if hasFastFP {
+			fp, err = fpCapturer.CaptureFingerprint(ctx)
+		} else {
+			var snapshot vyos.Snapshot
+			snapshot, err = e.backend.Capture(ctx)
+			fp = snapshot.Fingerprint
+		}
+		if err == nil && fp == expected {
 			return true, nil
 		}
 		if err != nil {

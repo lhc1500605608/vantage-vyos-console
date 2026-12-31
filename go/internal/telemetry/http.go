@@ -99,8 +99,14 @@ func parsePositiveIntParam(values url.Values, name string, fallback, max int) (i
 	if err != nil || parsed > 9_007_199_254_740_991 {
 		return 0, validationError("分页参数 " + name + " 超出有效范围。")
 	}
+	if max < 0 {
+		max = 0
+	}
 	if parsed > uint64(max) {
 		parsed = uint64(max)
+	}
+	if parsed > math.MaxInt {
+		return 0, validationError("分页参数 " + name + " 超出有效范围。")
 	}
 	return int(parsed), nil
 }
@@ -173,11 +179,14 @@ func parseSettingsPatch(data []byte) (SettingsPatch, error) {
 		if !isNumber {
 			return patch, validationError("设置无效。")
 		}
-		value, err := parseJSONInt(number, math.MinInt64, math.MaxInt64)
-		if err != nil || !allowedRetention[int(value)] {
+		value, err := parseJSONInt(number, 0, 365)
+		if err != nil || value < 0 || value > 365 {
 			return patch, validationError("日志保留天数仅支持 7、30 或 90 天。")
 		}
 		retention := int(value)
+		if !allowedRetention[retention] {
+			return patch, validationError("日志保留天数仅支持 7、30 或 90 天。")
+		}
 		patch.RetentionDays = &retention
 	}
 	if raw, ok := object["captureDomains"]; ok {

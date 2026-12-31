@@ -35,9 +35,11 @@ type ScreenState struct {
 	Selected    int
 	DiffFor     string
 	DiffLines   []string
+	DiffScroll  int
 	DiagTitle   string
 	DiagLines   []string
 	DiagScroll  int
+	BusyLabel   string
 	Prompt      PromptKind
 	PromptLabel string
 	PromptHint  string
@@ -238,7 +240,7 @@ func statusViewLines(st ScreenState) []string {
 	return lines
 }
 
-func snapshotsViewLines(st ScreenState) []string {
+func snapshotsViewLines(st ScreenState, bodyRows int) []string {
 	lines := []string{}
 	selected := st.Selected
 	if selected < 0 {
@@ -287,7 +289,7 @@ func snapshotsViewLines(st ScreenState) []string {
 		title = "Diff preview: " + truncateASCII(st.DiffFor, 24) + " (secrets redacted)"
 	}
 	lines = append(lines, title)
-	remaining := 15 - len(lines)
+	remaining := bodyRows - len(lines)
 	if remaining < 1 {
 		remaining = 1
 	}
@@ -295,8 +297,23 @@ func snapshotsViewLines(st ScreenState) []string {
 		lines = append(lines, " Press d to load the diff for the selected snapshot.",
 			" Press i to import a backup (.tar.gz or .vngbak) and restore router config.")
 	} else {
-		for i := 0; i < len(st.DiffLines) && i < remaining; i++ {
-			lines = append(lines, " "+st.DiffLines[i])
+		contentRows := remaining
+		needFooter := len(st.DiffLines) > remaining
+		if needFooter && remaining > 1 {
+			contentRows = remaining - 1
+		}
+		scroll := st.DiffScroll
+		if scroll < 0 {
+			scroll = 0
+		}
+		if scroll > len(st.DiffLines)-1 {
+			scroll = len(st.DiffLines) - 1
+		}
+		for i := 0; i < contentRows && scroll+i < len(st.DiffLines); i++ {
+			lines = append(lines, " "+st.DiffLines[scroll+i])
+		}
+		if needFooter && remaining > 1 {
+			lines = append(lines, fmt.Sprintf(" [diff lines %d-%d of %d; j/k scroll]", scroll+1, minInt(scroll+contentRows, len(st.DiffLines)), len(st.DiffLines)))
 		}
 	}
 	return lines
@@ -350,7 +367,7 @@ func rescueViewLines(st ScreenState) []string {
 	return lines
 }
 
-func diagnosticsViewLines(st ScreenState) []string {
+func diagnosticsViewLines(st ScreenState, bodyRows int) []string {
 	lines := []string{
 		"[4] Diagnostics - local router probes (validated input, no shell)",
 		" p  Ping <host>          ICMP echo, 4 probes",
@@ -361,7 +378,7 @@ func diagnosticsViewLines(st ScreenState) []string {
 		" l  Listening ports      local TCP / UDP sockets",
 		"",
 	}
-	avail := 15 - len(lines)
+	avail := bodyRows - len(lines)
 	if st.DiagTitle == "" {
 		lines = append(lines, " No diagnostic result yet. Press a key above to run one.")
 		return lines
@@ -462,11 +479,11 @@ func RenderScreen(st ScreenState) string {
 	case 0:
 		body = statusViewLines(st)
 	case 1:
-		body = snapshotsViewLines(st)
+		body = snapshotsViewLines(st, bodyRows)
 	case 2:
 		body = rescueViewLines(st)
 	case 3:
-		body = diagnosticsViewLines(st)
+		body = diagnosticsViewLines(st, bodyRows)
 	default:
 		body = []string{"Unknown view"}
 	}
@@ -500,6 +517,8 @@ func RenderScreen(st ScreenState) string {
 	}
 	if st.Prompt != PromptNone {
 		lines = append(lines, frameLine(promptLine, width), frameLine(promptHint, width))
+	} else if st.BusyLabel != "" {
+		lines = append(lines, frameLine("WORKING: "+st.BusyLabel, width), frameLine("Operation in progress; press Esc to cancel.", width))
 	} else {
 		primary := ""
 		secondary := ""

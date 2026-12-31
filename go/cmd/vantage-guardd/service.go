@@ -111,7 +111,25 @@ func journalResponse(journal guard.Journal, message string) ipc.Response {
 	}
 }
 
+func opContext(parent context.Context, op string) (context.Context, context.CancelFunc) {
+	timeout := 30 * time.Second
+	switch op {
+	case "status", "journal", "snapshots":
+		timeout = 15 * time.Second
+	case "diff", "adopt-baseline":
+		timeout = 60 * time.Second
+	case "apply", "confirm", "rollback", "restore-lkg", "rescue-allow-mgmt", "rescue-close":
+		timeout = 180 * time.Second
+	case "restart-service":
+		timeout = 30 * time.Second
+	}
+	return context.WithTimeout(parent, timeout)
+}
+
 func (s *service) handleAdmin(ctx context.Context, _ ipc.Peer, req ipc.Request) ipc.Response {
+	opCtx, cancel := opContext(ctx, req.Op)
+	defer cancel()
+	ctx = opCtx
 	switch req.Op {
 	case "status":
 		status := s.engine.Status()
@@ -201,11 +219,16 @@ func (s *service) handleAPI(ctx context.Context, _ ipc.Peer, req ipc.Request) ip
 	// Encrypted backup management is a strictly separate, restricted op set:
 	// no arbitrary paths, commands, delete or restore ever reaches the engine.
 	if backupweb.IsBackupOp(req.Op) {
-		return backupweb.HandleGuard(ctx, s.backups, req)
+		opCtx, cancel := context.WithTimeout(ctx, 180*time.Second)
+		defer cancel()
+		return backupweb.HandleGuard(opCtx, s.backups, req)
 	}
 	if backupweb.HasBackupParams(req) {
 		return ipc.ErrorResponse("INVALID_REQUEST", "backup parameters are only accepted by restricted backup operations")
 	}
+	opCtx, cancel := opContext(ctx, req.Op)
+	defer cancel()
+	ctx = opCtx
 	switch req.Op {
 	case "status":
 		// Strictly read-only: reject any parameter that could look like a

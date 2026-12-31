@@ -154,7 +154,7 @@ func validateReservationImport(dhcp DhcpData, networkName, subnet, rawCSV, mode 
 	}
 	working := dhcp
 	working.Reservations = append([]DhcpReservation(nil), dhcp.Reservations...)
-	usedIDs := make(map[string]bool, len(working.Reservations)+len(rows))
+	usedIDs := make(map[string]bool)
 	for _, item := range working.Reservations {
 		usedIDs[item.ID] = true
 	}

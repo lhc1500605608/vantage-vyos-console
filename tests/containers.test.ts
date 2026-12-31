@@ -77,7 +77,7 @@ test('demo app center: simulated Podman engine, install validation, secret handl
     assert.equal((await admin.post('/apps/install', { templateId: 'tailscale', instanceName: 'edge-ts' })).status, 400, 'required auth key must be supplied');
     assert.equal((await admin.post('/apps/install', { templateId: 'tailscale', instanceName: 'edge-ts', settings: { TS_AUTHKEY: 'x', TS_USERSPACE: 'maybe' } })).status, 400);
 
-    const secret = 'tskey-auth-UNIT-TEST-NOT-A-REAL-SECRET-0123456789';
+    const secret = 'unit-test-auth-token-NOT-A-REAL-SECRET-0123456789';
     const installedResponse = await admin.post<InstalledApp>('/apps/install', { templateId: 'tailscale', instanceName: 'edge-ts', settings: { TS_AUTHKEY: secret, TS_HOSTNAME: 'vantage-edge-ts' } });
     assert.equal(installedResponse.status, 200, installedResponse.text);
     const installed = installedResponse.body;

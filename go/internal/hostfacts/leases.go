@@ -247,7 +247,7 @@ func parseLeaseRecord(record []string, columns map[string]int, source string, no
 		lease.State = stateName
 		lease.StateCode = &stateCode
 	}
-	if expire, ok := parseUintField(field("expire")); ok {
+	if expire, ok := parseUintField(field("expire")); ok && expire <= math.MaxInt64 {
 		expireSeconds := int64(expire)
 		lease.Expire = &expireSeconds
 		if expireSeconds > 0 {

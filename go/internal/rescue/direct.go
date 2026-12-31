@@ -53,9 +53,18 @@ func (d *Direct) requireRoot(operation string) error {
 }
 
 func verifierFingerprint(ctx context.Context, backend vyos.Backend, expected string) bool {
+	fpCapturer, hasFastFP := backend.(vyos.FingerprintCapturer)
 	for attempt := 0; attempt < 4; attempt++ {
-		snapshot, err := backend.Capture(ctx)
-		if err == nil && snapshot.Fingerprint == expected {
+		var fp string
+		var err error
+		if hasFastFP {
+			fp, err = fpCapturer.CaptureFingerprint(ctx)
+		} else {
+			var snapshot vyos.Snapshot
+			snapshot, err = backend.Capture(ctx)
+			fp = snapshot.Fingerprint
+		}
+		if err == nil && fp == expected {
 			return true
 		}
 		if attempt < 3 {

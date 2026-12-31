@@ -129,7 +129,7 @@ func (b *LinuxBackend) Capture(ctx context.Context) (Snapshot, error) {
 	if err != nil {
 		return Snapshot{}, err
 	}
-	output, err := b.runVbash(ctx, BuildCaptureScript(marker), maxCaptureOutput)
+	output, err := b.runVbash(ctx, BuildCaptureAllScript(marker), maxCaptureOutput)
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("capture running configuration: %w", err)
 	}
@@ -150,7 +150,7 @@ func (b *LinuxBackend) Capture(ctx context.Context) (Snapshot, error) {
 	if len(commands) > 0 {
 		commands = append(commands, '\n')
 	}
-	native, err := b.runVbash(ctx, BuildNativeSnapshotScript(), maxCaptureOutput)
+	native, err := ExtractMarker(output, marker+"NATIVE_BEGIN", marker+"NATIVE_END")
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("capture native configuration for rollback: %w", err)
 	}
@@ -166,6 +166,25 @@ func (b *LinuxBackend) Capture(ctx context.Context) (Snapshot, error) {
 		ConfigJSON:   append([]byte(nil), rawJSON...),
 		CapturedAt:   time.Now().UTC(),
 	}, nil
+}
+
+// CaptureFingerprint implements FingerprintCapturer by reading only the running
+// configuration JSON without invoking `show configuration commands` or
+// `save /dev/stdout`.
+func (b *LinuxBackend) CaptureFingerprint(ctx context.Context) (string, error) {
+	marker, err := randomMarker()
+	if err != nil {
+		return "", err
+	}
+	output, err := b.runVbash(ctx, BuildCaptureFingerprintScript(marker), maxCaptureOutput)
+	if err != nil {
+		return "", fmt.Errorf("capture running configuration fingerprint: %w", err)
+	}
+	rawJSON, err := ExtractMarker(output, marker+"JSON_BEGIN", marker+"JSON_END")
+	if err != nil {
+		return "", fmt.Errorf("capture running configuration JSON: %w", err)
+	}
+	return FingerprintJSON(bytes.TrimSpace(rawJSON))
 }
 
 func (b *LinuxBackend) Apply(ctx context.Context, changes []Change, confirmMinutes int) error {

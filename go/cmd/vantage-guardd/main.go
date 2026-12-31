@@ -239,6 +239,11 @@ func run(args []string, stderr io.Writer) int {
 	var heartbeat atomic.Int64
 	heartbeat.Store(time.Now().UnixNano())
 	var tickBusy atomic.Bool
+	var tickStartedAt atomic.Int64
+	maxTickStall := cfg.CommandTimeout * 2
+	if maxTickStall < 60*time.Second {
+		maxTickStall = 60 * time.Second
+	}
 	var tickWG sync.WaitGroup
 	loopCtx, cancelLoop := context.WithCancel(runCtx)
 	loopDone := make(chan struct{})
@@ -251,12 +256,23 @@ func run(args []string, stderr io.Writer) int {
 			case <-loopCtx.Done():
 				return
 			case <-ticker.C:
-				heartbeat.Store(time.Now().UnixNano())
+				now := time.Now()
+				// Only refresh the watchdog heartbeat while the engine tick
+				// loop is not wedged beyond maxTickStall, so systemd can
+				// recover a genuinely deadlocked daemon.
+				started := tickStartedAt.Load()
+				if started == 0 || now.Sub(time.Unix(0, started)) <= maxTickStall {
+					heartbeat.Store(now.UnixNano())
+				}
 				if tickBusy.CompareAndSwap(false, true) {
+					tickStartedAt.Store(now.UnixNano())
 					tickWG.Add(1)
 					go func() {
 						defer tickWG.Done()
-						defer tickBusy.Store(false)
+						defer func() {
+							tickStartedAt.Store(0)
+							tickBusy.Store(false)
+						}()
 						engine.Tick(loopCtx)
 					}()
 				}

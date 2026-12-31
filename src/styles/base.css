@@ -68,9 +68,9 @@
   --sidebar-hover: #f3f4f1;
   --sidebar-active-bg: #edf3ef;
 
-  --shadow-card: none;
-  --shadow-soft: none;
-  --shadow-float: none;
+  --shadow-card: 0 1px 2px rgba(24, 30, 26, 0.045), 0 0 0 1px rgba(24, 30, 26, 0.015);
+  --shadow-soft: 0 4px 12px rgba(24, 30, 26, 0.06);
+  --shadow-float: 0 16px 36px rgba(20, 26, 22, 0.14), 0 2px 6px rgba(20, 26, 22, 0.06);
   --backdrop: rgba(24, 28, 25, 0.38);
 
   --topbar-bg: #ffffff;
@@ -158,9 +158,9 @@
   --sidebar-hover: #222520;
   --sidebar-active-bg: #24352e;
 
-  --shadow-card: none;
-  --shadow-soft: none;
-  --shadow-float: none;
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --shadow-soft: 0 6px 16px rgba(0, 0, 0, 0.34);
+  --shadow-float: 0 18px 42px rgba(0, 0, 0, 0.52);
   --backdrop: rgba(0, 0, 0, 0.58);
 
   --topbar-bg: #1a1c19;

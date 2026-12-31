@@ -299,7 +299,7 @@ func TestInstallValidationConflictsAndSecretMasking(t *testing.T) {
 		t.Fatalf("expected required env rejection: %+v", e)
 	}
 	if e := appErr(t, func() error {
-		_, err := center.Install(ctx, InstallInput{TemplateID: "tailscale", InstanceName: "ts-bad-bool", Settings: map[string]string{"TS_AUTHKEY": "tskey-secret", "TS_USERSPACE": "maybe"}})
+		_, err := center.Install(ctx, InstallInput{TemplateID: "tailscale", InstanceName: "ts-bad-bool", Settings: map[string]string{"TS_AUTHKEY": "test-auth-value", "TS_USERSPACE": "maybe"}})
 		return err
 	}()); e.Status != 400 || !strings.Contains(e.Message, "必须为 true 或 false") {
 		t.Fatalf("expected boolean validation: %+v", e)
@@ -317,7 +317,7 @@ func TestInstallValidationConflictsAndSecretMasking(t *testing.T) {
 		t.Fatalf("expected multicast bind rejection: %+v", e)
 	}
 
-	authKeyValue := "tskey-auth-SECRETVALUE-123"
+	authKeyValue := "test-auth-token-SECRETVALUE-123"
 	installed, err := center.Install(ctx, InstallInput{
 		TemplateID:   "tailscale",
 		InstanceName: "ts-edge",

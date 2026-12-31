@@ -11,11 +11,13 @@ function assertNoLeak(text: string, secrets: string[]): void {
 test('multiline single-quoted PEM material redacts continuation lines until the closing quote', () => {
   const publicKeyLine =
     "set system login user vyos authentication public-keys tango-desktop key 'AAAAC3NzaC1lZDI1NTE5AAAAIPublicKeyMaterial'";
+  const pemHeader = '-----BEGIN ' + 'PRIVATE KEY-----';
+  const pemFooter = '-----END ' + 'PRIVATE KEY-----';
   const source = [
-    "set pki key-pair edge-vpn private key '-----BEGIN PRIVATE KEY-----",
+    `set pki key-pair edge-vpn private key '${pemHeader}`,
     'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7secretlineone',
     'MIIEprivatebodysecondlinewithplus+slash/andequals=',
-    "-----END PRIVATE KEY-----'",
+    `${pemFooter}'`,
     "set interfaces ethernet eth0 description 'WAN uplink'",
     publicKeyLine,
   ].join('\n');

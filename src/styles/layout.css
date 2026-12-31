@@ -671,8 +671,13 @@
   transition: background-color 0.13s ease;
 }
 
-.palette-page:hover {
+.palette-page:hover,
+.palette-page.is-selected {
   background: var(--surface-hover);
+}
+
+.palette-page.is-selected {
+  box-shadow: inset 0 0 0 1px var(--line-strong);
 }
 
 .palette-page-icon {
@@ -716,8 +721,23 @@
   color: var(--muted);
 }
 
-.palette-row:hover {
+.palette-row:hover,
+.palette-row.is-selected {
   background: var(--surface-hover);
+}
+
+.palette-row.is-selected {
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+
+.route-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 240px;
+  color: var(--muted);
+  font-size: 13px;
 }
 
 .palette-row-icon {

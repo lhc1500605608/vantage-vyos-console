@@ -16,7 +16,7 @@ export const CHAIN_LABELS: Record<FirewallChain, string> = {
 };
 
 function q(value: string): string {
-  return `'${value.replace(/'/g, "\\'")}'`;
+  return `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
 }
 
 function set(path: string[], value?: string): VyosOp {

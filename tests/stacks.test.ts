@@ -212,7 +212,7 @@ test('Compose stacks API: validation, multi-service deploy, health, lifecycle, r
     assert.equal(appsAfterDeploy.installed.length, 3, 'stack services are not misrepresented as single-container store apps');
     assert.equal((await admin.post('/stacks', { name: 'lab-stack', composeYaml: STACK_YAML })).status, 409);
 
-    const conflictYaml = STACK_YAML.replaceAll('18080', '18080');
+    const conflictYaml = STACK_YAML;
     const conflict = await admin.post('/stacks', { name: 'other-stack', composeYaml: conflictYaml });
     assert.equal(conflict.status, 409);
     assert.equal(conflict.body.error.code, 'STACK_PORT_CONFLICT');

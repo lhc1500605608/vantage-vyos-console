@@ -180,6 +180,16 @@ func TestBuildApplyScriptQuotesLiteralsAndUsesValuelessFlags(t *testing.T) {
 	if !strings.Contains(nativeScript, "save /dev/stdout ||") {
 		t.Fatalf("native snapshot script must save unmasked config to stdout: %s", nativeScript)
 	}
+	allScript := BuildCaptureAllScript("MK_")
+	for _, want := range []string{"MK_JSON_BEGIN", "MK_JSON_END", "MK_CMDS_BEGIN", "MK_CMDS_END", "MK_NATIVE_BEGIN", "MK_NATIVE_END", "save /dev/stdout ||"} {
+		if !strings.Contains(allScript, want) {
+			t.Fatalf("BuildCaptureAllScript missing %q:\n%s", want, allScript)
+		}
+	}
+	fpScript := BuildCaptureFingerprintScript("FP_")
+	if !strings.Contains(fpScript, "FP_JSON_BEGIN") || !strings.Contains(fpScript, "show configuration json") || strings.Contains(fpScript, "save /dev/stdout") {
+		t.Fatalf("BuildCaptureFingerprintScript unexpected:\n%s", fpScript)
+	}
 }
 
 func TestFingerprintMatchesCanonicalNodeStyleSha256(t *testing.T) {
