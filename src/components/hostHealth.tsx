@@ -5,6 +5,43 @@ import { cx, formatBytes, formatCount, formatDateTime, formatNumber } from '../l
 /** User-facing text for a value the collector did not obtain. Never a fabricated zero. */
 export const UNKNOWN_TEXT = '未知';
 
+export interface KeyTemperature {
+  key: 'cpu' | 'motherboard' | 'disk' | 'gpu';
+  label: string;
+  celsius: number;
+}
+
+const KEY_TEMPERATURE_LABELS: Record<KeyTemperature['key'], string> = {
+  cpu: 'CPU',
+  motherboard: '主板',
+  disk: '硬盘',
+  gpu: '显卡',
+};
+
+/**
+ * Reduce device-specific hwmon/thermal names to the handful of temperatures a
+ * router operator cares about. Unknown sensors are omitted rather than guessed.
+ */
+export function keyTemperatures(health: Pick<HealthData, 'temperatures'>): KeyTemperature[] {
+  const readings = Array.isArray(health.temperatures) ? health.temperatures : [];
+  const best = new Map<KeyTemperature['key'], number>();
+  for (const reading of readings) {
+    if (!Number.isFinite(reading.celsius)) continue;
+    const text = `${reading.chip || ''} ${reading.label || ''} ${reading.source || ''}`.toLowerCase();
+    let key: KeyTemperature['key'] | null = null;
+    if (/(amdgpu|radeon|nouveau|nvidia|gpu)/.test(text)) key = 'gpu';
+    else if (/(nvme|drivetemp|composite|sata|ssd|hdd|hard disk)/.test(text)) key = 'disk';
+    else if (/(coretemp|k10temp|zenpower|package id|tctl|tdie|x86_pkg_temp)/.test(text)) key = 'cpu';
+    else if (/(acpitz|acpi thermal|it87|it8\d+|nct\d+|f718|w83\d+|motherboard|mainboard)/.test(text)) key = 'motherboard';
+    if (!key) continue;
+    const previous = best.get(key);
+    if (previous === undefined || reading.celsius > previous) best.set(key, reading.celsius);
+  }
+  return (['cpu', 'motherboard', 'disk', 'gpu'] as const)
+    .filter((key) => best.has(key))
+    .map((key) => ({ key, label: KEY_TEMPERATURE_LABELS[key], celsius: best.get(key) as number }));
+}
+
 interface BytePairText {
   used: string;
   total: string;
@@ -120,7 +157,6 @@ export function HostHealthDetails({ health, compact = false }: { health: HealthD
     label: '交换分区',
     value: swapSummary(health),
     mono: health.swapTotalBytes !== null && health.swapTotalBytes !== undefined,
-    compact: true,
   });
 
   const disks = Array.isArray(health.disks) ? health.disks : [];
@@ -130,7 +166,6 @@ export function HostHealthDetails({ health, compact = false }: { health: HealthD
         label: `磁盘 ${disk.path || '分区'}`,
         value: diskSummary(disk),
         mono: true,
-        compact: true,
       });
     });
   } else {
@@ -140,31 +175,26 @@ export function HostHealthDetails({ health, compact = false }: { health: HealthD
       value: typeof legacyDisk === 'number' && Number.isFinite(legacyDisk)
         ? `根分区使用率 ${legacyDisk.toFixed(0)}%（分区明细${UNKNOWN_TEXT}）`
         : UNKNOWN_TEXT,
-      compact: true,
     });
   }
 
-  const temperatures = Array.isArray(health.temperatures) ? health.temperatures : [];
-  if (temperatures.length > 0) {
-    const sorted = [...temperatures].sort((a, b) => b.celsius - a.celsius);
-    const shown = compact ? sorted.slice(0, 2) : sorted.slice(0, 4);
-    const text = shown
-      .map((sensor) => `${sensor.label || sensor.chip || sensor.source || '传感器'} ${sensor.celsius.toFixed(1)}°C`)
-      .join(' · ');
-    rows.push({
-      label: '温度传感器',
-      value: `${text}${sorted.length > shown.length ? ` · 另 ${sorted.length - shown.length} 个` : ''}`,
-      compact: true,
-    });
+  const keyTemps = keyTemperatures(health);
+  if (keyTemps.length > 0) {
+    for (const sensor of keyTemps) {
+      rows.push({
+        label: `${sensor.label}温度`,
+        value: `${sensor.celsius.toFixed(1)} °C`,
+        mono: true,
+        compact: true,
+      });
+    }
   } else {
     const legacyTemperature = health.temperature;
-    rows.push({
-      label: '温度传感器',
-      value: typeof legacyTemperature === 'number' && Number.isFinite(legacyTemperature)
-        ? `${legacyTemperature.toFixed(1)} °C`
-        : UNKNOWN_TEXT,
-      compact: true,
-    });
+    if (typeof legacyTemperature === 'number' && Number.isFinite(legacyTemperature)) {
+      rows.push({ label: '温度', value: `${legacyTemperature.toFixed(1)} °C`, mono: true, compact: true });
+    } else if (!compact) {
+      rows.push({ label: '温度', value: UNKNOWN_TEXT });
+    }
   }
 
   const loadValues = Array.isArray(health.load) ? health.load.slice(0, 3) : null;
@@ -180,17 +210,16 @@ export function HostHealthDetails({ health, compact = false }: { health: HealthD
   // Unavailable EDAC is expected on hardware without a controller: keep the
   // full (system page) row as "未知", but do not add a noise row to the compact overview.
   const edacKnown = health.edac !== null && health.edac !== undefined;
-  if (!compact || edacKnown) {
+  if (!compact) {
     rows.push({
       label: '内存纠错（EDAC）',
       value: edacSummary(health.edac),
       mono: edacKnown,
-      compact: true,
     });
   }
   const edacControllers = edacControllerSummary(health.edac);
-  if (edacControllers) {
-    rows.push({ label: 'EDAC 控制器', value: edacControllers, mono: true, compact: true });
+  if (!compact && edacControllers) {
+    rows.push({ label: 'EDAC 控制器', value: edacControllers, mono: true });
   }
 
   rows.push({

@@ -1740,82 +1740,84 @@ func prepareTypedChange(ctx *PrepareContext, typ string, payload json.RawMessage
 		return finish(action, "修改接口 "+iface.Name+" 描述", summary+" · "+notice, risk)
 
 	case ActClientBlock:
-		if ctx.Mode == ModeLive {
-			return nil, NewAppError(400, "LIVE_UNSUPPORTED", "实时模式的终端隔离需要先接入终端识别数据源。")
-		}
 		clientID, err := decodeClientIDPayload(payload)
 		if err != nil {
 			return nil, err
 		}
-		var client *ClientDevice
-		for i := range ctx.Clients {
-			if ctx.Clients[i].ID == clientID {
-				client = &ctx.Clients[i]
-				break
-			}
-		}
+		client := findClientByID(ctx, clientID)
 		if client == nil {
 			return nil, NewAppError(404, "NOT_FOUND", "未找到该终端。")
 		}
-		forward := ctx.Firewall[ChainForward]
-		if forward != nil {
-			for i := range forward.Rules {
-				rule := &forward.Rules[i]
-				if strDeref(rule.ManagedBy) == "client" && strDeref(rule.ClientID) == client.ID && rule.Enabled {
-					return nil, Errorf(409, "ALREADY_BLOCKED", "该终端已处于隔离状态（规则 #%d）。", rule.ID)
-				}
-			}
+		target, err := parseClientBlockTarget(client.IP)
+		if err != nil {
+			return nil, err
+		}
+		if err := validateClientBlockTarget(ctx, target); err != nil {
+			return nil, err
+		}
+		if _, existing, blocked := clientManagedRules(ctx.Firewall, client.ID); blocked {
+			return nil, Errorf(409, "ALREADY_BLOCKED", "该终端已处于隔离状态（规则 #%d）。", existing.ID)
+		}
+		family := FirewallFamilyIPv4
+		if target.Is6() {
+			family = FirewallFamilyIPv6
 		}
 		var forwardRules []FirewallRule
-		if forward != nil {
-			forwardRules = forward.Rules
+		if forward := ctx.Firewall[ChainForward]; forward != nil {
+			if family == FirewallFamilyIPv6 {
+				if forward.IPv6 == nil {
+					return nil, NewAppError(409, "IPV6_UNSUPPORTED", "当前环境不支持 IPv6 防火墙写入。")
+				}
+				forwardRules = forward.IPv6.Rules
+			} else {
+				forwardRules = forward.Rules
+			}
+		} else if family == FirewallFamilyIPv6 {
+			return nil, NewAppError(409, "IPV6_UNSUPPORTED", "当前环境不支持 IPv6 防火墙写入。")
 		}
-		id, err := nextRuleID(forwardRules, ctx.Reserved.firewall(ChainForward))
+		id, err := nextRuleID(forwardRules, ctx.Reserved.firewallForFamily(ChainForward, family))
 		if err != nil {
 			return nil, err
 		}
 		description := truncateRunes("隔离终端 · "+client.Name, 80)
 		rule := makeRule(ruleFields{
-			Description: description, Action: "drop", Source: Ptr(client.IP), Log: true,
+			Family: family, Description: description, Action: "drop", Source: Ptr(target.String()), Log: true,
 			ManagedBy: Ptr("client"), ClientID: Ptr(client.ID), ID: id, Now: now,
 		})
 		rule.Chain = ChainForward
 		action := NewAction(ActClientBlock, ClientBlockPayload{ClientID: client.ID, Rule: rule})
-		return finish(action, "隔离终端 "+client.Name, "在转发链丢弃来自 "+client.IP+" 的全部流量", "medium")
+		summary := "在转发链丢弃来自 " + target.String() + " 的全部流量"
+		if family == FirewallFamilyIPv6 {
+			summary = "在 IPv6 转发链丢弃来自 " + target.String() + " 的全部流量"
+		}
+		return finish(action, "隔离终端 "+client.Name, summary, "medium")
 
 	case ActClientUnblock:
-		if ctx.Mode == ModeLive {
-			return nil, NewAppError(400, "LIVE_UNSUPPORTED", "实时模式的终端隔离需要先接入终端识别数据源。")
-		}
 		clientID, err := decodeClientIDPayload(payload)
 		if err != nil {
 			return nil, err
 		}
-		var client *ClientDevice
-		for i := range ctx.Clients {
-			if ctx.Clients[i].ID == clientID {
-				client = &ctx.Clients[i]
-				break
-			}
-		}
+		client := findClientByID(ctx, clientID)
 		if client == nil {
 			return nil, NewAppError(404, "NOT_FOUND", "未找到该终端。")
 		}
-		var rule *FirewallRule
-		if forward := ctx.Firewall[ChainForward]; forward != nil {
-			for i := range forward.Rules {
-				candidate := &forward.Rules[i]
-				if strDeref(candidate.ManagedBy) == "client" && strDeref(candidate.ClientID) == client.ID && candidate.Enabled {
-					rule = candidate
-					break
-				}
-			}
-		}
-		if rule == nil {
+		refs, firstEnabled, blocked := clientManagedRules(ctx.Firewall, client.ID)
+		if !blocked {
 			return nil, NewAppError(409, "NOT_BLOCKED", "该终端当前没有被隔离。")
 		}
-		action := NewAction(ActClientUnblock, ClientUnblockPayload{ClientID: client.ID, RuleID: rule.ID})
-		return finish(action, "解除终端隔离 "+client.Name, fmt.Sprintf("移除转发链隔离规则 #%d", rule.ID), "low")
+		legacyRuleID := 0
+		for _, ref := range refs {
+			if ref.Family == FirewallFamilyIPv4 && ref.Chain == ChainForward {
+				legacyRuleID = ref.ID
+				break
+			}
+		}
+		action := NewAction(ActClientUnblock, ClientUnblockPayload{ClientID: client.ID, RuleID: legacyRuleID, Rules: refs})
+		summary := fmt.Sprintf("移除转发链隔离规则 #%d", firstEnabled.ID)
+		if len(refs) != 1 || firstEnabled.Family != FirewallFamilyIPv4 || firstEnabled.Chain != ChainForward {
+			summary = fmt.Sprintf("移除 %d 条终端托管规则", len(refs))
+		}
+		return finish(action, "解除终端隔离 "+client.Name, summary, "low")
 
 	case ActSecurityBlockSource:
 		d, err := decodeStrict[struct {
@@ -1944,90 +1946,16 @@ func prepareTypedChange(ctx *PrepareContext, typ string, payload json.RawMessage
 		return finish(action, "解除封禁 "+ip, fmt.Sprintf("移除 %d 条关联封禁规则", len(rules)), "medium")
 
 	case ActDhcpReservationAdd:
-		d, err := decodeStrict[struct {
-			Hostname    string `json:"hostname"`
-			IP          string `json:"ip"`
-			Mac         string `json:"mac"`
-			NetworkName string `json:"networkName"`
-			Subnet      string `json:"subnet"`
-		}](payload)
+		d, err := decodeStrict[reservationDraft](payload)
 		if err != nil {
 			return nil, err
 		}
 		if err := requireKeys(payload, "hostname", "ip", "mac", "networkName", "subnet"); err != nil {
 			return nil, err
 		}
-		d.Hostname = strings.TrimSpace(d.Hostname)
-		d.IP = strings.TrimSpace(d.IP)
-		d.Mac = strings.TrimSpace(d.Mac)
-		d.NetworkName = strings.TrimSpace(d.NetworkName)
-		d.Subnet = strings.TrimSpace(d.Subnet)
-		if d.Hostname == "" {
-			return nil, validationError("请输入主机名")
-		}
-		if runeLen(d.Hostname) > 32 {
-			return nil, validationError("主机名不能超过 32 个字符")
-		}
-		if !dhcpHostnamePattern.MatchString(d.Hostname) {
-			return nil, validationError("主机名只能包含字母、数字和连字符")
-		}
-		if d.IP == "" {
-			return nil, validationError("请输入 IP 地址")
-		}
-		if d.Mac == "" {
-			return nil, validationError("请输入 MAC 地址")
-		}
-		if d.NetworkName == "" || runeLen(d.NetworkName) > 64 {
-			return nil, validationError("输入参数无效：networkName。")
-		}
-		if d.Subnet == "" || runeLen(d.Subnet) > 32 {
-			return nil, validationError("输入参数无效：subnet。")
-		}
-		if !isValidIpv4(d.IP) {
-			return nil, validationError("IP 地址格式无效。")
-		}
-		mac, ok := normalizeMac(d.Mac)
-		if !ok {
-			return nil, validationError("MAC 地址格式无效（示例：A8:60:B6:1C:4E:21）。")
-		}
-		var pool *DhcpPool
-		for i := range ctx.DHCP.Pools {
-			p := &ctx.DHCP.Pools[i]
-			if p.NetworkName == d.NetworkName && p.Subnet == d.Subnet {
-				pool = p
-				break
-			}
-		}
-		if pool == nil {
-			return nil, validationError("所选 DHCP 地址池不存在。")
-		}
-		parsed, valid := parseIpv4Cidr(pool.Subnet)
-		if !valid {
-			return nil, validationError("所选 DHCP 地址池不存在。")
-		}
-		if !ipv4InCidr(d.IP, pool.Subnet) || d.IP == pool.Gateway ||
-			d.IP == intToIpv4(parsed.network) || d.IP == intToIpv4(parsed.broadcast) {
-			return nil, validationError("IP 地址必须是 %s 内可分配的主机地址，且不能是网关。", pool.Subnet)
-		}
-		for _, item := range ctx.DHCP.Reservations {
-			if item.IP == d.IP {
-				return nil, Errorf(409, "IP_RESERVED", "%s 已被其他静态分配占用。", d.IP)
-			}
-		}
-		for _, item := range ctx.DHCP.Reservations {
-			if item.Mac == mac {
-				return nil, Errorf(409, "MAC_RESERVED", "MAC 地址 %s 已存在静态分配。", mac)
-			}
-		}
-		for _, item := range ctx.DHCP.Reservations {
-			if strings.EqualFold(item.ID, d.Hostname) || strings.EqualFold(item.Hostname, d.Hostname) {
-				return nil, Errorf(409, "HOSTNAME_RESERVED", "主机名 %s 已存在静态分配，请使用其他名称。", d.Hostname)
-			}
-		}
-		for _, lease := range ctx.DHCP.Leases {
-			if lease.IP == d.IP && lease.Status == "active" && lease.Mac != mac {
-				return nil, Errorf(409, "LEASE_CONFLICT", "%s 当前正被 %s 使用，请先释放或选择其他地址。", d.IP, lease.Hostname)
-			}
+		pool, mac, err := validateReservationDraft(ctx, &d, "")
+		if err != nil {
+			return nil, err
 		}
 		id := "res-" + randomUUID()[:8]
 		if ctx.Mode == ModeLive {
@@ -2036,6 +1964,51 @@ func prepareTypedChange(ctx *PrepareContext, typ string, payload json.RawMessage
 		reservation := DhcpReservation{ID: id, Hostname: d.Hostname, IP: d.IP, Mac: mac, NetworkName: pool.NetworkName, Subnet: pool.Subnet, CreatedAt: Ptr(now)}
 		action := NewAction(ActDhcpReservationAdd, DhcpReservationPayload{Reservation: reservation})
 		return finish(action, "添加静态地址分配 "+reservation.Hostname, fmt.Sprintf("%s · %s · %s", reservation.IP, reservation.Mac, pool.NetworkName), "low")
+
+	case ActDhcpReservationUpdate:
+		draft, err := decodeStrict[reservationUpdateDraft](payload)
+		if err != nil {
+			return nil, err
+		}
+		if err := requireKeys(payload, "id", "hostname", "ip", "mac", "networkName", "subnet"); err != nil {
+			return nil, err
+		}
+		draft.ID = strings.TrimSpace(draft.ID)
+		if draft.ID == "" || runeLen(draft.ID) > 80 {
+			return nil, validationError("输入参数无效：id。")
+		}
+		var existing *DhcpReservation
+		for i := range ctx.DHCP.Reservations {
+			if ctx.DHCP.Reservations[i].ID == draft.ID {
+				existing = &ctx.DHCP.Reservations[i]
+				break
+			}
+		}
+		if existing == nil {
+			return nil, NewAppError(404, "NOT_FOUND", "未找到该静态地址分配。")
+		}
+		d := reservationDraft{
+			Hostname: draft.Hostname, IP: draft.IP, Mac: draft.Mac,
+			NetworkName: draft.NetworkName, Subnet: draft.Subnet,
+		}
+		pool, mac, err := validateReservationDraft(ctx, &d, existing.ID)
+		if err != nil {
+			return nil, err
+		}
+		id := existing.ID
+		if ctx.Mode == ModeLive {
+			id = d.Hostname
+		}
+		updated := DhcpReservation{
+			ID: id, Hostname: d.Hostname, IP: d.IP, Mac: mac,
+			NetworkName: pool.NetworkName, Subnet: pool.Subnet, CreatedAt: existing.CreatedAt,
+		}
+		if updated.ID == existing.ID && updated.Hostname == existing.Hostname && updated.IP == existing.IP &&
+			updated.Mac == existing.Mac && updated.NetworkName == existing.NetworkName && updated.Subnet == existing.Subnet {
+			return nil, Errorf(409, "NO_CHANGE", "静态地址分配没有变化。")
+		}
+		action := NewAction(ActDhcpReservationUpdate, DhcpReservationUpdatePayload{Reservation: updated, Previous: *existing})
+		return finish(action, "更新静态地址分配 "+updated.Hostname, fmt.Sprintf("%s · %s · %s", updated.IP, updated.Mac, pool.NetworkName), "medium")
 
 	case ActDhcpReservationDel:
 		if err := requireKeys(payload, "id"); err != nil {
@@ -2589,6 +2562,109 @@ func strictFieldsWithOptional(raw json.RawMessage, optional []string, required .
 		}
 	}
 	return nil
+}
+
+type reservationDraft struct {
+	Hostname    string `json:"hostname"`
+	IP          string `json:"ip"`
+	Mac         string `json:"mac"`
+	NetworkName string `json:"networkName"`
+	Subnet      string `json:"subnet"`
+}
+
+type reservationUpdateDraft struct {
+	ID string `json:"id"`
+	reservationDraft
+}
+
+func validateReservationDraft(ctx *PrepareContext, d *reservationDraft, excludeID string) (*DhcpPool, string, error) {
+	d.Hostname = strings.TrimSpace(d.Hostname)
+	d.IP = strings.TrimSpace(d.IP)
+	d.Mac = strings.TrimSpace(d.Mac)
+	d.NetworkName = strings.TrimSpace(d.NetworkName)
+	d.Subnet = strings.TrimSpace(d.Subnet)
+	if d.Hostname == "" {
+		return nil, "", validationError("请输入主机名")
+	}
+	if runeLen(d.Hostname) > 32 {
+		return nil, "", validationError("主机名不能超过 32 个字符")
+	}
+	if !dhcpHostnamePattern.MatchString(d.Hostname) {
+		return nil, "", validationError("主机名只能包含字母、数字和连字符")
+	}
+	if d.IP == "" {
+		return nil, "", validationError("请输入 IP 地址")
+	}
+	if d.Mac == "" {
+		return nil, "", validationError("请输入 MAC 地址")
+	}
+	if d.NetworkName == "" || runeLen(d.NetworkName) > 64 {
+		return nil, "", validationError("输入参数无效：networkName。")
+	}
+	if d.Subnet == "" || runeLen(d.Subnet) > 32 {
+		return nil, "", validationError("输入参数无效：subnet。")
+	}
+	if !isValidIpv4(d.IP) {
+		return nil, "", validationError("IP 地址格式无效。")
+	}
+	mac, ok := normalizeMac(d.Mac)
+	if !ok {
+		return nil, "", validationError("MAC 地址格式无效（示例：A8:60:B6:1C:4E:21）。")
+	}
+	var pool *DhcpPool
+	for i := range ctx.DHCP.Pools {
+		p := &ctx.DHCP.Pools[i]
+		if p.NetworkName == d.NetworkName && p.Subnet == d.Subnet {
+			pool = p
+			break
+		}
+	}
+	if pool == nil {
+		return nil, "", validationError("所选 DHCP 地址池不存在。")
+	}
+	parsed, valid := parseIpv4Cidr(pool.Subnet)
+	if !valid {
+		return nil, "", validationError("所选 DHCP 地址池不存在。")
+	}
+	if !ipv4InCidr(d.IP, pool.Subnet) || d.IP == pool.Gateway ||
+		d.IP == intToIpv4(parsed.network) || d.IP == intToIpv4(parsed.broadcast) {
+		return nil, "", validationError("IP 地址必须是 %s 内可分配的主机地址，且不能是网关。", pool.Subnet)
+	}
+	for _, item := range ctx.DHCP.Reservations {
+		if excludeID != "" && item.ID == excludeID {
+			continue
+		}
+		if item.IP == d.IP {
+			return nil, "", Errorf(409, "IP_RESERVED", "%s 已被其他静态分配占用。", d.IP)
+		}
+	}
+	for _, item := range ctx.DHCP.Reservations {
+		if excludeID != "" && item.ID == excludeID {
+			continue
+		}
+		itemMac, valid := normalizeMac(item.Mac)
+		if valid && itemMac == mac {
+			return nil, "", Errorf(409, "MAC_RESERVED", "MAC 地址 %s 已存在静态分配。", mac)
+		}
+	}
+	for _, item := range ctx.DHCP.Reservations {
+		if excludeID != "" && item.ID == excludeID {
+			continue
+		}
+		if strings.EqualFold(item.ID, d.Hostname) || strings.EqualFold(item.Hostname, d.Hostname) {
+			return nil, "", Errorf(409, "HOSTNAME_RESERVED", "主机名 %s 已存在静态分配，请使用其他名称。", d.Hostname)
+		}
+	}
+	for _, lease := range ctx.DHCP.Leases {
+		if lease.IP != d.IP || lease.Status != "active" {
+			continue
+		}
+		leaseMac, valid := normalizeMac(lease.Mac)
+		if !valid || leaseMac != mac {
+			return nil, "", Errorf(409, "LEASE_CONFLICT", "%s 当前正被 %s 使用，请先释放或选择其他地址。", d.IP, lease.Hostname)
+		}
+	}
+	return pool, mac, nil
 }
 
 func validateRouteDraft(d *routeDraft) error {

@@ -34,6 +34,10 @@ type Request struct {
 	Name   string `json:"name,omitempty"`
 	Offset int64  `json:"offset,omitempty"`
 	Length int    `json:"length,omitempty"`
+	// BackupWebDAV is an optional, strictly validated per-run upload target
+	// accepted only by backup-run. It travels solely over the peer-credentialed
+	// Unix socket, is never persisted by guardd, and is discarded after the run.
+	BackupWebDAV *backup.WebDAVConfig `json:"backupWebdav,omitempty"`
 }
 
 type RestartInfo struct {

@@ -568,14 +568,7 @@ func (s *DemoService) Nat(ctx context.Context) (*NatData, error) {
 func (s *DemoService) Clients(ctx context.Context) (*ClientData, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	quarantined := make([]string, 0)
-	if forward := s.state.Firewall[changes.ChainForward]; forward != nil {
-		for _, rule := range forward.Rules {
-			if rule.Enabled && derefStr(rule.ManagedBy) == "client" && rule.ClientID != nil && *rule.ClientID != "" {
-				quarantined = append(quarantined, *rule.ClientID)
-			}
-		}
-	}
+	quarantined := quarantinedClientIDs(s.state.Firewall)
 	clients := make([]ClientDevice, 0, len(s.state.Clients))
 	for _, client := range cloneJSON(s.state.Clients) {
 		clients = append(clients, demoClient(client))
@@ -970,6 +963,14 @@ func applyDemoAction(state *DemoState, action changes.Action) error {
 		if cs == nil {
 			return changes.Errorf(409, "RULE_MISSING", "目标规则链不存在，配置可能已被其他管理员修改。")
 		}
+		if action.Type == changes.ActClientBlock && rule.Family == changes.FirewallFamilyIPv6 {
+			if cs.IPv6 == nil {
+				return changes.Errorf(409, "IPV6_UNSUPPORTED", "当前环境不支持 IPv6 防火墙写入。")
+			}
+			cs.IPv6.Rules = append(cs.IPv6.Rules, cloneJSON(rule.FirewallRule))
+			sort.SliceStable(cs.IPv6.Rules, func(i, j int) bool { return cs.IPv6.Rules[i].ID < cs.IPv6.Rules[j].ID })
+			break
+		}
 		cs.Rules = append(cs.Rules, cloneJSON(rule.FirewallRule))
 		sort.SliceStable(cs.Rules, func(i, j int) bool { return cs.Rules[i].ID < cs.Rules[j].ID })
 	case changes.ActFirewallRuleEdit:
@@ -1043,29 +1044,43 @@ func applyDemoAction(state *DemoState, action changes.Action) error {
 		}
 		return changes.NewAppError(409, "RULE_MISSING", "目标规则已不存在，配置可能已被其他管理员修改。")
 	case changes.ActFirewallRuleDelete, changes.ActClientUnblock:
-		chain := ""
-		id := 0
+		refs := []changes.ClientRuleRef{}
 		if action.Type == changes.ActFirewallRuleDelete {
 			var p changes.FirewallRuleDeletePayload
 			if err := action.Decode(&p); err != nil {
 				return err
 			}
-			chain, id = p.Chain, p.ID
+			refs = append(refs, changes.ClientRuleRef{Chain: p.Chain, ID: p.ID, Family: changes.FirewallFamilyIPv4})
 		} else {
 			var p changes.ClientUnblockPayload
 			if err := action.Decode(&p); err != nil {
 				return err
 			}
-			chain, id = changes.ChainForward, p.RuleID
+			if len(p.Rules) > 0 {
+				refs = append(refs, p.Rules...)
+			} else if p.RuleID > 0 {
+				refs = append(refs, changes.ClientRuleRef{Chain: changes.ChainForward, ID: p.RuleID, Family: changes.FirewallFamilyIPv4})
+			}
 		}
-		if cs := state.Firewall[chain]; cs != nil {
-			filtered := make([]changes.FirewallRule, 0, len(cs.Rules))
-			for _, rule := range cs.Rules {
-				if rule.ID != id {
+		for _, ref := range refs {
+			cs := state.Firewall[ref.Chain]
+			if cs == nil {
+				continue
+			}
+			target := &cs.Rules
+			if ref.Family == changes.FirewallFamilyIPv6 {
+				if cs.IPv6 == nil {
+					continue
+				}
+				target = &cs.IPv6.Rules
+			}
+			filtered := make([]changes.FirewallRule, 0, len(*target))
+			for _, rule := range *target {
+				if rule.ID != ref.ID {
 					filtered = append(filtered, rule)
 				}
 			}
-			cs.Rules = filtered
+			*target = filtered
 		}
 	case changes.ActNatRuleAdd:
 		var p changes.NatRulePayload
@@ -1178,6 +1193,30 @@ func applyDemoAction(state *DemoState, action changes.Action) error {
 		}
 		state.Dhcp.Reservations = append(state.Dhcp.Reservations, cloneJSON(p.Reservation))
 		for i := range state.Dhcp.Leases {
+			if state.Dhcp.Leases[i].IP == p.Reservation.IP {
+				state.Dhcp.Leases[i].IsStatic = true
+			}
+		}
+	case changes.ActDhcpReservationUpdate:
+		var p changes.DhcpReservationUpdatePayload
+		if err := action.Decode(&p); err != nil {
+			return err
+		}
+		replaced := false
+		for i := range state.Dhcp.Reservations {
+			if state.Dhcp.Reservations[i].ID == p.Previous.ID {
+				state.Dhcp.Reservations[i] = cloneJSON(p.Reservation)
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			return changes.NewAppError(409, "RESERVATION_MISSING", "目标静态分配已不存在，配置可能已被其他管理员修改。")
+		}
+		for i := range state.Dhcp.Leases {
+			if state.Dhcp.Leases[i].IP == p.Previous.IP && p.Previous.IP != p.Reservation.IP {
+				state.Dhcp.Leases[i].IsStatic = false
+			}
 			if state.Dhcp.Leases[i].IP == p.Reservation.IP {
 				state.Dhcp.Leases[i].IsStatic = true
 			}

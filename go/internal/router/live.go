@@ -511,9 +511,9 @@ func (s *LiveService) System(ctx context.Context) (*SystemData, error) {
 	} else if s.httpIngest {
 		collectorStatus, collectorDetail = "running", "HTTP 流记录接入已启用"
 	}
-	notice := "健康指标为只读采集；缺少的读数显示为未知（null），服务状态未知时标记为 unknown。"
+	notices := []string{}
 	if !haveFacts {
-		notice = "未读取到本机运行态；健康读数显示为未知（null），服务状态为 unknown。"
+		notices = append(notices, "本机运行态不可用。")
 	}
 	confirmSeconds, _ := changes.ConfirmWindow(changes.ModeLive, s.confirmSeconds)
 	return &SystemData{
@@ -531,7 +531,7 @@ func (s *LiveService) System(ctx context.Context) (*SystemData, error) {
 			FlowRecords: flowCount, AuditLogs: auditLogs, RetentionDays: settings.RetentionDays,
 			NetflowPort: s.netflowPort, HTTPIngestEnabled: s.httpIngest, ConfirmSeconds: confirmSeconds, APIEndpoint: apiEndpoint,
 		},
-		Notices: []string{notice},
+		Notices: notices,
 	}, nil
 }
 
@@ -605,6 +605,12 @@ func (s *LiveService) PrepareChange(ctx context.Context, input json.RawMessage) 
 	dhcp := parseDhcp(config)
 	configuredInterfaces := parseInterfaces(config)
 	snapshot, haveFacts, rates := s.obs.observe(ctx)
+	leaseObs := observeLeases(snapshot, haveFacts)
+	endpoints := mergeEndpoints(leaseObs, snapshot, haveFacts)
+	clients := make([]changes.ClientDevice, 0, len(endpoints))
+	for i := range endpoints {
+		clients = append(clients, endpoints[i].ClientDevice)
+	}
 	mergedInterfaces := mergeInterfaces(configuredInterfaces, snapshot, haveFacts, rates)
 	// Include observed runtime addresses in the write-time address set so a new
 	// virtual address cannot collide with a DHCP/SLAAC address that is absent
@@ -637,10 +643,14 @@ func (s *LiveService) PrepareChange(ctx context.Context, input json.RawMessage) 
 		FirewallAliases: parseFirewallAliases(config),
 		NatRules:        natRules,
 		Routes:          parseRoutes(config),
-		Clients:         []changes.ClientDevice{},
-		DHCP:            changes.PrepareDHCP{Pools: dhcp.Pools, Leases: []changes.DhcpLease{}, Reservations: dhcp.Reservations},
-		WireGuard:       parseWireGuard(config, changes.ModeLive),
-		Reserved:        reservedIDsFromConfig(config),
+		Clients:         clients,
+		DHCP: changes.PrepareDHCP{
+			Pools:        dhcp.Pools,
+			Leases:       dhcpLeasesFromFacts(leaseObs.active, dhcp.Pools, dhcp.Reservations),
+			Reservations: dhcp.Reservations,
+		},
+		WireGuard: parseWireGuard(config, changes.ModeLive),
+		Reserved:  reservedIDsFromConfig(config),
 	}
 	for _, session := range parsePppoeSessions(config) {
 		prepareCtx.PPPoeSessions = append(prepareCtx.PPPoeSessions, changes.PPPoeSessionSettings{Name: session.Name, Description: session.Description, Enabled: session.Enabled, MTU: session.MTU, MRU: session.MRU})

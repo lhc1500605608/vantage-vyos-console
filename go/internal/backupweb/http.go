@@ -2,6 +2,7 @@ package backupweb
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
@@ -9,9 +10,17 @@ import (
 	"strconv"
 	"strings"
 
+	"vantage/internal/auth"
 	"vantage/internal/backup"
+	"vantage/internal/backupconfig"
 	"vantage/internal/httpapi"
 	"vantage/internal/model"
+)
+
+const (
+	webDAVCodeEncryptionUnavailable  = "WEBDAV_ENCRYPTION_UNAVAILABLE"
+	webDAVCodeCredentialsUnavailable = "WEBDAV_CREDENTIALS_UNAVAILABLE"
+	webDAVCodeConfigUnavailable      = "WEBDAV_CONFIG_UNAVAILABLE"
 )
 
 // StatusResponse is the JSON body of GET /api/backups/status. It embeds the
@@ -28,13 +37,33 @@ type Module struct {
 	client *Client
 	ctx    context.Context
 	cancel context.CancelFunc
+	webdav *backupconfig.Service
 }
 
 // NewModule builds a backup module bound to guardd's API socket. An empty
 // socket leaves the routes registered but reports backups as unavailable.
+// Without a configuration store the WebDAV admin endpoints report unavailable
+// and runs keep guardd's environment-configured destination.
 func NewModule(socket string) *Module {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Module{client: NewClient(socket), ctx: ctx, cancel: cancel}
+}
+
+// NewModuleWithConfig builds a backup module with the encrypted WebDAV
+// configuration store. An absent VANTAGE_DATA_KEY leaves encryption
+// unavailable (the routes still report it); an invalid key fails startup.
+func NewModuleWithConfig(socket string, db *sql.DB, rawDataKey string) (*Module, error) {
+	key, err := auth.ParseDataKey(rawDataKey)
+	if err != nil {
+		return nil, err
+	}
+	configSvc, err := backupconfig.New(db, key)
+	if err != nil {
+		return nil, err
+	}
+	module := NewModule(socket)
+	module.webdav = configSvc
+	return module, nil
 }
 
 // Client exposes the configured IPC client (used by tests).
@@ -70,6 +99,9 @@ func (m *Module) Register(srv *httpapi.Server) error {
 	mux.Handle("POST /api/backups/run", admin(m.handleRun(srv)))
 	mux.Handle("POST /api/backups/verify", admin(m.handleVerify(srv)))
 	mux.Handle("GET /api/backups/download/{name}", admin(m.handleDownload(srv)))
+	mux.Handle("GET /api/backups/webdav", admin(m.handleWebDAVGet()))
+	mux.Handle("PUT /api/backups/webdav", admin(m.handleWebDAVPut(srv)))
+	mux.Handle("DELETE /api/backups/webdav", admin(m.handleWebDAVDelete(srv)))
 	return nil
 }
 
@@ -122,7 +154,41 @@ func (m *Module) handleStatus() http.HandlerFunc {
 		}
 		resp := StatusResponse{Reachable: true, Supported: true, Available: status.Configured}
 		resp.Status = *status
+		m.overlayWebDAVStatus(&resp)
 		httpapi.WriteJSON(w, http.StatusOK, resp)
+	}
+}
+
+func (m *Module) overlayWebDAVStatus(resp *StatusResponse) {
+	if m == nil || m.webdav == nil || resp == nil {
+		return
+	}
+	target, _, err := m.webdav.Target()
+	if err != nil {
+		code, notice := webDAVCodeConfigUnavailable, "WebDAV 配置读取失败，本地备份不受影响。"
+		switch {
+		case errors.Is(err, backupconfig.ErrEncryptionUnavailable):
+			code, notice = webDAVCodeEncryptionUnavailable, "未配置 VANTAGE_DATA_KEY，无法读取 WebDAV 配置。"
+		case errors.Is(err, backupconfig.ErrCredentialsUnavailable):
+			code, notice = webDAVCodeCredentialsUnavailable, "WebDAV 凭据无法解密，请检查 VANTAGE_DATA_KEY 或重新保存配置。"
+		}
+		resp.WebDAV = backup.WebDAVStatus{Configured: true, Code: code, Notice: notice}
+		return
+	}
+	if target == nil {
+		return
+	}
+	redacted := target.Target()
+	resp.WebDAV = backup.WebDAVStatus{
+		Configured: true,
+		Target:     redacted,
+		Code:       backup.WebDAVCodeReady,
+		Notice:     "已启用，每次成功归档后上传。",
+	}
+	if resp.LastUpload != nil {
+		last := *resp.LastUpload
+		last.Target = redacted
+		resp.LastUpload = &last
 	}
 }
 
@@ -130,7 +196,18 @@ func (m *Module) handleRun(srv *httpapi.Server) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := m.requestContext(r)
 		defer cancel()
-		summary, cerr := m.client.Run(ctx)
+		var target *backup.WebDAVConfig
+		if m.webdav != nil {
+			resolved, _, err := m.webdav.Target()
+			if err != nil {
+				appErr := backupconfig.ErrorFor(err)
+				srv.AuditResult(r, "backups.run", "加密备份", "立即创建加密备份失败（"+auditCode(appErr.Code)+"）", "failure")
+				httpapi.WriteError(w, appErr)
+				return
+			}
+			target = resolved
+		}
+		summary, cerr := m.client.Run(ctx, target)
 		if cerr != nil {
 			srv.AuditResult(r, "backups.run", "加密备份", "立即创建加密备份失败（"+auditCode(cerr.Code)+"）", "failure")
 			httpapi.WriteError(w, httpErrorFor(cerr))
@@ -200,6 +277,77 @@ func (m *Module) handleDownload(srv *httpapi.Server) http.HandlerFunc {
 			return
 		}
 		srv.AuditResult(r, "backups.download", name, fmt.Sprintf("已下载加密备份密文 %s（%d 字节）", name, len(data)), "success")
+	}
+}
+
+func webDAVConfigUnavailable() *model.AppError {
+	return model.NewAppError(http.StatusServiceUnavailable, "WEBDAV_CONFIG_UNAVAILABLE", "WebDAV 配置存储不可用。")
+}
+
+func (m *Module) handleWebDAVGet() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if m.webdav == nil {
+			httpapi.WriteJSON(w, http.StatusOK, backupconfig.View{})
+			return
+		}
+		view, err := m.webdav.Get()
+		if err != nil {
+			httpapi.WriteError(w, backupconfig.ErrorFor(err))
+			return
+		}
+		httpapi.WriteJSON(w, http.StatusOK, view)
+	}
+}
+
+func (m *Module) handleWebDAVPut(srv *httpapi.Server) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var in backupconfig.Input
+		if err := httpapi.DecodeJSON(r, &in); err != nil {
+			srv.AuditResult(r, "backups.webdav.update", "WebDAV 上传配置", "保存 WebDAV 配置失败（INVALID_REQUEST）", "failure")
+			httpapi.WriteError(w, err)
+			return
+		}
+		if m.webdav == nil {
+			srv.AuditResult(r, "backups.webdav.update", "WebDAV 上传配置", "保存 WebDAV 配置失败（WEBDAV_CONFIG_UNAVAILABLE）", "failure")
+			httpapi.WriteError(w, webDAVConfigUnavailable())
+			return
+		}
+		view, err := m.webdav.Save(in)
+		if err != nil {
+			appErr := backupconfig.ErrorFor(err)
+			srv.AuditResult(r, "backups.webdav.update", "WebDAV 上传配置", "保存 WebDAV 配置失败（"+auditCode(appErr.Code)+"）", "failure")
+			httpapi.WriteError(w, appErr)
+			return
+		}
+		detail := "已保存 WebDAV 上传配置（已停用）"
+		if view.Enabled {
+			detail = "已保存 WebDAV 上传配置（已启用）"
+		}
+		srv.AuditResult(r, "backups.webdav.update", "WebDAV 上传配置", detail, "success")
+		httpapi.WriteJSON(w, http.StatusOK, view)
+	}
+}
+
+func (m *Module) handleWebDAVDelete(srv *httpapi.Server) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if m.webdav == nil {
+			srv.AuditResult(r, "backups.webdav.delete", "WebDAV 上传配置", "移除 WebDAV 配置失败（WEBDAV_CONFIG_UNAVAILABLE）", "failure")
+			httpapi.WriteError(w, webDAVConfigUnavailable())
+			return
+		}
+		if err := m.webdav.Delete(); err != nil {
+			appErr := backupconfig.ErrorFor(err)
+			srv.AuditResult(r, "backups.webdav.delete", "WebDAV 上传配置", "移除 WebDAV 配置失败（"+auditCode(appErr.Code)+"）", "failure")
+			httpapi.WriteError(w, appErr)
+			return
+		}
+		view, err := m.webdav.Get()
+		if err != nil {
+			httpapi.WriteError(w, backupconfig.ErrorFor(err))
+			return
+		}
+		srv.AuditResult(r, "backups.webdav.delete", "WebDAV 上传配置", "已移除 WebDAV 上传配置", "success")
+		httpapi.WriteJSON(w, http.StatusOK, view)
 	}
 }
 

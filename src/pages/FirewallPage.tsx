@@ -594,6 +594,8 @@ export function FirewallPage() {
     }
   };
 
+  const actionableNotices = (data?.notices ?? []).filter((notice) => /未展示|无效|锁定|无法|不支持|失败|不可用/.test(notice));
+
   return (
     <div className="page firewall-page">
       <PageHeader
@@ -622,7 +624,7 @@ export function FirewallPage() {
         }
       />
 
-      {data?.notices?.map((notice) => <Notice key={notice} tone="info">{notice}</Notice>)}
+      {actionableNotices.map((notice) => <Notice key={notice} tone="warning" compact>{notice}</Notice>)}
       {loading && !data && <LoadingState label="正在加载防火墙规则…" rows={5} />}
       {error && !data && <ErrorState message={error} onRetry={refetch} />}
 

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,7 +22,9 @@ import (
 	"testing"
 	"time"
 
+	"vantage/internal/auth"
 	"vantage/internal/backup"
+	"vantage/internal/backupconfig"
 	"vantage/internal/config"
 	"vantage/internal/guard"
 	"vantage/internal/httpapi"
@@ -119,6 +122,11 @@ type backupApp struct {
 
 func startBackupApp(t *testing.T, socket string) *backupApp {
 	t.Helper()
+	return startBackupAppWithKey(t, socket, "")
+}
+
+func startBackupAppWithKey(t *testing.T, socket, dataKey string) *backupApp {
+	t.Helper()
 	values := map[string]string{
 		"VYOS_MODE":            "demo",
 		"DATA_DIR":             t.TempDir(),
@@ -126,6 +134,7 @@ func startBackupApp(t *testing.T, socket string) *backupApp {
 		"DEMO_SEED_FLOWS":      "false",
 		"ALERT_GUARD_SOCKET":   "off",
 		"VANTAGE_GUARD_SOCKET": socket,
+		"VANTAGE_DATA_KEY":     dataKey,
 	}
 	cfg, err := config.LoadMap(values)
 	if err != nil {
@@ -135,7 +144,11 @@ func startBackupApp(t *testing.T, socket string) *backupApp {
 	if err != nil {
 		t.Fatalf("httpapi.Open: %v", err)
 	}
-	module := NewModule(cfg.BackupSocket)
+	module, err := NewModuleWithConfig(cfg.BackupSocket, server.Store.DB(), cfg.VantageDataKey)
+	if err != nil {
+		_ = server.Close()
+		t.Fatalf("backupweb.NewModuleWithConfig: %v", err)
+	}
 	if err := module.Register(server); err != nil {
 		module.Close()
 		_ = server.Close()
@@ -909,7 +922,9 @@ func TestGuardIPCRestrictedRequests(t *testing.T) {
 			t.Fatalf("request %s must be INVALID_REQUEST: %+v", line, resp)
 		}
 	}
-	// Parameter smuggling on otherwise valid ops.
+	// Parameter smuggling on otherwise valid ops, including the per-run
+	// WebDAV target which is accepted only by backup-run.
+	webdavTarget := `"backupWebdav":{"url":"https://dav.example.com/secret-path","username":"ipc-user-canary","password":"ipc-pass-canary"}`
 	for _, line := range []string{
 		`{"op":"backup-status","name":"` + webUntrackedName + `"}`,
 		`{"op":"backup-run","snapshot":"lkg-x.boot"}`,
@@ -917,10 +932,22 @@ func TestGuardIPCRestrictedRequests(t *testing.T) {
 		`{"op":"backup-download","name":"` + webUntrackedName + `","offset":0,"length":999999999}`,
 		`{"op":"backup-download","name":"` + webUntrackedName + `","offset":-1,"length":16}`,
 		`{"op":"backup-run","offset":3}`,
+		`{"op":"backup-status",` + webdavTarget + `}`,
+		`{"op":"backup-verify",` + webdavTarget + `}`,
+		`{"op":"backup-download","name":"` + webUntrackedName + `","offset":0,"length":16,` + webdavTarget + `}`,
+		`{"op":"backup-run","snapshot":"lkg-x.boot",` + webdavTarget + `}`,
+		`{"op":"backup-run","backupWebdav":{"url":"http://dav.example.com/secret-path","username":"ipc-user-canary","password":"ipc-pass-canary"}}`,
+		`{"op":"backup-run","backupWebdav":{"url":"https://dav.example.com/secret-path","username":"ipc-user-canary","password":"ipc-pass-canary","extra":"x"}}`,
+		`{"op":"backup-run","backupWebdav":{"url":"https://dav.example.com/secret-path","username":"ipc-user-canary","password":"ipc-pass-canary"},"path":"/etc/passwd"}`,
 	} {
 		resp := rawIPC(t, sock, line)
 		if resp.OK || resp.Code != "INVALID_REQUEST" {
 			t.Fatalf("request %s must be INVALID_REQUEST: %+v", line, resp)
+		}
+		for _, secret := range []string{"ipc-user-canary", "ipc-pass-canary", "secret-path"} {
+			if strings.Contains(resp.Error, secret) {
+				t.Fatalf("IPC rejection for %s leaked %q: %+v", line, secret, resp)
+			}
 		}
 	}
 	// Traversal/non-managed names never reach the filesystem.
@@ -1126,5 +1153,514 @@ func TestClientDownloadDetectsTampering(t *testing.T) {
 	// Malformed name is rejected before any IPC call.
 	if got, cerr := NewClient("Z:\\does-not-exist.sock").Download(context.Background(), "../secret.vngbak"); cerr == nil || cerr.Code != "INVALID_NAME" || got != nil {
 		t.Fatalf("invalid name: got=%d err=%+v, want INVALID_NAME", len(got), cerr)
+	}
+}
+
+const webTestDataKey = "4242424242424242424242424242424242424242424242424242424242424242"
+
+type webDAVTestCapture struct {
+	mu    sync.Mutex
+	auths []string
+	paths []string
+}
+
+func newWebDAVTestServer(t *testing.T) (*httptest.Server, *webDAVTestCapture) {
+	t.Helper()
+	capture := &webDAVTestCapture{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		capture.mu.Lock()
+		capture.auths = append(capture.auths, r.Header.Get("Authorization"))
+		capture.paths = append(capture.paths, r.URL.Path)
+		capture.mu.Unlock()
+		w.WriteHeader(http.StatusCreated)
+	}))
+	t.Cleanup(server.Close)
+	return server, capture
+}
+
+func (c *webDAVTestCapture) snapshot() ([]string, []string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.auths...), append([]string(nil), c.paths...)
+}
+
+func basicAuthForTest(user, pass string) string {
+	return "Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+pass))
+}
+
+func webDAVConfigBody(enabled bool, url, username, password string, clear bool) string {
+	payload := map[string]any{
+		"enabled":  enabled,
+		"url":      url,
+		"username": username,
+		"password": password,
+	}
+	if clear {
+		payload["clearUsername"] = true
+		payload["clearPassword"] = true
+	}
+	raw, _ := json.Marshal(payload)
+	return string(raw)
+}
+
+func assertNoSecrets(t *testing.T, label string, raw []byte, secrets ...string) {
+	t.Helper()
+	for _, secret := range secrets {
+		if secret != "" && strings.Contains(string(raw), secret) {
+			t.Fatalf("%s leaked %q: %s", label, secret, raw)
+		}
+	}
+}
+
+func TestBackupWebAdminWebDAVConfigCRUDAccessAndEncryption(t *testing.T) {
+	store := newGuardStore(t)
+	svc := newWebBackupService(t, store, filepath.Join(t.TempDir(), "backups"), 2, webTestPassphrase)
+	app := startBackupAppWithKey(t, startBackupGuardd(t, svc), webTestDataKey)
+	admin := app.login(t, "admin", "admin")
+	operator := app.login(t, "operator", "ops-demo")
+	viewer := app.login(t, "viewer", "view-demo")
+	anonymous := &http.Client{Timeout: 10 * time.Second}
+	const (
+		davPath = "/private-dav-path/files/"
+		davUser = "ui-dav-user-canary"
+		davPass = "ui-dav-pass-canary"
+	)
+	davServer, _ := newWebDAVTestServer(t)
+
+	// Anonymous and non-admin sessions may not read or change WebDAV config.
+	if status, raw := app.doRaw(t, anonymous, http.MethodGet, "/api/backups/webdav", "", nil); status != http.StatusUnauthorized || errorCode(t, raw) != "UNAUTHENTICATED" {
+		t.Fatalf("anonymous webdav GET: %d %s", status, raw)
+	}
+	for _, nonAdmin := range []struct {
+		name   string
+		client *http.Client
+	}{{"operator", operator}, {"viewer", viewer}} {
+		for _, tc := range []struct {
+			method string
+			body   string
+		}{
+			{http.MethodGet, ""},
+			{http.MethodPut, webDAVConfigBody(true, davServer.URL+davPath, davUser, davPass, false)},
+			{http.MethodDelete, ""},
+		} {
+			var status int
+			var raw []byte
+			if tc.method == http.MethodGet {
+				status, raw = app.doRaw(t, nonAdmin.client, tc.method, "/api/backups/webdav", "", nil)
+			} else {
+				status, raw = app.doJSON(t, nonAdmin.client, tc.method, "/api/backups/webdav", tc.body)
+			}
+			if status != http.StatusForbidden || errorCode(t, raw) != "FORBIDDEN" {
+				t.Fatalf("%s webdav %s: %d %s", nonAdmin.name, tc.method, status, raw)
+			}
+			assertNoSecrets(t, "non-admin webdav error", raw, davUser, davPass, "private-dav-path")
+		}
+	}
+
+	// Browser CSRF/header and JSON content-type gates apply to config writes.
+	if status, raw := app.doRaw(t, admin, http.MethodPut, "/api/backups/webdav", webDAVConfigBody(true, davServer.URL+davPath, davUser, davPass, false),
+		map[string]string{"Content-Type": "application/json"}); status != http.StatusForbidden || errorCode(t, raw) != "CSRF_FAILED" {
+		t.Fatalf("webdav PUT without client header: %d %s", status, raw)
+	}
+	if status, raw := app.doRaw(t, admin, http.MethodDelete, "/api/backups/webdav", "", nil); status != http.StatusForbidden || errorCode(t, raw) != "CSRF_FAILED" {
+		t.Fatalf("webdav DELETE without client header: %d %s", status, raw)
+	}
+	if status, raw := app.doRaw(t, admin, http.MethodPut, "/api/backups/webdav", webDAVConfigBody(true, davServer.URL+davPath, davUser, davPass, false),
+		map[string]string{"X-Vantage-Client": "web", "Content-Type": "text/plain"}); status != http.StatusUnsupportedMediaType {
+		t.Fatalf("webdav PUT with non-JSON content type: %d %s", status, raw)
+	}
+
+	// Initial GET reports encryption available but no stored config.
+	status, raw := app.doRaw(t, admin, http.MethodGet, "/api/backups/webdav", "", nil)
+	if status != http.StatusOK {
+		t.Fatalf("initial webdav GET: %d %s", status, raw)
+	}
+	var view backupconfig.View
+	if err := json.Unmarshal(raw, &view); err != nil {
+		t.Fatalf("decode initial view: %v body=%s", err, raw)
+	}
+	if view.Configured || view.Enabled || view.Target != "" || view.UsernameConfigured || view.PasswordConfigured || !view.Available || !view.EncryptionAvailable {
+		t.Fatalf("initial webdav view: %+v", view)
+	}
+
+	// Invalid non-loopback http is rejected without echoing the submitted URL.
+	status, raw = app.doJSON(t, admin, http.MethodPut, "/api/backups/webdav",
+		webDAVConfigBody(true, "http://dav.example.com/private-dav-path/files/?token=pass-canary", davUser, davPass, false))
+	if status != http.StatusBadRequest || errorCode(t, raw) != "WEBDAV_INVALID_CONFIG" {
+		t.Fatalf("invalid webdav PUT: %d %s", status, raw)
+	}
+	assertNoSecrets(t, "validation error", raw, davUser, davPass, "private-dav-path", "pass-canary", "dav.example.com")
+
+	// Valid save encrypts URL, username and password; the response is redacted.
+	status, raw = app.doJSON(t, admin, http.MethodPut, "/api/backups/webdav",
+		webDAVConfigBody(true, davServer.URL+davPath, davUser, davPass, false))
+	if status != http.StatusOK {
+		t.Fatalf("save webdav: %d %s", status, raw)
+	}
+	assertNoSecrets(t, "save response", raw, davUser, davPass, "private-dav-path")
+	view = backupconfig.View{}
+	if err := json.Unmarshal(raw, &view); err != nil {
+		t.Fatalf("decode saved view: %v body=%s", err, raw)
+	}
+	if !view.Configured || !view.Enabled || view.Target != davServer.URL || !view.UsernameConfigured || !view.PasswordConfigured || !view.Available || !view.EncryptionAvailable {
+		t.Fatalf("saved webdav view: %+v", view)
+	}
+
+	// DB contains only enc:v1 ciphertext for the sensitive fields.
+	var urlEnc, userEnc, passEnc string
+	if err := app.server.Store.DB().QueryRow(`SELECT url_enc, username_enc, password_enc FROM backup_webdav_config WHERE id = 1`).
+		Scan(&urlEnc, &userEnc, &passEnc); err != nil {
+		t.Fatalf("read raw webdav row: %v", err)
+	}
+	for name, encrypted := range map[string]string{"url": urlEnc, "username": userEnc, "password": passEnc} {
+		if !auth.IsEncryptedSecret(encrypted) {
+			t.Fatalf("%s stored without enc:v1: %q", name, encrypted)
+		}
+	}
+	rowText := urlEnc + " " + userEnc + " " + passEnc
+	assertNoSecrets(t, "raw webdav row", []byte(rowText), davUser, davPass, "private-dav-path", "127.0.0.1")
+
+	// GET stays redacted after persistence.
+	status, raw = app.doRaw(t, admin, http.MethodGet, "/api/backups/webdav", "", nil)
+	if status != http.StatusOK {
+		t.Fatalf("webdav GET after save: %d %s", status, raw)
+	}
+	assertNoSecrets(t, "webdav GET", raw, davUser, davPass, "private-dav-path")
+	var fetched backupconfig.View
+	if err := json.Unmarshal(raw, &fetched); err != nil || fetched != view {
+		t.Fatalf("webdav GET = %+v err=%v, want %+v", fetched, err, view)
+	}
+
+	// Conflicting clear+set is rejected.
+	status, raw = app.doJSON(t, admin, http.MethodPut, "/api/backups/webdav",
+		webDAVConfigBody(true, "", davUser, davPass, true))
+	if status != http.StatusBadRequest || errorCode(t, raw) != "WEBDAV_INVALID_CONFIG" {
+		t.Fatalf("conflicting webdav PUT: %d %s", status, raw)
+	}
+
+	// Disabling with blank fields keeps the stored URL and credentials.
+	status, raw = app.doJSON(t, admin, http.MethodPut, "/api/backups/webdav", webDAVConfigBody(false, "", "", "", false))
+	if status != http.StatusOK {
+		t.Fatalf("disable webdav: %d %s", status, raw)
+	}
+	view = backupconfig.View{}
+	if err := json.Unmarshal(raw, &view); err != nil || view.Enabled || !view.Configured || view.Target != davServer.URL || !view.UsernameConfigured || !view.PasswordConfigured {
+		t.Fatalf("disabled view: %+v err=%v", view, err)
+	}
+	var newPassEnc string
+	if err := app.server.Store.DB().QueryRow(`SELECT password_enc FROM backup_webdav_config WHERE id = 1`).Scan(&newPassEnc); err != nil {
+		t.Fatal(err)
+	}
+	key, _ := auth.ParseDataKey(webTestDataKey)
+	if plain, err := auth.DecryptSecretWithContext(newPassEnc, key, backupconfig.WebDAVPasswordContext); err != nil || plain != davPass {
+		t.Fatalf("blank password edit did not preserve stored password: plain=%q err=%v", plain, err)
+	}
+
+	// Explicit clear removes both credentials while keeping the target.
+	status, raw = app.doJSON(t, admin, http.MethodPut, "/api/backups/webdav", webDAVConfigBody(true, "", "", "", true))
+	if status != http.StatusOK {
+		t.Fatalf("clear credentials: %d %s", status, raw)
+	}
+	view = backupconfig.View{}
+	if err := json.Unmarshal(raw, &view); err != nil || !view.Enabled || !view.Configured || view.Target != davServer.URL || view.UsernameConfigured || view.PasswordConfigured {
+		t.Fatalf("cleared view: %+v err=%v", view, err)
+	}
+
+	// Audit entries contain only presence flags, never credentials or paths.
+	page, err := app.server.AuditTrail().List(1, 200)
+	if err != nil {
+		t.Fatalf("audit list: %v", err)
+	}
+	updateSuccess, updateFailure := 0, 0
+	for _, item := range page.Items {
+		if !strings.HasPrefix(item.Action, "backups.webdav.") {
+			continue
+		}
+		detail := ""
+		if item.Detail != nil {
+			detail = *item.Detail
+		}
+		assertNoSecrets(t, "audit "+item.Action, []byte(item.Target+" "+detail), davUser, davPass, "private-dav-path", "pass-canary", "dav.example.com")
+		if item.Action == "backups.webdav.update" && item.Result == "success" {
+			updateSuccess++
+		}
+		if item.Action == "backups.webdav.update" && item.Result == "failure" {
+			updateFailure++
+		}
+	}
+	if updateSuccess < 3 || updateFailure < 2 {
+		t.Fatalf("webdav audit counts success=%d failure=%d", updateSuccess, updateFailure)
+	}
+
+	// DELETE removes the row and returns the redacted empty view.
+	status, raw = app.doJSON(t, admin, http.MethodDelete, "/api/backups/webdav", "")
+	if status != http.StatusOK {
+		t.Fatalf("delete webdav: %d %s", status, raw)
+	}
+	view = backupconfig.View{}
+	if err := json.Unmarshal(raw, &view); err != nil || view.Configured || view.Enabled || view.Target != "" || !view.Available || !view.EncryptionAvailable {
+		t.Fatalf("deleted view: %+v err=%v", view, err)
+	}
+	var count int
+	if err := app.server.Store.DB().QueryRow(`SELECT COUNT(*) FROM backup_webdav_config`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("webdav row count after delete = %d err=%v", count, err)
+	}
+}
+
+func TestBackupWebAdminWebDAVRunOverlayAndEnvFallback(t *testing.T) {
+	store := newGuardStore(t)
+	dir := filepath.Join(t.TempDir(), "backups")
+	const (
+		uiUser  = "ui-run-user-canary"
+		uiPass  = "ui-run-pass-canary"
+		uiPath  = "/ui-secret-dav-path/files/"
+		envUser = "env-run-user-canary"
+		envPass = "env-run-pass-canary"
+		envPath = "/env-secret-dav-path/files/"
+	)
+	uiServer, uiCapture := newWebDAVTestServer(t)
+	envServer, envCapture := newWebDAVTestServer(t)
+	settings := backup.LoadWebDAVSettings(func(key string) string {
+		switch key {
+		case backup.EnvWebDAVURL:
+			return envServer.URL + envPath
+		case backup.EnvWebDAVUsername:
+			return envUser
+		case backup.EnvWebDAVPassword:
+			return envPass
+		}
+		return ""
+	})
+	if !settings.Ready || settings.Config == nil {
+		t.Fatalf("env WebDAV not ready: %+v", settings)
+	}
+	svc := backup.NewService(backup.ServiceOptions{
+		Dir: dir, Keep: 3, Passphrase: []byte(webTestPassphrase), Source: store, KDF: webTestKDF(), WebDAV: settings,
+	})
+	t.Cleanup(svc.Close)
+	app := startBackupAppWithKey(t, startBackupGuardd(t, svc), webTestDataKey)
+	admin := app.login(t, "admin", "admin")
+	secrets := []string{uiUser, uiPass, "ui-secret-dav-path", envUser, envPass, "env-secret-dav-path", "secret-dav", webTestPassphrase}
+
+	// Save an enabled UI destination; the next immediate backup uses it instead
+	// of guardd's env destination with no guardd restart.
+	status, raw := app.doJSON(t, admin, http.MethodPut, "/api/backups/webdav",
+		webDAVConfigBody(true, uiServer.URL+uiPath, uiUser, uiPass, false))
+	if status != http.StatusOK {
+		t.Fatalf("save UI webdav: %d %s", status, raw)
+	}
+	assertNoSecrets(t, "save UI webdav", raw, secrets...)
+
+	status, raw = app.doJSON(t, admin, http.MethodPost, "/api/backups/run", "")
+	if status != http.StatusOK {
+		t.Fatalf("run with UI webdav: %d %s", status, raw)
+	}
+	assertNoSecrets(t, "run with UI webdav", raw, secrets...)
+	var summary backup.RunSummary
+	if err := json.Unmarshal(raw, &summary); err != nil {
+		t.Fatalf("decode run summary: %v body=%s", err, raw)
+	}
+	if summary.UploadStatus != "ok" || summary.UploadTarget != uiServer.URL || summary.UploadCode != "" {
+		t.Fatalf("UI webdav run summary: %+v", summary)
+	}
+	auths, paths := uiCapture.snapshot()
+	if len(auths) != 1 || auths[0] != basicAuthForTest(uiUser, uiPass) || len(paths) != 1 || paths[0] != uiPath+summary.Name {
+		t.Fatalf("UI webdav upload auths=%v paths=%v", auths, paths)
+	}
+	if a, p := envCapture.snapshot(); len(a) != 0 || len(p) != 0 {
+		t.Fatalf("UI config run also hit env destination: auths=%v paths=%v", a, p)
+	}
+
+	// Status overlays the effective UI destination (redacted) and last upload.
+	status, raw = app.doRaw(t, admin, http.MethodGet, "/api/backups/status", "", nil)
+	if status != http.StatusOK {
+		t.Fatalf("status with UI webdav: %d %s", status, raw)
+	}
+	assertNoSecrets(t, "status with UI webdav", raw, secrets...)
+	var st StatusResponse
+	if err := json.Unmarshal(raw, &st); err != nil {
+		t.Fatalf("decode status: %v body=%s", err, raw)
+	}
+	if !st.WebDAV.Configured || st.WebDAV.Target != uiServer.URL || st.WebDAV.Code != backup.WebDAVCodeReady ||
+		st.LastUpload == nil || st.LastUpload.Target != uiServer.URL || st.LastUpload.Status != "ok" || st.LastUpload.Name != summary.Name {
+		t.Fatalf("overlaid status webdav=%+v lastUpload=%+v", st.WebDAV, st.LastUpload)
+	}
+
+	// Disabling the UI config falls back to the guardd env destination.
+	status, raw = app.doJSON(t, admin, http.MethodPut, "/api/backups/webdav", webDAVConfigBody(false, "", "", "", false))
+	if status != http.StatusOK {
+		t.Fatalf("disable UI webdav: %d %s", status, raw)
+	}
+	status, raw = app.doRaw(t, admin, http.MethodGet, "/api/backups/status", "", nil)
+	if status != http.StatusOK {
+		t.Fatalf("status after disable: %d %s", status, raw)
+	}
+	st = StatusResponse{}
+	if err := json.Unmarshal(raw, &st); err != nil || st.WebDAV.Target != envServer.URL || st.WebDAV.Code != backup.WebDAVCodeReady {
+		t.Fatalf("status env fallback: %+v err=%v", st.WebDAV, err)
+	}
+	status, raw = app.doJSON(t, admin, http.MethodPost, "/api/backups/run", "")
+	if status != http.StatusOK {
+		t.Fatalf("env fallback run: %d %s", status, raw)
+	}
+	assertNoSecrets(t, "env fallback run", raw, secrets...)
+	var envSummary backup.RunSummary
+	if err := json.Unmarshal(raw, &envSummary); err != nil || envSummary.UploadStatus != "ok" || envSummary.UploadTarget != envServer.URL {
+		t.Fatalf("env fallback summary: %+v err=%v", envSummary, err)
+	}
+	envAuths, envPaths := envCapture.snapshot()
+	if len(envAuths) != 1 || envAuths[0] != basicAuthForTest(envUser, envPass) || len(envPaths) != 1 || envPaths[0] != envPath+envSummary.Name {
+		t.Fatalf("env fallback upload auths=%v paths=%v", envAuths, envPaths)
+	}
+	if a, _ := uiCapture.snapshot(); len(a) != 1 {
+		t.Fatalf("disabled UI config was still used: %v", a)
+	}
+
+	// Removing the stored config also falls back to env.
+	status, raw = app.doJSON(t, admin, http.MethodDelete, "/api/backups/webdav", "")
+	if status != http.StatusOK {
+		t.Fatalf("delete UI webdav: %d %s", status, raw)
+	}
+	status, raw = app.doJSON(t, admin, http.MethodPost, "/api/backups/run", "")
+	if status != http.StatusOK {
+		t.Fatalf("run after delete: %d %s", status, raw)
+	}
+	var deletedSummary backup.RunSummary
+	if err := json.Unmarshal(raw, &deletedSummary); err != nil || deletedSummary.UploadStatus != "ok" || deletedSummary.UploadTarget != envServer.URL {
+		t.Fatalf("run after delete summary: %+v err=%v", deletedSummary, err)
+	}
+	if a, _ := uiCapture.snapshot(); len(a) != 1 {
+		t.Fatalf("deleted UI config was still used: %v", a)
+	}
+	if a, _ := envCapture.snapshot(); len(a) != 2 {
+		t.Fatalf("env fallback upload count = %d, want 2", len(a))
+	}
+
+	// All audit records for config and runs remain redacted.
+	page, err := app.server.AuditTrail().List(1, 200)
+	if err != nil {
+		t.Fatalf("audit list: %v", err)
+	}
+	for _, item := range page.Items {
+		if !strings.HasPrefix(item.Action, "backups.") {
+			continue
+		}
+		detail := ""
+		if item.Detail != nil {
+			detail = *item.Detail
+		}
+		assertNoSecrets(t, "audit "+item.Action, []byte(item.Target+" "+detail), secrets...)
+	}
+}
+
+func TestBackupWebWebDAVConfigWithoutDataKey(t *testing.T) {
+	store := newGuardStore(t)
+	svc := newWebBackupService(t, store, filepath.Join(t.TempDir(), "backups"), 2, webTestPassphrase)
+	app := startBackupAppWithKey(t, startBackupGuardd(t, svc), "")
+	admin := app.login(t, "admin", "admin")
+
+	status, raw := app.doRaw(t, admin, http.MethodGet, "/api/backups/webdav", "", nil)
+	if status != http.StatusOK {
+		t.Fatalf("webdav GET without key: %d %s", status, raw)
+	}
+	var view backupconfig.View
+	if err := json.Unmarshal(raw, &view); err != nil {
+		t.Fatalf("decode no-key view: %v body=%s", err, raw)
+	}
+	if view.Available || view.EncryptionAvailable || view.Configured || view.Enabled || view.Target != "" {
+		t.Fatalf("no-key view: %+v", view)
+	}
+	status, raw = app.doJSON(t, admin, http.MethodPut, "/api/backups/webdav",
+		webDAVConfigBody(true, "https://dav.example.com/private-path", "user-canary", "pass-canary", false))
+	if status != http.StatusConflict || errorCode(t, raw) != "WEBDAV_ENCRYPTION_UNAVAILABLE" {
+		t.Fatalf("webdav PUT without key: %d %s", status, raw)
+	}
+	assertNoSecrets(t, "no-key error", raw, "user-canary", "pass-canary", "private-path")
+	var count int
+	if err := app.server.Store.DB().QueryRow(`SELECT COUNT(*) FROM backup_webdav_config`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("no-key PUT wrote %d rows (err=%v)", count, err)
+	}
+}
+
+func TestClientRunForwardsWebDAVTargetOverIPC(t *testing.T) {
+	type wireTarget struct {
+		URL      string `json:"url"`
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	type captured struct {
+		Op     string
+		Target *wireTarget
+	}
+	var mu sync.Mutex
+	var calls []captured
+	sock := startGuardd(t, func(_ context.Context, _ ipc.Peer, req ipc.Request) ipc.Response {
+		item := captured{Op: req.Op}
+		if req.BackupWebDAV != nil {
+			raw, _ := json.Marshal(req.BackupWebDAV)
+			var wire wireTarget
+			if err := json.Unmarshal(raw, &wire); err == nil {
+				item.Target = &wire
+			}
+		}
+		mu.Lock()
+		calls = append(calls, item)
+		mu.Unlock()
+		return ipc.Response{OK: true, BackupRun: &backup.RunSummary{Name: webUntrackedName}}
+	}, 1001, 1001)
+	target, _, err := backup.NewWebDAVConfig("https://dav.example.com/private-dir", "dav-user", "dav-pass")
+	if err != nil {
+		t.Fatalf("NewWebDAVConfig: %v", err)
+	}
+	client := NewClient(sock)
+	if res, cerr := client.Run(context.Background(), target); cerr != nil || res == nil || res.Name != webUntrackedName {
+		t.Fatalf("client.Run with target: res=%+v err=%+v", res, cerr)
+	}
+	if res, cerr := client.Run(context.Background()); cerr != nil || res == nil {
+		t.Fatalf("client.Run without target: res=%+v err=%+v", res, cerr)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(calls) != 2 {
+		t.Fatalf("IPC calls = %d, want 2: %+v", len(calls), calls)
+	}
+	if calls[0].Op != OpRun || calls[0].Target == nil || calls[0].Target.URL != "https://dav.example.com/private-dir/" ||
+		calls[0].Target.Username != "dav-user" || calls[0].Target.Password != "dav-pass" {
+		t.Fatalf("forwarded IPC target = %+v", calls[0])
+	}
+	if calls[1].Op != OpRun || calls[1].Target != nil {
+		t.Fatalf("env fallback IPC request should omit target: %+v", calls[1])
+	}
+}
+
+func TestHandleGuardRunUsesEphemeralWebDAVTarget(t *testing.T) {
+	store := newGuardStore(t)
+	dir := filepath.Join(t.TempDir(), "backups")
+	svc := newWebBackupService(t, store, dir, 3, webTestPassphrase)
+	davServer, capture := newWebDAVTestServer(t)
+	target, _, err := backup.NewWebDAVConfig(davServer.URL+"/ephemeral-dav/", "ephemeral-user", "ephemeral-pass")
+	if err != nil {
+		t.Fatalf("NewWebDAVConfig: %v", err)
+	}
+	resp := HandleGuard(context.Background(), svc, ipc.Request{Op: OpRun, BackupWebDAV: target})
+	if !resp.OK || resp.BackupRun == nil {
+		t.Fatalf("HandleGuard run with target: %+v", resp)
+	}
+	if resp.BackupRun.UploadStatus != "ok" || resp.BackupRun.UploadTarget != davServer.URL {
+		t.Fatalf("ephemeral run summary: %+v", resp.BackupRun)
+	}
+	auths, paths := capture.snapshot()
+	if len(auths) != 1 || auths[0] != basicAuthForTest("ephemeral-user", "ephemeral-pass") || len(paths) != 1 || paths[0] != "/ephemeral-dav/"+resp.BackupRun.Name {
+		t.Fatalf("ephemeral upload auths=%v paths=%v", auths, paths)
+	}
+	// A following request without a target keeps the service's (empty) env
+	// destination and does not reuse the previous ephemeral target.
+	plain := HandleGuard(context.Background(), svc, ipc.Request{Op: OpRun})
+	if !plain.OK || plain.BackupRun == nil || plain.BackupRun.UploadStatus != "" || plain.BackupRun.UploadTarget != "" {
+		t.Fatalf("follow-up env-only run: %+v", plain)
+	}
+	if auths, _ := capture.snapshot(); len(auths) != 1 {
+		t.Fatalf("ephemeral target leaked into next run: %d uploads", len(auths))
 	}
 }

@@ -1,8 +1,10 @@
 package backup
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -46,11 +48,18 @@ const (
 
 	maxWebDAVURLLength       = 2048
 	maxWebDAVResponseBytes   = 4 << 10
+	maxWebDAVWireBytes       = 64 << 10
 	defaultWebDAVUploadLimit = 60 * time.Second
 )
 
-// WebDAVConfig is a validated root-owned WebDAV destination. URL has no
-// userinfo, query or fragment and always names a directory (trailing slash).
+// ErrInvalidWebDAV reports an invalid per-run WebDAV destination without
+// carrying its URL, username or password.
+var ErrInvalidWebDAV = errors.New("WebDAV destination is invalid")
+
+// WebDAVConfig is a validated WebDAV destination. URL has no userinfo, query
+// or fragment and always names a directory (trailing slash). Username and
+// password are optional; when a username is set the upload uses Basic Auth.
+// Its JSON form exists only for the peer-credentialed backup IPC request.
 type WebDAVConfig struct {
 	url      *url.URL
 	username string
@@ -65,6 +74,95 @@ func (c *WebDAVConfig) Target() string {
 		return ""
 	}
 	return c.url.Scheme + "://" + c.url.Host
+}
+
+// DirectoryURL returns the full normalized destination including its path.
+// It is for encrypted persistence and the Unix-socket IPC request only and
+// must never be placed in status, logs or API responses.
+func (c *WebDAVConfig) DirectoryURL() string {
+	if c == nil || c.url == nil {
+		return ""
+	}
+	return c.url.String()
+}
+
+// Username returns the normalized Basic Auth username (empty means no auth).
+func (c *WebDAVConfig) Username() string {
+	if c == nil {
+		return ""
+	}
+	return c.username
+}
+
+type webDAVWire struct {
+	URL      string `json:"url"`
+	Username string `json:"username,omitempty"`
+	Password string `json:"password,omitempty"`
+}
+
+// MarshalJSON serializes the ephemeral IPC destination. Responses and status
+// views never embed WebDAVConfig, so credentials cannot reach API clients.
+func (c WebDAVConfig) MarshalJSON() ([]byte, error) {
+	if c.url == nil {
+		return nil, ErrInvalidWebDAV
+	}
+	return json.Marshal(webDAVWire{URL: c.url.String(), Username: c.username, Password: string(c.password)})
+}
+
+// UnmarshalJSON strictly validates a per-run WebDAV destination received over
+// the backup IPC socket. Errors are static and never echo its fields.
+func (c *WebDAVConfig) UnmarshalJSON(raw []byte) error {
+	if len(raw) > maxWebDAVWireBytes {
+		return ErrInvalidWebDAV
+	}
+	var wire webDAVWire
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&wire); err != nil {
+		return ErrInvalidWebDAV
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return ErrInvalidWebDAV
+	}
+	cfg, _, err := NewWebDAVConfig(wire.URL, wire.Username, wire.Password)
+	if err != nil {
+		return ErrInvalidWebDAV
+	}
+	*c = *cfg
+	return nil
+}
+
+// NewWebDAVConfig validates and normalizes a per-run WebDAV destination.
+// HTTPS is mandatory except for loopback test hosts; embedded credentials,
+// query strings, fragments and dot segments are refused. Credentials are
+// optional, and a password requires a username. The returned code is a stable
+// WebDAV settings code and the error text is static and secret-free.
+func NewWebDAVConfig(rawURL, username, password string) (*WebDAVConfig, string, error) {
+	u, code, err := validateWebDAVURL(strings.TrimSpace(rawURL))
+	if err != nil {
+		return nil, code, err
+	}
+	user := strings.TrimSpace(username)
+	if user != "" {
+		validated, err := validateWebDAVUsername(user)
+		if err != nil {
+			return nil, WebDAVCodeBadUsername, err
+		}
+		user = validated
+	}
+	if len(password) > MaxPassphraseBytes || !utf8.ValidString(password) {
+		return nil, WebDAVCodePasswordEmp, errors.New("WebDAV password is invalid or exceeds the safety limit")
+	}
+	if user == "" && password != "" {
+		return nil, WebDAVCodeBadUsername, errors.New("WebDAV password requires a username")
+	}
+	return &WebDAVConfig{
+		url:      u,
+		username: user,
+		password: []byte(password),
+		timeout:  defaultWebDAVUploadLimit,
+	}, "", nil
 }
 
 // WebDAVSettings is the parsed result of the WebDAV environment. It is safe to
@@ -240,10 +338,18 @@ func newWebDAVError(code, message string) *WebDAVError {
 }
 
 func (c *WebDAVConfig) clone() (*WebDAVConfig, error) {
-	if c == nil || c.url == nil || c.username == "" || len(c.password) == 0 {
+	if c == nil || c.url == nil {
 		return nil, newWebDAVError(UploadCodeConfig, "WebDAV destination is not configured correctly")
 	}
 	if _, _, err := validateWebDAVURL(c.url.String()); err != nil {
+		return nil, newWebDAVError(UploadCodeConfig, "WebDAV destination is not configured correctly")
+	}
+	if c.username != "" {
+		if _, err := validateWebDAVUsername(c.username); err != nil {
+			return nil, newWebDAVError(UploadCodeConfig, "WebDAV destination is not configured correctly")
+		}
+	}
+	if len(c.password) > MaxPassphraseBytes || (c.username == "" && len(c.password) > 0) {
 		return nil, newWebDAVError(UploadCodeConfig, "WebDAV destination is not configured correctly")
 	}
 	return c, nil
@@ -314,7 +420,9 @@ func (c *WebDAVConfig) uploadArchive(ctx context.Context, localPath, name string
 	req.ContentLength = before.Size()
 	req.Header.Set("Content-Type", "application/gzip")
 	req.Header.Set("User-Agent", "vantage-backup/1")
-	req.SetBasicAuth(c.username, string(c.password))
+	if c.username != "" {
+		req.SetBasicAuth(c.username, string(c.password))
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		if errors.Is(reqCtx.Err(), context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {

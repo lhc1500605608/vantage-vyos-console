@@ -555,9 +555,6 @@ export function DhcpPage() {
             </label>
           </div>
           {formError && <Notice tone="danger">{formError}</Notice>}
-          <Notice tone="info" compact>
-            应用后，客户端下次续租时生效。
-          </Notice>
         </form>
       </Modal>
 

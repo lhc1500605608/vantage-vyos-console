@@ -59,6 +59,52 @@ func deleteOp(path []string) VyosOp {
 	return VyosOp{Op: "delete", Path: path}
 }
 
+func clientUnblockRefs(p ClientUnblockPayload) ([]ClientRuleRef, error) {
+	if len(p.Rules) == 0 {
+		if p.RuleID < 1 || p.RuleID > 999999 {
+			return nil, fmt.Errorf("invalid managed client rule id")
+		}
+		return []ClientRuleRef{{Chain: ChainForward, ID: p.RuleID, Family: FirewallFamilyIPv4}}, nil
+	}
+	refs := make([]ClientRuleRef, 0, len(p.Rules))
+	seen := map[string]bool{}
+	for _, ref := range p.Rules {
+		family := normalizeFirewallFamily(ref.Family)
+		if _, ok := ChainLabels[ref.Chain]; !ok || family == "" || ref.ID < 1 || ref.ID > 999999 {
+			return nil, fmt.Errorf("invalid managed client rule reference")
+		}
+		key := family + ":" + ref.Chain + ":" + strconv.Itoa(ref.ID)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		refs = append(refs, ClientRuleRef{Chain: ref.Chain, ID: ref.ID, Family: family})
+	}
+	if len(refs) == 0 {
+		return nil, fmt.Errorf("no managed client rules to remove")
+	}
+	return refs, nil
+}
+
+func dhcpReservationBase(r DhcpReservation) []string {
+	return []string{
+		"service", "dhcp-server", "shared-network-name", r.NetworkName,
+		"subnet", r.Subnet, "static-mapping", r.ID,
+	}
+}
+
+func samePath(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
 func strDeref(p *string) string {
 	if p == nil {
 		return ""
@@ -199,7 +245,7 @@ func firewallRuleDiff(chain string, rule FirewallRule, prefix string) []string {
 	if family == FirewallFamilyIPv6 {
 		icmpNode = "icmpv6"
 	}
-	lines := []string{prefix + " " + base + " action " + quoteValue(rule.Action), prefix + " " + base + " description " + quoteValue(rule.Description)}
+	lines := []string{prefix + " " + base + " action " + quoteValue(rule.Action), prefix + " " + base + " description " + quoteValue(RouterRuleDescription(rule))}
 	if v := strDeref(rule.Protocol); v != "" {
 		lines = append(lines, prefix+" "+base+" protocol "+quoteValue(v))
 	}
@@ -609,7 +655,15 @@ func OperationsForAction(action Action, dialect OperationDialect) ([]VyosOp, err
 		if err := action.Decode(&p); err != nil {
 			return nil, err
 		}
-		return []VyosOp{deleteOp([]string{"firewall", "ipv4", "forward", "filter", "rule", strconv.Itoa(p.RuleID)})}, nil
+		refs, err := clientUnblockRefs(p)
+		if err != nil {
+			return nil, err
+		}
+		ops := make([]VyosOp, 0, len(refs))
+		for _, ref := range refs {
+			ops = append(ops, deleteOp([]string{"firewall", ref.Family, ref.Chain, "filter", "rule", strconv.Itoa(ref.ID)}))
+		}
+		return ops, nil
 	case ActSecurityBlockSource:
 		var p SecurityBlockSourcePayload
 		if err := action.Decode(&p); err != nil {
@@ -640,24 +694,33 @@ func OperationsForAction(action Action, dialect OperationDialect) ([]VyosOp, err
 			return nil, err
 		}
 		reservation := p.Reservation
-		base := []string{
-			"service", "dhcp-server", "shared-network-name", reservation.NetworkName,
-			"subnet", reservation.Subnet, "static-mapping", reservation.ID,
-		}
+		base := dhcpReservationBase(reservation)
 		return []VyosOp{
 			setOp(appendCopy(base, "ip-address"), reservation.IP),
 			setOp(appendCopy(base, dialect.dhcpMacLeaf()), reservation.Mac),
 		}, nil
+	case ActDhcpReservationUpdate:
+		var p DhcpReservationUpdatePayload
+		if err := action.Decode(&p); err != nil {
+			return nil, err
+		}
+		previousBase := dhcpReservationBase(p.Previous)
+		base := dhcpReservationBase(p.Reservation)
+		ops := []VyosOp{}
+		if !samePath(previousBase, base) {
+			ops = append(ops, deleteOp(previousBase))
+		}
+		ops = append(ops,
+			setOp(appendCopy(base, "ip-address"), p.Reservation.IP),
+			setOp(appendCopy(base, dialect.dhcpMacLeaf()), p.Reservation.Mac),
+		)
+		return ops, nil
 	case ActDhcpReservationDel:
 		var p DhcpReservationPayload
 		if err := action.Decode(&p); err != nil {
 			return nil, err
 		}
-		reservation := p.Reservation
-		return []VyosOp{deleteOp([]string{
-			"service", "dhcp-server", "shared-network-name", reservation.NetworkName,
-			"subnet", reservation.Subnet, "static-mapping", reservation.ID,
-		})}, nil
+		return []VyosOp{deleteOp(dhcpReservationBase(p.Reservation))}, nil
 	case ActPPPoeMTUSet:
 		var p PPPoeMTUSetPayload
 		if err := action.Decode(&p); err != nil {
@@ -948,7 +1011,13 @@ func DiffForAction(action Action, dialect OperationDialect) (string, error) {
 		if err := action.Decode(&p); err != nil {
 			return "", err
 		}
-		lines = append(lines, fmt.Sprintf("- delete firewall ipv4 forward filter rule %d", p.RuleID))
+		refs, err := clientUnblockRefs(p)
+		if err != nil {
+			return "", err
+		}
+		for _, ref := range refs {
+			lines = append(lines, fmt.Sprintf("- delete firewall %s %s filter rule %d", ref.Family, ref.Chain, ref.ID))
+		}
 	case ActSecurityBlockSource:
 		var p SecurityBlockSourcePayload
 		if err := action.Decode(&p); err != nil {
@@ -971,16 +1040,28 @@ func DiffForAction(action Action, dialect OperationDialect) (string, error) {
 			return "", err
 		}
 		r := p.Reservation
-		base := "service dhcp-server shared-network-name " + r.NetworkName + " subnet " + r.Subnet + " static-mapping " + r.ID
+		base := strings.Join(dhcpReservationBase(r), " ")
 		lines = append(lines, "+ set "+base+" ip-address "+quoteValue(r.IP))
 		lines = append(lines, "+ set "+base+" "+dialect.dhcpMacLeaf()+" "+quoteValue(r.Mac))
+	case ActDhcpReservationUpdate:
+		var p DhcpReservationUpdatePayload
+		if err := action.Decode(&p); err != nil {
+			return "", err
+		}
+		previousBase := dhcpReservationBase(p.Previous)
+		base := strings.Join(dhcpReservationBase(p.Reservation), " ")
+		if !samePath(previousBase, dhcpReservationBase(p.Reservation)) {
+			lines = append(lines, "- delete "+strings.Join(previousBase, " "))
+		}
+		lines = append(lines, "+ set "+base+" ip-address "+quoteValue(p.Reservation.IP))
+		lines = append(lines, "+ set "+base+" "+dialect.dhcpMacLeaf()+" "+quoteValue(p.Reservation.Mac))
 	case ActDhcpReservationDel:
 		var p DhcpReservationPayload
 		if err := action.Decode(&p); err != nil {
 			return "", err
 		}
 		r := p.Reservation
-		lines = append(lines, "- delete service dhcp-server shared-network-name "+r.NetworkName+" subnet "+r.Subnet+" static-mapping "+r.ID)
+		lines = append(lines, "- delete "+strings.Join(dhcpReservationBase(r), " "))
 	case ActPPPoeMTUSet:
 		var p PPPoeMTUSetPayload
 		if err := action.Decode(&p); err != nil {

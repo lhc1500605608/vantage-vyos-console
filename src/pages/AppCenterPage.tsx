@@ -597,11 +597,9 @@ export function AppCenterPage() {
             </Notice>
           )}
 
-          {!publicHost && (
-            <Notice tone={loopbackFallback ? 'info' : 'warning'} compact>
-              {loopbackFallback
-                ? '未设置 CONTAINER_PUBLIC_HOST，“打开界面”仅在本机可用。'
-                : '未设置 CONTAINER_PUBLIC_HOST，“打开界面”不可用；请配置后刷新。'}
+          {!publicHost && !loopbackFallback && (
+            <Notice tone="warning" compact>
+              未设置 CONTAINER_PUBLIC_HOST，“打开界面”不可用；请配置后刷新。
             </Notice>
           )}
 

@@ -3,9 +3,11 @@ package alerts
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/url"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"vantage/internal/auth"
@@ -22,43 +24,104 @@ const (
 	EnvChannelID            = "env"
 	envChannelName          = "环境变量通道"
 
-	channelURLContext    = "vantage.alerts.channel.url.v1"
-	channelSecretContext = "vantage.alerts.channel.secret.v1"
+	channelURLContext          = "vantage.alerts.channel.url.v1"
+	channelSecretContext       = "vantage.alerts.channel.secret.v1"
+	channelHeadersContext      = "vantage.alerts.channel.headers.v1"
+	channelBodyTemplateContext = "vantage.alerts.channel.body.v1"
 
-	maxChannelNameRunes   = 64
-	maxChannelSecretRunes = 1024
-	maxStoredChannels     = 16
-	channelKeyBytes       = 32
+	maxChannelNameRunes         = 64
+	maxChannelSecretRunes       = 1024
+	maxChannelHeaders           = 32
+	maxChannelHeaderNameBytes   = 64
+	maxChannelHeaderValueBytes  = 4096
+	maxChannelBodyTemplateBytes = 64 << 10
+	maxStoredChannels           = 16
+	channelKeyBytes             = 32
+
+	ChannelMethodPost  = "POST"
+	ChannelMethodPut   = "PUT"
+	ChannelMethodPatch = "PATCH"
+
+	BodyModeVantage = "vantage"
+	BodyModeJSON    = "json"
+	BodyModeForm    = "form"
+	BodyModeText    = "text"
 )
 
-// channelRecord is the decrypted in-memory form of a delivery channel. URL and
-// Secret never leave the service except as redacted/boolean API views.
+// forbiddenChannelHeaders are transport/hop-by-hop headers the HTTP client owns.
+var forbiddenChannelHeaders = map[string]struct{}{
+	"host":                {},
+	"content-length":      {},
+	"transfer-encoding":   {},
+	"connection":          {},
+	"upgrade":             {},
+	"keep-alive":          {},
+	"proxy-authenticate":  {},
+	"proxy-authorization": {},
+	"proxy-connection":    {},
+	"te":                  {},
+	"trailer":             {},
+	"expect":              {},
+}
+
+// ChannelHeader is one custom request header. Values are encrypted at rest and
+// never returned by the API.
+type ChannelHeader struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+// ChannelHeaderInput is a submitted custom request header.
+type ChannelHeaderInput struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+// ChannelHeaderView exposes only a configured header name. Every custom header
+// value is treated as sensitive and redacted.
+type ChannelHeaderView struct {
+	Name   string `json:"name"`
+	Secret bool   `json:"secret"`
+}
+
+// channelRecord is the decrypted in-memory form of a delivery channel. URL,
+// Secret, header values and a custom body template never leave the service
+// except as redacted/boolean API views.
 type channelRecord struct {
-	ID        string
-	Name      string
-	URL       string
-	Secret    string
-	Enabled   bool
-	CreatedAt int64
-	UpdatedAt int64
+	ID           string
+	Name         string
+	URL          string
+	Secret       string
+	Enabled      bool
+	Method       string
+	Headers      []ChannelHeader
+	BodyMode     string
+	BodyTemplate string
+	CreatedAt    int64
+	UpdatedAt    int64
 }
 
 // ChannelConfigView is the admin view of one channel. URL is always redacted
-// to scheme://host/… and the signing secret is only reported as configured.
+// to scheme://host/…, the signing secret is only reported as configured, and
+// custom header values/templates are never returned.
 type ChannelConfigView struct {
-	ID               string `json:"id"`
-	Name             string `json:"name"`
-	Source           string `json:"source"`
-	Type             string `json:"type"`
-	Scheme           string `json:"scheme"`
-	Host             string `json:"host"`
-	URL              string `json:"url"`
-	HasQuery         bool   `json:"hasQuery"`
-	Enabled          bool   `json:"enabled"`
-	SecretConfigured bool   `json:"secretConfigured"`
-	Editable         bool   `json:"editable"`
-	CreatedAt        *int64 `json:"createdAt"`
-	UpdatedAt        *int64 `json:"updatedAt"`
+	ID               string              `json:"id"`
+	Name             string              `json:"name"`
+	Source           string              `json:"source"`
+	Type             string              `json:"type"`
+	Scheme           string              `json:"scheme"`
+	Host             string              `json:"host"`
+	URL              string              `json:"url"`
+	HasQuery         bool                `json:"hasQuery"`
+	Enabled          bool                `json:"enabled"`
+	SecretConfigured bool                `json:"secretConfigured"`
+	Editable         bool                `json:"editable"`
+	Method           string              `json:"method"`
+	Headers          []ChannelHeaderView `json:"headers"`
+	BodyMode         string              `json:"bodyMode"`
+	BodyConfigured   bool                `json:"bodyConfigured"`
+	CreatedAt        *int64              `json:"createdAt"`
+	UpdatedAt        *int64              `json:"updatedAt"`
 }
 
 // ChannelListView is the response of GET /api/alerts/channels.
@@ -70,21 +133,32 @@ type ChannelListView struct {
 
 // ChannelCreateInput is the POST /api/alerts/channels request body.
 type ChannelCreateInput struct {
-	Name    string `json:"name"`
-	URL     string `json:"url"`
-	Secret  string `json:"secret"`
-	Enabled *bool  `json:"enabled"`
+	Name         string               `json:"name"`
+	URL          string               `json:"url"`
+	Secret       string               `json:"secret"`
+	Enabled      *bool                `json:"enabled"`
+	Method       string               `json:"method"`
+	Headers      []ChannelHeaderInput `json:"headers"`
+	BodyMode     string               `json:"bodyMode"`
+	BodyTemplate string               `json:"bodyTemplate"`
 }
 
 // ChannelUpdateInput is the PUT/PATCH /api/alerts/channels/{id} request body.
 // Omitted URL or blank URL keeps the stored URL; blank secret keeps the stored
-// secret unless ClearSecret is true.
+// secret unless ClearSecret is true. Omitted headers keeps the stored list; an
+// explicit headers array (including []) replaces it. A blank/omitted custom
+// template keeps the stored template; switching BodyMode back to vantage
+// clears it.
 type ChannelUpdateInput struct {
-	Name        *string `json:"name"`
-	URL         *string `json:"url"`
-	Secret      *string `json:"secret"`
-	ClearSecret *bool   `json:"clearSecret"`
-	Enabled     *bool   `json:"enabled"`
+	Name         *string               `json:"name"`
+	URL          *string               `json:"url"`
+	Secret       *string               `json:"secret"`
+	ClearSecret  *bool                 `json:"clearSecret"`
+	Enabled      *bool                 `json:"enabled"`
+	Method       *string               `json:"method"`
+	Headers      *[]ChannelHeaderInput `json:"headers"`
+	BodyMode     *string               `json:"bodyMode"`
+	BodyTemplate *string               `json:"bodyTemplate"`
 }
 
 func channelErr(status int, code, message string) error {
@@ -155,6 +229,126 @@ func normalizeChannelURL(raw string, required bool) (string, error) {
 	return trimmed, nil
 }
 
+func normalizeChannelMethod(raw string) (string, error) {
+	for _, r := range raw {
+		if unicode.IsControl(r) {
+			return "", channelErr(400, "ALERTS_CHANNEL_VALIDATION", "HTTP 方法仅支持 POST、PUT、PATCH。")
+		}
+	}
+	method := strings.ToUpper(strings.TrimSpace(raw))
+	if method == "" {
+		return ChannelMethodPost, nil
+	}
+	switch method {
+	case ChannelMethodPost, ChannelMethodPut, ChannelMethodPatch:
+		return method, nil
+	default:
+		return "", channelErr(400, "ALERTS_CHANNEL_VALIDATION", "HTTP 方法仅支持 POST、PUT、PATCH。")
+	}
+}
+
+func normalizeChannelBodyMode(raw string) (string, error) {
+	for _, r := range raw {
+		if unicode.IsControl(r) {
+			return "", channelErr(400, "ALERTS_CHANNEL_VALIDATION", "请求体格式仅支持 vantage、json、form、text。")
+		}
+	}
+	mode := strings.ToLower(strings.TrimSpace(raw))
+	if mode == "" {
+		return BodyModeVantage, nil
+	}
+	switch mode {
+	case BodyModeVantage, BodyModeJSON, BodyModeForm, BodyModeText:
+		return mode, nil
+	default:
+		return "", channelErr(400, "ALERTS_CHANNEL_VALIDATION", "请求体格式仅支持 vantage、json、form、text。")
+	}
+}
+
+func normalizeChannelBodyTemplate(raw string) (string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return "", channelErr(400, "ALERTS_CHANNEL_VALIDATION", "自定义请求体模板不能为空。")
+	}
+	if !utf8.ValidString(raw) || len(raw) > maxChannelBodyTemplateBytes {
+		return "", channelErr(400, "ALERTS_CHANNEL_VALIDATION", "自定义请求体模板必须是有效的 UTF-8，且不超过 64 KiB。")
+	}
+	return raw, nil
+}
+
+func isHTTPTokenChar(b byte) bool {
+	if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') {
+		return true
+	}
+	switch b {
+	case '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~':
+		return true
+	default:
+		return false
+	}
+}
+
+func isForbiddenChannelHeader(lowerName string) bool {
+	if strings.HasPrefix(lowerName, "proxy-") || strings.HasPrefix(lowerName, "x-vantage-") {
+		return true
+	}
+	_, forbidden := forbiddenChannelHeaders[lowerName]
+	return forbidden
+}
+
+func normalizeChannelHeaderName(raw string) (string, error) {
+	invalid := channelErr(400, "ALERTS_CHANNEL_VALIDATION", "请求头名称无效。")
+	if raw == "" || len(raw) > maxChannelHeaderNameBytes || !utf8.ValidString(raw) {
+		return "", invalid
+	}
+	for i := 0; i < len(raw); i++ {
+		if !isHTTPTokenChar(raw[i]) {
+			return "", invalid
+		}
+	}
+	if isForbiddenChannelHeader(strings.ToLower(raw)) {
+		return "", channelErr(400, "ALERTS_CHANNEL_VALIDATION", "不允许设置 Host、Content-Length、逐跳、代理或 X-Vantage-* 保留请求头。")
+	}
+	return raw, nil
+}
+
+func normalizeChannelHeaderValue(raw string) (string, error) {
+	invalid := channelErr(400, "ALERTS_CHANNEL_VALIDATION", "请求头值无效、包含控制字符或超过 4096 字节。")
+	if len(raw) > maxChannelHeaderValueBytes || !utf8.ValidString(raw) {
+		return "", invalid
+	}
+	for _, r := range raw {
+		if unicode.IsControl(r) {
+			return "", invalid
+		}
+	}
+	return raw, nil
+}
+
+func normalizeChannelHeaders(raw []ChannelHeaderInput) ([]ChannelHeader, error) {
+	if len(raw) > maxChannelHeaders {
+		return nil, channelErr(400, "ALERTS_CHANNEL_VALIDATION", "自定义请求头最多 32 项。")
+	}
+	headers := make([]ChannelHeader, 0, len(raw))
+	seen := make(map[string]struct{}, len(raw))
+	for _, item := range raw {
+		name, err := normalizeChannelHeaderName(item.Name)
+		if err != nil {
+			return nil, err
+		}
+		lowerName := strings.ToLower(name)
+		if _, duplicate := seen[lowerName]; duplicate {
+			return nil, channelErr(400, "ALERTS_CHANNEL_VALIDATION", "请求头名称不能重复。")
+		}
+		seen[lowerName] = struct{}{}
+		value, err := normalizeChannelHeaderValue(item.Value)
+		if err != nil {
+			return nil, err
+		}
+		headers = append(headers, ChannelHeader{Name: name, Value: value})
+	}
+	return headers, nil
+}
+
 func boolToInt(value bool) int {
 	if value {
 		return 1
@@ -186,15 +380,30 @@ func (s *Service) envChannelRecord() (channelRecord, bool) {
 	}
 	return channelRecord{
 		ID: EnvChannelID, Name: envChannelName, URL: raw, Secret: s.cfg.WebhookSecret, Enabled: true,
+		Method: ChannelMethodPost, Headers: []ChannelHeader{}, BodyMode: BodyModeVantage,
 	}, true
 }
 
 func channelConfigView(rec channelRecord, source string, editable bool, createdAt, updatedAt *int64) ChannelConfigView {
+	method := rec.Method
+	if method == "" {
+		method = ChannelMethodPost
+	}
+	bodyMode := rec.BodyMode
+	if bodyMode == "" {
+		bodyMode = BodyModeVantage
+	}
+	headers := make([]ChannelHeaderView, 0, len(rec.Headers))
+	for _, header := range rec.Headers {
+		headers = append(headers, ChannelHeaderView{Name: header.Name, Secret: true})
+	}
 	view := ChannelConfigView{
 		ID: rec.ID, Name: rec.Name, Source: source, Type: "webhook",
 		URL: redactWebhookURL(rec.URL), Enabled: rec.Enabled,
 		SecretConfigured: strings.TrimSpace(rec.Secret) != "", Editable: editable,
-		CreatedAt: createdAt, UpdatedAt: updatedAt,
+		Method: method, Headers: headers, BodyMode: bodyMode,
+		BodyConfigured: bodyMode != BodyModeVantage && rec.BodyTemplate != "",
+		CreatedAt:      createdAt, UpdatedAt: updatedAt,
 	}
 	if parsed, err := url.Parse(rec.URL); err == nil {
 		view.Scheme = strings.ToLower(parsed.Scheme)
@@ -211,25 +420,51 @@ func sourceForChannelID(id string) string {
 	return ChannelSourceConfigured
 }
 
+func (s *Service) encryptChannelHeaders(headers []ChannelHeader) (any, error) {
+	if len(headers) == 0 {
+		return nil, nil
+	}
+	raw, err := json.Marshal(headers)
+	if err != nil {
+		return nil, err
+	}
+	return auth.EncryptSecretWithContext(string(raw), s.key, channelHeadersContext)
+}
+
+func (s *Service) encryptChannelBodyTemplate(template string) (any, error) {
+	if template == "" {
+		return nil, nil
+	}
+	return auth.EncryptSecretWithContext(template, s.key, channelBodyTemplateContext)
+}
+
+func errChannelDecrypt() error {
+	return errors.New("alerts: 已保存的 Webhook 渠道无法解密：VANTAGE_DATA_KEY 不匹配或数据已损坏。")
+}
+
 // loadStoredChannels reads and decrypts every persisted channel. Encrypted rows
 // without a usable key fail closed; plaintext is never returned or used.
 func (s *Service) loadStoredChannels(ctx context.Context) ([]channelRecord, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, name, url_enc, secret_enc, enabled, created_at, updated_at
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name, url_enc, secret_enc, enabled, created_at, updated_at,
+		method, headers_enc, body_mode, body_template_enc
 		FROM alerts_channels ORDER BY created_at, rowid`)
 	if err != nil {
 		return nil, err
 	}
 	type storedRow struct {
-		id, name, urlEnc string
-		secretEnc        sql.NullString
-		enabled          int
-		createdAt        int64
-		updatedAt        int64
+		id, name, urlEnc     string
+		secretEnc            sql.NullString
+		enabled              int
+		createdAt, updatedAt int64
+		method, bodyMode     string
+		headersEnc           sql.NullString
+		bodyTemplateEnc      sql.NullString
 	}
 	stored := make([]storedRow, 0, 4)
 	for rows.Next() {
 		var row storedRow
-		if err := rows.Scan(&row.id, &row.name, &row.urlEnc, &row.secretEnc, &row.enabled, &row.createdAt, &row.updatedAt); err != nil {
+		if err := rows.Scan(&row.id, &row.name, &row.urlEnc, &row.secretEnc, &row.enabled, &row.createdAt, &row.updatedAt,
+			&row.method, &row.headersEnc, &row.bodyMode, &row.bodyTemplateEnc); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -250,17 +485,49 @@ func (s *Service) loadStoredChannels(ctx context.Context) ([]channelRecord, erro
 	for _, row := range stored {
 		rawURL, err := auth.DecryptSecretWithContext(row.urlEnc, s.key, channelURLContext)
 		if err != nil {
-			return nil, errors.New("alerts: 已保存的 Webhook 渠道无法解密：VANTAGE_DATA_KEY 不匹配或数据已损坏。")
+			return nil, errChannelDecrypt()
 		}
 		secret := ""
 		if row.secretEnc.Valid && row.secretEnc.String != "" {
 			secret, err = auth.DecryptSecretWithContext(row.secretEnc.String, s.key, channelSecretContext)
 			if err != nil {
-				return nil, errors.New("alerts: 已保存的 Webhook 渠道无法解密：VANTAGE_DATA_KEY 不匹配或数据已损坏。")
+				return nil, errChannelDecrypt()
 			}
+		}
+		headers := []ChannelHeader{}
+		if row.headersEnc.Valid && row.headersEnc.String != "" {
+			rawHeaders, err := auth.DecryptSecretWithContext(row.headersEnc.String, s.key, channelHeadersContext)
+			if err != nil {
+				return nil, errChannelDecrypt()
+			}
+			if err := json.Unmarshal([]byte(rawHeaders), &headers); err != nil {
+				return nil, errChannelDecrypt()
+			}
+			if headers == nil {
+				headers = []ChannelHeader{}
+			}
+		}
+		bodyTemplate := ""
+		if row.bodyTemplateEnc.Valid && row.bodyTemplateEnc.String != "" {
+			bodyTemplate, err = auth.DecryptSecretWithContext(row.bodyTemplateEnc.String, s.key, channelBodyTemplateContext)
+			if err != nil {
+				return nil, errChannelDecrypt()
+			}
+		}
+		method, err := normalizeChannelMethod(row.method)
+		if err != nil {
+			method = ChannelMethodPost
+		}
+		bodyMode, err := normalizeChannelBodyMode(row.bodyMode)
+		if err != nil {
+			bodyMode = BodyModeVantage
+		}
+		if bodyMode == BodyModeVantage {
+			bodyTemplate = ""
 		}
 		out = append(out, channelRecord{
 			ID: row.id, Name: row.name, URL: rawURL, Secret: secret, Enabled: row.enabled != 0,
+			Method: method, Headers: headers, BodyMode: bodyMode, BodyTemplate: bodyTemplate,
 			CreatedAt: row.createdAt, UpdatedAt: row.updatedAt,
 		})
 	}
@@ -366,7 +633,8 @@ func (s *Service) ListChannels(ctx context.Context) (*ChannelListView, error) {
 }
 
 // CreateChannel persists a new encrypted channel. Persistence requires a valid
-// VANTAGE_DATA_KEY; URL and signing secret are stored as enc:v1 AES-GCM values.
+// VANTAGE_DATA_KEY; URL, signing secret, custom header values and a custom body
+// template are stored as enc:v1 AES-GCM values.
 func (s *Service) CreateChannel(ctx context.Context, input ChannelCreateInput) (*ChannelConfigView, error) {
 	if s == nil {
 		return nil, errors.New("alerts: nil service")
@@ -387,6 +655,29 @@ func (s *Service) CreateChannel(ctx context.Context, input ChannelCreateInput) (
 	secret, err := normalizeChannelSecret(input.Secret)
 	if err != nil {
 		return nil, err
+	}
+	method, err := normalizeChannelMethod(input.Method)
+	if err != nil {
+		return nil, err
+	}
+	headers, err := normalizeChannelHeaders(input.Headers)
+	if err != nil {
+		return nil, err
+	}
+	bodyMode, err := normalizeChannelBodyMode(input.BodyMode)
+	if err != nil {
+		return nil, err
+	}
+	bodyTemplate := ""
+	if bodyMode == BodyModeVantage {
+		if strings.TrimSpace(input.BodyTemplate) != "" {
+			return nil, channelErr(400, "ALERTS_CHANNEL_VALIDATION", "Vantage 默认 JSON 格式不能同时设置自定义请求体模板。")
+		}
+	} else {
+		bodyTemplate, err = normalizeChannelBodyTemplate(input.BodyTemplate)
+		if err != nil {
+			return nil, err
+		}
 	}
 	enabled := true
 	if input.Enabled != nil {
@@ -416,16 +707,30 @@ func (s *Service) CreateChannel(ctx context.Context, input ChannelCreateInput) (
 		}
 		secretArg = secretEnc
 	}
+	headersArg, err := s.encryptChannelHeaders(headers)
+	if err != nil {
+		return nil, err
+	}
+	bodyTemplateArg, err := s.encryptChannelBodyTemplate(bodyTemplate)
+	if err != nil {
+		return nil, err
+	}
 	nowMs := s.now().UnixMilli()
 	id := "ch_" + randomToken(8)
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO alerts_channels(id, name, url_enc, secret_enc, enabled, created_at, updated_at)
-		VALUES(?, ?, ?, ?, ?, ?, ?)`, id, name, urlEnc, secretArg, boolToInt(enabled), nowMs, nowMs); err != nil {
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO alerts_channels(
+		id, name, url_enc, secret_enc, enabled, created_at, updated_at, method, headers_enc, body_mode, body_template_enc
+	) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, name, urlEnc, secretArg, boolToInt(enabled), nowMs, nowMs, method, headersArg, bodyMode, bodyTemplateArg); err != nil {
 		if mapped := channelErrIfUnique(err); mapped != err {
 			return nil, mapped
 		}
 		return nil, err
 	}
-	rec := channelRecord{ID: id, Name: name, URL: rawURL, Secret: secret, Enabled: enabled, CreatedAt: nowMs, UpdatedAt: nowMs}
+	rec := channelRecord{
+		ID: id, Name: name, URL: rawURL, Secret: secret, Enabled: enabled,
+		Method: method, Headers: headers, BodyMode: bodyMode, BodyTemplate: bodyTemplate,
+		CreatedAt: nowMs, UpdatedAt: nowMs,
+	}
 	createdAt, updatedAt := rec.CreatedAt, rec.UpdatedAt
 	view := channelConfigView(rec, ChannelSourceConfigured, true, &createdAt, &updatedAt)
 	return &view, nil
@@ -493,6 +798,48 @@ func (s *Service) UpdateChannel(ctx context.Context, id string, input ChannelUpd
 			rec.Secret = secret
 		}
 	}
+	if input.Method != nil {
+		method, err := normalizeChannelMethod(*input.Method)
+		if err != nil {
+			return nil, err
+		}
+		rec.Method = method
+	}
+	if input.Headers != nil {
+		headers, err := normalizeChannelHeaders(*input.Headers)
+		if err != nil {
+			return nil, err
+		}
+		rec.Headers = headers
+	}
+	bodyMode, err := normalizeChannelBodyMode(rec.BodyMode)
+	if err != nil {
+		return nil, err
+	}
+	if input.BodyMode != nil {
+		bodyMode, err = normalizeChannelBodyMode(*input.BodyMode)
+		if err != nil {
+			return nil, err
+		}
+	}
+	bodyTemplate := rec.BodyTemplate
+	if bodyMode == BodyModeVantage {
+		if input.BodyTemplate != nil && strings.TrimSpace(*input.BodyTemplate) != "" {
+			return nil, channelErr(400, "ALERTS_CHANNEL_VALIDATION", "Vantage 默认 JSON 格式不能同时设置自定义请求体模板。")
+		}
+		bodyTemplate = ""
+	} else {
+		candidate := bodyTemplate
+		if input.BodyTemplate != nil && strings.TrimSpace(*input.BodyTemplate) != "" {
+			candidate = *input.BodyTemplate
+		}
+		bodyTemplate, err = normalizeChannelBodyTemplate(candidate)
+		if err != nil {
+			return nil, err
+		}
+	}
+	rec.BodyMode = bodyMode
+	rec.BodyTemplate = bodyTemplate
 	becameDisabled := false
 	if input.Enabled != nil {
 		becameDisabled = rec.Enabled && !*input.Enabled
@@ -510,9 +857,18 @@ func (s *Service) UpdateChannel(ctx context.Context, id string, input ChannelUpd
 		}
 		secretArg = secretEnc
 	}
+	headersArg, err := s.encryptChannelHeaders(rec.Headers)
+	if err != nil {
+		return nil, err
+	}
+	bodyTemplateArg, err := s.encryptChannelBodyTemplate(rec.BodyTemplate)
+	if err != nil {
+		return nil, err
+	}
 	nowMs := s.now().UnixMilli()
-	if _, err := s.db.ExecContext(ctx, `UPDATE alerts_channels SET name = ?, url_enc = ?, secret_enc = ?, enabled = ?, updated_at = ? WHERE id = ?`,
-		rec.Name, urlEnc, secretArg, boolToInt(rec.Enabled), nowMs, rec.ID); err != nil {
+	if _, err := s.db.ExecContext(ctx, `UPDATE alerts_channels SET name = ?, url_enc = ?, secret_enc = ?, enabled = ?,
+		method = ?, headers_enc = ?, body_mode = ?, body_template_enc = ?, updated_at = ? WHERE id = ?`,
+		rec.Name, urlEnc, secretArg, boolToInt(rec.Enabled), rec.Method, headersArg, rec.BodyMode, bodyTemplateArg, nowMs, rec.ID); err != nil {
 		if mapped := channelErrIfUnique(err); mapped != err {
 			return nil, mapped
 		}

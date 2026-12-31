@@ -740,3 +740,31 @@
     gap: 4px;
   }
 }
+
+/* API key permission selection */
+.api-keys-panel .ak-perm-all,
+.api-keys-panel .ak-perm-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  cursor: pointer;
+}
+.api-keys-panel .ak-perm-all input,
+.api-keys-panel .ak-perm-item input {
+  width: 15px;
+  height: 15px;
+  margin: 2px 0 0;
+  accent-color: var(--primary);
+  flex-shrink: 0;
+}
+.api-keys-panel .ak-perm-all span,
+.api-keys-panel .ak-perm-item span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.api-keys-panel .ak-perm-all strong,
+.api-keys-panel .ak-perm-item strong { font-size: 12.5px; font-weight: 650; color: var(--ak-ink); }
+.api-keys-panel .ak-perm-all small,
+.api-keys-panel .ak-perm-item small { font-size: 11.5px; line-height: 1.45; color: var(--ak-muted); }
+.api-keys-panel .ak-perms { display: flex; flex-direction: column; gap: 10px; margin-top: 4px; }
+.api-keys-panel .ak-perms-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.api-keys-panel .ak-perms-presets { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.api-keys-panel .ak-perm-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 16px; padding: 12px; border: 1px solid var(--ak-line); border-radius: var(--radius-card); background: var(--ak-surface-soft); }
+@media (max-width: 680px) { .api-keys-panel .ak-perm-grid { grid-template-columns: minmax(0, 1fr); } }

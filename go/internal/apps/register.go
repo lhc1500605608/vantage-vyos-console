@@ -2,6 +2,7 @@ package apps
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,10 +23,11 @@ import (
 
 // Module bundles the container-engine services exposed through Register.
 type Module struct {
-	Backend containers.Backend
-	Pulls   *containers.PullService
-	Center  *AppCenter
-	Stacks  *StacksService
+	Backend  containers.Backend
+	Pulls    *containers.PullService
+	Center   *AppCenter
+	Stacks   *StacksService
+	Insights *containers.InsightsService
 	// Registry is nil when optional container management is disabled.
 	Registry *registry.Client
 
@@ -121,7 +123,43 @@ func NewModule(srv *httpapi.Server) (*Module, error) {
 			return nil, fmt.Errorf("apps: registry client: %w", err)
 		}
 	}
-	return &Module{Backend: backend, Pulls: pulls, Center: center, Stacks: stacks, Registry: hub, srv: srv}, nil
+	return &Module{
+		Backend:  backend,
+		Pulls:    pulls,
+		Center:   center,
+		Stacks:   stacks,
+		Insights: containers.NewInsightsService(backend, stackInsightsProvider{stacks: stacks}),
+		Registry: hub,
+		srv:      srv,
+	}, nil
+}
+
+type stackInsightsProvider struct {
+	stacks *StacksService
+}
+
+func (p stackInsightsProvider) ComposeInsights(ctx context.Context) (containers.ComposeInsightCounts, error) {
+	unavailable := containers.ComposeInsightCounts{Available: false}
+	if p.stacks == nil {
+		return unavailable, nil
+	}
+	data, err := p.stacks.List(ctx)
+	if err != nil {
+		return unavailable, err
+	}
+	if !data.Engine.Available {
+		return unavailable, nil
+	}
+	counts := containers.ComposeInsightCounts{Available: true}
+	for _, stack := range data.Stacks {
+		switch stack.Status {
+		case "running":
+			counts.Running++
+		case "degraded", "failed":
+			counts.Abnormal++
+		}
+	}
+	return counts, nil
 }
 
 // Register builds the container/apps/stacks module and mounts every route on the
@@ -187,6 +225,7 @@ func (m *Module) Mount(srv *httpapi.Server) {
 
 	// ── Container engine: containers, images, networks, volumes ─────────────
 	mux.Handle("GET /api/containers", m.endpoint(m.handleContainers))
+	mux.Handle("GET /api/containers/insights", m.endpoint(m.handleContainerInsights))
 	mux.Handle("GET /api/containers/{id}/logs", m.endpoint(m.handleContainerLogs))
 	for _, action := range []string{"start", "stop", "restart"} {
 		mux.Handle("POST /api/containers/{id}/"+action, m.endpoint(m.containerActionHandler(action)))
@@ -247,6 +286,22 @@ func (m *Module) handleContainers(w http.ResponseWriter, r *http.Request) error 
 		return err
 	}
 	httpapi.WriteJSON(w, http.StatusOK, containers.DockerDataForUser(data, user))
+	return nil
+}
+
+func (m *Module) handleContainerInsights(w http.ResponseWriter, r *http.Request) error {
+	user, err := requireUser(r)
+	if err != nil {
+		return err
+	}
+	if m.Insights == nil {
+		return model.NewAppError(503, "DOCKER_UNAVAILABLE", "容器洞察服务不可用。")
+	}
+	data, err := m.Insights.Get(r.Context())
+	if err != nil {
+		return err
+	}
+	httpapi.WriteJSON(w, http.StatusOK, containers.ContainerInsightsForUser(data, user))
 	return nil
 }
 

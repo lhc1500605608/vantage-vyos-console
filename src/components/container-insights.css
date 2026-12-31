@@ -1,0 +1,368 @@
+.ci-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  padding: 14px 16px 15px;
+}
+
+.ci-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+
+.ci-title-wrap {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  min-width: 0;
+}
+
+.ci-title-icon {
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-control);
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+}
+
+.ci-title-wrap h2 {
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 740;
+  letter-spacing: -0.01em;
+  line-height: 1.4;
+}
+
+.ci-title-wrap .badge {
+  flex-shrink: 0;
+  height: 20px;
+  padding: 0 7px;
+  font-size: 10px;
+}
+
+.ci-updated {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ci-report {
+  display: grid;
+  grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr) minmax(0, 0.9fr);
+  gap: 10px;
+}
+
+.ci-group {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+  padding: 9px 12px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface-soft);
+}
+
+.ci-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  line-height: 1.45;
+}
+
+.ci-metrics {
+  display: grid;
+  align-items: start;
+  gap: 5px 12px;
+  min-width: 0;
+}
+
+.ci-metrics-containers {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+.ci-metrics-images {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.ci-metrics-compose {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.ci-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.ci-metric span {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ci-metric strong {
+  color: var(--ink);
+  font-size: 19px;
+  font-weight: 780;
+  letter-spacing: -0.03em;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+}
+
+.ci-metric.is-accent strong {
+  color: var(--accent-strong);
+}
+
+.ci-metric.is-ok strong {
+  color: var(--tone-success-fg);
+}
+
+.ci-metric.is-danger strong {
+  color: var(--tone-danger-fg);
+}
+
+.ci-unavailable {
+  display: flex;
+  align-items: center;
+  min-height: 32px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.ci-charts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.ci-chart {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding: 9px 11px 7px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface-soft);
+}
+
+.ci-chart-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ci-chart-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 680;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.ci-chart-title svg {
+  flex-shrink: 0;
+  color: var(--accent-strong);
+}
+
+.ci-chart-memory .ci-chart-title svg {
+  color: var(--blue);
+}
+
+.ci-chart-value {
+  overflow: hidden;
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 760;
+  letter-spacing: -0.02em;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ci-chart-value.is-compact {
+  color: var(--ink-soft);
+  font-size: 10.5px;
+  font-weight: 680;
+  letter-spacing: 0;
+}
+
+.ci-chart-plot {
+  position: relative;
+  height: 88px;
+  min-width: 0;
+}
+
+.ci-chart-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.ci-chart-grid {
+  stroke: var(--line);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+.ci-chart-grid.is-baseline {
+  stroke: var(--line-strong);
+}
+
+.ci-chart-line {
+  fill: none;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.ci-chart-area {
+  stroke: none;
+  opacity: 0.14;
+}
+
+.ci-series.is-cpu .ci-chart-line {
+  stroke: var(--accent);
+}
+
+.ci-series.is-cpu .ci-chart-area,
+.ci-series.is-cpu .ci-chart-dot {
+  fill: var(--accent);
+}
+
+.ci-series.is-memory .ci-chart-line {
+  stroke: var(--blue);
+}
+
+.ci-series.is-memory .ci-chart-area,
+.ci-series.is-memory .ci-chart-dot {
+  fill: var(--blue);
+}
+
+.ci-series.is-rx .ci-chart-line {
+  stroke: var(--accent);
+}
+
+.ci-series.is-rx .ci-chart-area,
+.ci-series.is-rx .ci-chart-dot {
+  fill: var(--accent);
+}
+
+.ci-series.is-tx .ci-chart-line {
+  stroke: var(--orange);
+}
+
+.ci-series.is-tx .ci-chart-area,
+.ci-series.is-tx .ci-chart-dot {
+  fill: var(--orange);
+}
+
+.ci-chart-dot {
+  stroke: var(--surface);
+  stroke-width: 1;
+}
+
+.ci-chart-empty {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted-2);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.ci-chart-range {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--muted-2);
+  font-size: 9.5px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+
+.ci-compact-state {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 48px;
+  padding: 10px 14px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.ci-compact-state .btn {
+  margin-left: 2px;
+}
+
+@media (max-width: 1120px) {
+  .ci-report {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .ci-group-containers {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 900px) {
+  .ci-charts {
+    grid-template-columns: 1fr;
+  }
+
+  .ci-chart-plot {
+    height: 82px;
+  }
+}
+
+@media (max-width: 640px) {
+  .ci-panel {
+    padding: 12px;
+  }
+
+  .ci-report {
+    grid-template-columns: 1fr;
+  }
+
+  .ci-group-containers {
+    grid-column: auto;
+  }
+
+  .ci-metrics-containers {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}

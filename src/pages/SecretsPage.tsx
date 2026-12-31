@@ -37,16 +37,6 @@ const SECRET_VALUE_MAX = 16_384;
 const INVALID_VALUE_CHARS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
 const SECRET_REF_PATTERN = /\$\{SECRET:([a-z][a-z0-9_]{1,63})\}/g;
 
-function SecretExample() {
-  return (
-    <>
-      <pre className="secrets-example" aria-label="Compose 密钥引用示例">
-        <code>{'services:\n  db:\n    image: postgres:16\n    environment:\n      POSTGRES_PASSWORD: ${SECRET:db_password}'}</code>
-      </pre>
-    </>
-  );
-}
-
 export function SecretsPage() {
   useDocumentTitle('密钥库');
   const { user } = useAuth();
@@ -278,18 +268,6 @@ export function SecretsPage() {
               未配置有效的 <code>VANTAGE_DATA_KEY</code>，暂时无法创建、轮换或使用密钥。请配置后重启服务。
             </Notice>
           )}
-
-          <div className="secrets-guide">
-            <Notice tone="info" compact title="引用方式">
-              <p>
-                在 Compose 的 <code>environment</code> 中用 <code>{'${SECRET:name}'}</code> 引用。
-              </p>
-              <p>
-                部署时注入，YAML 与数据库只保存引用；轮换后需重新部署栈才会生效。
-              </p>
-              <SecretExample />
-            </Notice>
-          </div>
 
           <div className="secrets-layout">
             <section className="card secrets-form-card" ref={formCardRef} aria-labelledby="secret-form-title">

@@ -2,6 +2,7 @@ package backup
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -553,5 +555,187 @@ func TestServiceWebDAVStatusRedaction(t *testing.T) {
 	}
 	if !st2.Configured || !st2.WebDAV.Configured || st2.WebDAV.Code != WebDAVCodeInsecureURL || (st2.WebDAV.Target != "" && st2.WebDAV.Target != "http://dav.example.com") {
 		t.Fatalf("svc2 WebDAV status: %+v", st2.WebDAV)
+	}
+}
+
+type webDAVCapture struct {
+	mu    sync.Mutex
+	auths []string
+	paths []string
+}
+
+func newWebDAVCaptureServer(t *testing.T) (*httptest.Server, *webDAVCapture) {
+	t.Helper()
+	capture := &webDAVCapture{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		capture.mu.Lock()
+		capture.auths = append(capture.auths, r.Header.Get("Authorization"))
+		capture.paths = append(capture.paths, r.URL.Path)
+		capture.mu.Unlock()
+		w.WriteHeader(http.StatusCreated)
+	}))
+	t.Cleanup(server.Close)
+	return server, capture
+}
+
+func (c *webDAVCapture) snapshot() ([]string, []string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.auths...), append([]string(nil), c.paths...)
+}
+
+func basicAuthHeader(user, pass string) string {
+	return "Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+pass))
+}
+
+func TestServiceRunWithWebDAVPerRunIsolationAndEnvFallback(t *testing.T) {
+	store, _ := newTestStore(t, targetNative)
+	dir := filepath.Join(t.TempDir(), "backups")
+	envServer, envCapture := newWebDAVCaptureServer(t)
+	uiAServer, uiACapture := newWebDAVCaptureServer(t)
+	uiBServer, uiBCapture := newWebDAVCaptureServer(t)
+	anonServer, anonCapture := newWebDAVCaptureServer(t)
+
+	settings := LoadWebDAVSettings(envMap(map[string]string{
+		EnvWebDAVURL:      envServer.URL + "/env-secret/",
+		EnvWebDAVUsername: "env-user",
+		EnvWebDAVPassword: "env-pass",
+	}))
+	if !settings.Ready || settings.Config == nil {
+		t.Fatalf("env WebDAV settings not ready: %+v", settings)
+	}
+	seq := 0
+	now := func() time.Time {
+		seq++
+		return testNowTime.Add(time.Duration(seq) * time.Minute)
+	}
+	svc := NewService(ServiceOptions{
+		Dir: dir, Keep: 10, Passphrase: []byte(testPassphrase), Source: store, Now: now, KDF: fastKDF(), WebDAV: settings,
+	})
+	t.Cleanup(svc.Close)
+	ctx := context.Background()
+
+	targetA, _, err := NewWebDAVConfig(uiAServer.URL+"/private-a/", "user-a", "pass-a")
+	if err != nil {
+		t.Fatalf("NewWebDAVConfig A: %v", err)
+	}
+	targetB, _, err := NewWebDAVConfig(uiBServer.URL+"/private-b/", "user-b", "pass-b")
+	if err != nil {
+		t.Fatalf("NewWebDAVConfig B: %v", err)
+	}
+	anonTarget, _, err := NewWebDAVConfig(anonServer.URL+"/anon/", "", "")
+	if err != nil {
+		t.Fatalf("NewWebDAVConfig anonymous: %v", err)
+	}
+
+	summaryA, err := svc.RunWithWebDAV(ctx, targetA)
+	if err != nil {
+		t.Fatalf("RunWithWebDAV A: %v", err)
+	}
+	if summaryA.UploadStatus != "ok" || summaryA.UploadTarget != uiAServer.URL || summaryA.UploadCode != "" {
+		t.Fatalf("run A summary: %+v", summaryA)
+	}
+	auths, paths := uiACapture.snapshot()
+	if len(auths) != 1 || auths[0] != basicAuthHeader("user-a", "pass-a") || len(paths) != 1 || paths[0] != "/private-a/"+summaryA.Name {
+		t.Fatalf("target A upload auths=%v paths=%v", auths, paths)
+	}
+	if a, p := envCapture.snapshot(); len(a) != 0 || len(p) != 0 {
+		t.Fatalf("per-run target must not also upload to env destination: auths=%v paths=%v", a, p)
+	}
+
+	// The per-run target must not mutate the service's env destination.
+	st, err := svc.Status()
+	if err != nil {
+		t.Fatalf("Status after target A: %v", err)
+	}
+	if st.WebDAV.Target != envServer.URL || st.WebDAV.Code != WebDAVCodeReady || !st.WebDAV.Configured {
+		t.Fatalf("service WebDAV status mutated by per-run target: %+v", st.WebDAV)
+	}
+	if st.LastUpload == nil || st.LastUpload.Target != envServer.URL || st.LastUpload.Status != "ok" || st.LastUpload.Name != summaryA.Name {
+		t.Fatalf("status last upload after per-run target: %+v", st.LastUpload)
+	}
+
+	// Without an override the env destination is used as before.
+	summaryEnv, err := svc.Run(ctx)
+	if err != nil {
+		t.Fatalf("Run env fallback: %v", err)
+	}
+	if summaryEnv.UploadStatus != "ok" || summaryEnv.UploadTarget != envServer.URL {
+		t.Fatalf("env run summary: %+v", summaryEnv)
+	}
+	envAuths, envPaths := envCapture.snapshot()
+	if len(envAuths) != 1 || envAuths[0] != basicAuthHeader("env-user", "env-pass") || len(envPaths) != 1 || envPaths[0] != "/env-secret/"+summaryEnv.Name {
+		t.Fatalf("env upload auths=%v paths=%v", envAuths, envPaths)
+	}
+	if a, _ := uiACapture.snapshot(); len(a) != 1 {
+		t.Fatalf("env fallback also hit UI target A: %v", a)
+	}
+
+	// A second per-run target works after the env fallback run with no residue.
+	summaryB, err := svc.RunWithWebDAV(ctx, targetB)
+	if err != nil || summaryB.UploadStatus != "ok" || summaryB.UploadTarget != uiBServer.URL {
+		t.Fatalf("RunWithWebDAV B: %+v err=%v", summaryB, err)
+	}
+	authsB, pathsB := uiBCapture.snapshot()
+	if len(authsB) != 1 || authsB[0] != basicAuthHeader("user-b", "pass-b") || pathsB[0] != "/private-b/"+summaryB.Name {
+		t.Fatalf("target B upload auths=%v paths=%v", authsB, pathsB)
+	}
+	if a, _ := envCapture.snapshot(); len(a) != 1 {
+		t.Fatalf("target B also hit env destination: %v", a)
+	}
+
+	// Anonymous WebDAV is allowed and sends no Authorization header.
+	summaryAnon, err := svc.RunWithWebDAV(ctx, anonTarget)
+	if err != nil || summaryAnon.UploadStatus != "ok" || summaryAnon.UploadTarget != anonServer.URL {
+		t.Fatalf("anonymous RunWithWebDAV: %+v err=%v", summaryAnon, err)
+	}
+	anonAuths, anonPaths := anonCapture.snapshot()
+	if len(anonAuths) != 1 || anonAuths[0] != "" || len(anonPaths) != 1 || anonPaths[0] != "/anon/"+summaryAnon.Name {
+		t.Fatalf("anonymous upload auths=%v paths=%v", anonAuths, anonPaths)
+	}
+
+	// Invalid per-run target is rejected before touching files or network.
+	beforeManifest, _, err := ReadManifest(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RunWithWebDAV(ctx, &WebDAVConfig{}); !errors.Is(err, ErrInvalidWebDAV) {
+		t.Fatalf("invalid target Run = %v, want ErrInvalidWebDAV", err)
+	}
+	afterManifest, _, err := ReadManifest(dir)
+	if err != nil || len(afterManifest.Entries) != len(beforeManifest.Entries) {
+		t.Fatalf("invalid target changed manifest: before=%d after=%d err=%v", len(beforeManifest.Entries), len(afterManifest.Entries), err)
+	}
+
+	// RunWithWebDAV shares the existing operation lock and reports ErrBusy.
+	svc.opMu.Lock()
+	if _, err := svc.RunWithWebDAV(ctx, targetA); !errors.Is(err, ErrBusy) {
+		svc.opMu.Unlock()
+		t.Fatalf("RunWithWebDAV while locked = %v, want ErrBusy", err)
+	}
+	svc.opMu.Unlock()
+	if a, _ := uiACapture.snapshot(); len(a) != 1 {
+		t.Fatalf("busy RunWithWebDAV still uploaded: %v", a)
+	}
+}
+
+func TestNewWebDAVConfigOptionalCredentialsAndValidation(t *testing.T) {
+	cfg, code, err := NewWebDAVConfig("https://dav.example.com/private/files", " alice ", "secret")
+	if err != nil || code != "" || cfg.Target() != "https://dav.example.com" || cfg.DirectoryURL() != "https://dav.example.com/private/files/" || cfg.Username() != "alice" {
+		t.Fatalf("NewWebDAVConfig valid = %+v code=%q err=%v", cfg, code, err)
+	}
+	anon, code, err := NewWebDAVConfig("http://127.0.0.1:8080/dav", "", "")
+	if err != nil || code != "" || anon.Username() != "" || anon.DirectoryURL() != "http://127.0.0.1:8080/dav/" {
+		t.Fatalf("NewWebDAVConfig loopback anonymous = %+v code=%q err=%v", anon, code, err)
+	}
+	if _, code, err := NewWebDAVConfig("http://dav.example.com/dav", "", ""); err == nil || code != WebDAVCodeInsecureURL {
+		t.Fatalf("insecure per-run URL code=%q err=%v", code, err)
+	}
+	if _, code, err := NewWebDAVConfig("https://dav.example.com/dav", "", "orphan-pass"); err == nil || code != WebDAVCodeBadUsername || strings.Contains(err.Error(), "orphan-pass") {
+		t.Fatalf("password without username code=%q err=%v", code, err)
+	}
+	if _, code, err := NewWebDAVConfig("https://dav.example.com/dav", "a:b", "p"); err == nil || code != WebDAVCodeBadUsername {
+		t.Fatalf("bad username code=%q err=%v", code, err)
 	}
 }

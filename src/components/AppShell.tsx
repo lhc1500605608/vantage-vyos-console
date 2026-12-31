@@ -11,7 +11,6 @@ import {
   CircleHelp,
   Command,
   CornerDownLeft,
-  FlaskConical,
   Globe2,
   History,
   LayoutDashboard,
@@ -20,12 +19,11 @@ import {
   LogOut,
   Menu,
   Moon,
-  Palette,
-  Radio,
   RadioTower,
   Route,
   Search,
   Server,
+  Settings,
   Settings2,
   ShieldAlert,
   ShieldCheck,
@@ -43,7 +41,6 @@ import { api, errorMessage } from '../api';
 import { SEVERITY_META, cx, initials, roleLabel, timeAgo } from '../lib/format';
 import type { SearchResults, SecurityData } from '../../shared/types';
 import { AppearanceBackdrop } from './AppearanceBackdrop';
-import { AppearanceDialog } from './AppearanceDialog';
 import { ChangesConfirmBanner, ChangesOverlay } from './ChangesOverlay';
 import { Spinner } from './ui';
 
@@ -99,6 +96,7 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       { to: '/diagnostics', label: '网络诊断', icon: Activity },
       { to: '/system', label: '系统与变更', icon: Settings2 },
+      { to: '/settings', label: '系统设置', icon: Settings },
       { to: '/account/security', label: '账户安全', icon: ShieldCheck },
       { to: '/admin/users', label: '用户与权限', icon: UserCog, adminOnly: true },
       { to: '/admin/secrets', label: '密钥库', icon: LockKeyhole, adminOnly: true },
@@ -123,22 +121,11 @@ const SEARCH_PAGES: { path: string; title: string; group: string; icon: LucideIc
   { path: '/vpn', title: '远程接入', group: '安全', icon: Globe2, keywords: 'vpn wireguard wg tailscale peer 对等端 密钥 握手 远程接入 tailnet 节点' },
   { path: '/diagnostics', title: '网络诊断', group: '系统', icon: Activity, keywords: 'diagnostics ping traceroute tracert dns nslookup tcp port 排障 丢包 延迟 解析 端口探测 wol wake-on-lan 网络唤醒' },
   { path: '/system', title: '系统与变更', group: '系统', icon: Settings2, keywords: 'system settings config change history 系统 配置 审计日志 变更' },
+  { path: '/settings', title: '系统设置', group: '系统', icon: Settings, keywords: 'settings preferences appearance theme wallpaper registries mirror 系统设置 外观 主题 背景 壁纸 镜像 仓库 设置 偏好' },
   { path: '/admin/users', title: '用户与权限', group: '系统', icon: UserCog, keywords: 'user users permission permissions role account admin operator viewer 用户 用户管理 权限 授权 账号 角色 管理员 操作员 访客 rbac access', adminOnly: true },
   { path: '/account/security', title: '账户安全', group: '系统', icon: ShieldCheck, keywords: 'account security mfa totp 2fa 双因素 多因素 身份验证器 动态码 两步验证 authenticator 账户安全 安全设置' },
   { path: '/admin/secrets', title: '密钥库', group: '系统', icon: LockKeyhole, keywords: 'secret vault compose password aes 密钥库 密钥 密文 加密 环境变量 凭据 密码 轮换', adminOnly: true },
 ];
-
-/** Resolves the sidebar title and icon for the current route (longest prefix wins). */
-function findActiveNavItem(pathname: string): NavItem | undefined {
-  let match: NavItem | undefined;
-  for (const group of NAV_GROUPS) {
-    for (const item of group.items) {
-      const matches = item.end ? pathname === item.to : pathname === item.to || pathname.startsWith(`${item.to}/`);
-      if (matches && (!match || item.to.length > match.to.length)) match = item;
-    }
-  }
-  return match;
-}
 
 function BrandMark() {
   return (
@@ -158,9 +145,6 @@ function Sidebar({
   const { user, mode, meta, logout } = useAuth();
   const containersEnabled = meta?.features?.containers !== false;
   const navigate = useNavigate();
-  const location = useLocation();
-  const activeItem = findActiveNavItem(location.pathname);
-  const ActiveIcon = activeItem?.icon ?? LayoutDashboard;
 
   const handleLogout = async () => {
     await logout();
@@ -175,16 +159,16 @@ function Sidebar({
           <span className="brand-copy">
             <strong>Vantage</strong>
           </span>
+          <span
+            className={cx('sidebar-live-dot', mode === 'live' && 'is-live')}
+            title={mode === 'live' ? '已连接实时设备' : '演示设备'}
+            aria-label={mode === 'live' ? '已连接实时设备' : '演示设备'}
+            role="status"
+          />
         </NavLink>
         <button type="button" className="sidebar-mobile-close" onClick={onClose} aria-label="关闭导航">
           <X size={19} />
         </button>
-      </div>
-
-      <div className="sidebar-page" title="当前页面">
-        <ActiveIcon size={14} className="sidebar-page-icon" aria-hidden="true" />
-        <strong className="sidebar-page-name">{activeItem?.label ?? '页面不存在'}</strong>
-        <span className={cx('sidebar-live-dot', mode === 'live' && 'is-live')} title={mode === 'live' ? '已连接实时设备' : '演示设备'} />
       </div>
 
       <nav className="sidebar-nav" aria-label="功能导航">
@@ -237,19 +221,15 @@ function Topbar({
   onOpenSearch,
   theme,
   onToggleTheme,
-  onSetTheme,
 }: {
   onOpenMenu: () => void;
   onOpenSearch: () => void;
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
-  onSetTheme: (theme: 'light' | 'dark') => void;
 }) {
-  const { mode } = useAuth();
   const { state, setDrawerOpen } = useChanges();
   const security = useApi<SecurityData>('/security');
   const [notifyOpen, setNotifyOpen] = useState(false);
-  const [appearanceOpen, setAppearanceOpen] = useState(false);
   const notifyRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
   const pending = state?.pendingConfirm ?? null;
@@ -289,10 +269,6 @@ function Topbar({
       </button>
 
       <div className="topbar-right">
-        <span className={cx('mode-pill', mode === 'live' ? 'mode-live' : 'mode-demo')} title={mode === 'live' ? '已连接 VyOS 设备' : '模拟数据，不影响真实设备'}>
-          {mode === 'live' ? <Radio size={13} /> : <FlaskConical size={13} />}
-          {mode === 'live' ? '实时模式' : '演示模式'}
-        </span>
         <button type="button" className="icon-button topbar-history" title="变更中心" aria-label="打开变更中心" onClick={() => setDrawerOpen(true)}>
           <History size={18} />
           {changeCount > 0 && <span className="topbar-count">{changeCount}</span>}
@@ -302,16 +278,6 @@ function Topbar({
         </button>
         <button type="button" className="icon-button" onClick={onToggleTheme} title={theme === 'dark' ? '切换到浅色外观' : '切换到深色外观'} aria-label="切换外观主题">
           {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
-        </button>
-        <button
-          type="button"
-          className={cx('icon-button', appearanceOpen && 'is-active')}
-          onClick={() => setAppearanceOpen(true)}
-          title="外观设置"
-          aria-label="外观设置"
-          aria-haspopup="dialog"
-        >
-          <Palette size={18} />
         </button>
         <div className="topbar-notify" ref={notifyRef}>
           <button
@@ -380,9 +346,6 @@ function Topbar({
           )}
         </div>
       </div>
-      {appearanceOpen && (
-        <AppearanceDialog theme={theme} onThemeChange={onSetTheme} onClose={() => setAppearanceOpen(false)} />
-      )}
     </header>
   );
 }
@@ -610,6 +573,15 @@ export function AppShell() {
   }, [theme]);
 
   useEffect(() => {
+    const onTheme = (event: Event) => {
+      const next = (event as CustomEvent<'light' | 'dark'>).detail;
+      if (next === 'light' || next === 'dark') setTheme(next);
+    };
+    window.addEventListener('vantage:theme-change', onTheme);
+    return () => window.removeEventListener('vantage:theme-change', onTheme);
+  }, []);
+
+  useEffect(() => {
     const handler = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
@@ -633,7 +605,7 @@ export function AppShell() {
       <Sidebar mobileOpen={mobileOpen} onClose={() => setMobileOpen(false)} />
       {mobileOpen && <div className="mobile-scrim" onClick={() => setMobileOpen(false)} aria-hidden="true" />}
       <div className="main">
-        <Topbar onOpenMenu={() => setMobileOpen(true)} onOpenSearch={() => setSearchOpen(true)} theme={theme} onToggleTheme={toggleTheme} onSetTheme={setTheme} />
+        <Topbar onOpenMenu={() => setMobileOpen(true)} onOpenSearch={() => setSearchOpen(true)} theme={theme} onToggleTheme={toggleTheme} />
         <ChangesConfirmBanner />
         <Outlet />
       </div>

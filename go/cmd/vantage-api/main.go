@@ -23,6 +23,7 @@ import (
 	"vantage/internal/httpapi"
 	"vantage/internal/ops"
 	"vantage/internal/router"
+	"vantage/internal/settings"
 	"vantage/internal/store"
 )
 
@@ -61,9 +62,15 @@ func main() {
 	if err := appearance.Register(srv); err != nil {
 		log.Fatalf("[vantage] appearance registration failed: %v", err)
 	}
+	if err := settings.Register(srv); err != nil {
+		log.Fatalf("[vantage] system settings registration failed: %v", err)
+	}
 	// Admin-only encrypted backup management: guardd owns the passphrase and
 	// backup files; the API reaches it only through the restricted API socket.
-	backupModule := backupweb.NewModule(cfg.BackupSocket)
+	backupModule, err := backupweb.NewModuleWithConfig(cfg.BackupSocket, srv.Store.DB(), cfg.VantageDataKey)
+	if err != nil {
+		log.Fatalf("[vantage] encrypted backup configuration failed: %v", err)
+	}
 	if err := backupModule.Register(srv); err != nil {
 		log.Fatalf("[vantage] encrypted backup registration failed: %v", err)
 	}

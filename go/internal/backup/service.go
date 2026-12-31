@@ -500,6 +500,24 @@ func (s *Service) Status() (Status, error) {
 // configured directory and applies the configured retention, reusing the
 // existing Run (Create + manifest + prune) implementation.
 func (s *Service) Run(ctx context.Context) (RunSummary, error) {
+	return s.run(ctx, nil)
+}
+
+// RunWithWebDAV creates one backup and uses target for this run's optional
+// WebDAV upload. A nil target keeps the service's configured destination
+// (guardd environment). A non-nil target never mutates the service
+// configuration and is discarded when the call returns. Run/Verify/download
+// exclusion still applies across all callers.
+func (s *Service) RunWithWebDAV(ctx context.Context, target *WebDAVConfig) (RunSummary, error) {
+	if target != nil {
+		if _, err := target.clone(); err != nil {
+			return RunSummary{}, ErrInvalidWebDAV
+		}
+	}
+	return s.run(ctx, target)
+}
+
+func (s *Service) run(ctx context.Context, target *WebDAVConfig) (RunSummary, error) {
 	if s.disabledCode != "" {
 		return RunSummary{}, s.disabledError()
 	}
@@ -513,7 +531,7 @@ func (s *Service) Run(ctx context.Context) (RunSummary, error) {
 	started := s.now().UTC()
 	jobCtx, cancel := context.WithTimeout(ctx, s.jobTimeout)
 	defer cancel()
-	result, err := s.runLocked(jobCtx)
+	result, err := s.runLocked(jobCtx, target)
 	if err != nil {
 		op := OperationView{Kind: "run", StartedAt: started, FinishedAt: s.now().UTC(), OK: false, Code: "FAILED"}
 		if errors.Is(err, ErrBusy) {
@@ -539,7 +557,7 @@ func (s *Service) Run(ctx context.Context) (RunSummary, error) {
 	return result, nil
 }
 
-func (s *Service) runLocked(ctx context.Context) (RunSummary, error) {
+func (s *Service) runLocked(ctx context.Context, target *WebDAVConfig) (RunSummary, error) {
 	if err := s.requireSafeDir(false); err != nil {
 		return RunSummary{}, err
 	}
@@ -552,7 +570,9 @@ func (s *Service) runLocked(ctx context.Context) (RunSummary, error) {
 		Now:        s.now,
 		KDF:        s.kdf,
 	}
-	if s.webdav.Ready && s.webdav.Config != nil {
+	if target != nil {
+		runOpts.WebDAV = target
+	} else if s.webdav.Ready && s.webdav.Config != nil {
 		runOpts.WebDAV = s.webdav.Config
 	} else if s.webdav.Configured {
 		runOpts.WebDAVCode = s.webdav.Code

@@ -208,7 +208,6 @@ export function RoutingPage() {
         }
       />
 
-      {data?.notices?.map((notice) => <Notice key={notice} tone="info">{notice}</Notice>)}
       {loading && !data && <LoadingState label="正在读取路由配置…" rows={4} />}
       {error && !data && <ErrorState message={error} onRetry={refetch} />}
 
@@ -274,8 +273,8 @@ export function RoutingPage() {
 
             {kernelErrors.length > 0 && (
               <div className="card-pad kernel-route-errors">
-                <Notice tone={kernelAvailable ? 'warning' : 'info'} compact>
-                  内核路由读取提示：{kernelErrors.join('；')}
+                <Notice tone="warning" compact>
+                  内核路由读取失败：{kernelErrors.join('；')}
                 </Notice>
               </div>
             )}
@@ -562,9 +561,6 @@ export function RoutingPage() {
             <span className="field-hint">最多 60 个字符。</span>
           </label>
           {formError && <Notice tone="danger">{formError}</Notice>}
-          <Notice tone="info" compact>
-            仅修改静态路由配置，内核路由为只读。
-          </Notice>
         </form>
       </Modal>
 

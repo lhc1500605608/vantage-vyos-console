@@ -2,25 +2,25 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   CircleX,
   Clock3,
+  Cloud,
   Download,
   FileArchive,
   HardDrive,
-  Info,
   ListChecks,
-  LockKeyhole,
   RefreshCw,
-  Terminal,
 } from 'lucide-react';
 import { api, ApiRequestError, downloadBackupCiphertext, errorMessage } from '../api';
 import { useToast } from '../context/ToastContext';
 import { formatBytes, formatCount } from '../lib/format';
 import { Badge, EmptyState, LoadingState, Notice, Spinner } from './ui';
+import { BackupWebDAVDialog } from './BackupWebDAVDialog';
 import type {
   BackupEntry,
   BackupLastOperation,
   BackupRunResult,
   BackupStatus,
   BackupVerifyResult,
+  BackupWebDAVConfigView,
 } from '../../shared/types';
 import '../styles/backup.css';
 
@@ -232,6 +232,8 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
   const [downloading, setDownloading] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<ActionNotice | null>(null);
   const [verifyResult, setVerifyResult] = useState<BackupVerifyResult | null>(null);
+  const [webdavConfig, setWebdavConfig] = useState<BackupWebDAVConfigView | null>(null);
+  const [webdavDialogOpen, setWebdavDialogOpen] = useState(false);
   // Synchronous guard so a double click cannot submit two backup, verify or download requests before React re-renders.
   const actionInFlight = useRef(false);
 
@@ -262,10 +264,28 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
     void fetchStatus(false);
   }, [fetchStatus]);
 
+  const fetchWebDAVConfig = useCallback(async () => {
+    try {
+      setWebdavConfig(await api<BackupWebDAVConfigView>('/backups/webdav'));
+    } catch {
+      // Older backends may not expose WebDAV config endpoints.
+    }
+  }, []);
+
+  useEffect(() => {
+    void fetchWebDAVConfig();
+  }, [fetchWebDAVConfig]);
+
   useEffect(() => {
     if (!refreshToken) return;
     void fetchStatus(true);
-  }, [refreshToken, fetchStatus]);
+    void fetchWebDAVConfig();
+  }, [refreshToken, fetchStatus, fetchWebDAVConfig]);
+
+  const handleWebDAVChanged = useCallback((view: BackupWebDAVConfigView) => {
+    setWebdavConfig(view);
+    void fetchStatus(true);
+  }, [fetchStatus]);
 
   // While guardd reports a running job, poll until it finishes so disabled buttons re-enable on their own.
   useEffect(() => {
@@ -328,7 +348,7 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
       setActionNotice({
         tone: uploadFailed ? 'warning' : 'success',
         title: uploadFailed ? '本地归档已创建，WebDAV 上传失败' : '加密备份归档已创建',
-        message: `已生成 ${result.name}（${formatBytes(result.size)}，${result.container || 'tar.gz'}），快照 ${result.snapshot || '未记录'}；保留 ${result.kept} 份（策略 ${result.retention} 份），清理 ${result.pruned} 份，跳过 ${result.skipped} 份${uploadNote}。归档仅含加密的路由配置，不含 Vantage 数据库。`,
+        message: `已生成 ${result.name}（${formatBytes(result.size)}，${result.container || 'tar.gz'}），快照 ${result.snapshot || '未记录'}；保留 ${result.kept} 份（策略 ${result.retention} 份），清理 ${result.pruned} 份，跳过 ${result.skipped} 份${uploadNote}。`,
       });
       if (uploadFailed) toast.warning(`本地归档 ${result.name} 已保留；WebDAV 上传失败（${result.uploadCode || '未知错误'}）。`, 'WebDAV 上传失败');
       else toast.success(`已创建 ${result.name}：保留 ${result.kept} 份，清理 ${result.pruned} 份${result.uploadStatus === 'ok' ? '，已上传 WebDAV' : ''}。`, '加密备份归档完成');
@@ -377,7 +397,7 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
     setActionNotice(null);
     try {
       const result = await downloadBackupCiphertext(entry.name, entry.size);
-      toast.success(`已开始下载 ${result.name}（${formatBytes(result.size)}）；文件为 ${entry.container || (entry.name.endsWith('.tar.gz') ? 'tar.gz' : 'vngbak')} 加密备份，仅含密文与清单，需在主机侧用口令解密。`, '开始下载');
+      toast.success(`已开始下载 ${result.name}（${formatBytes(result.size)}）。`, '开始下载');
     } catch (err) {
       applyActionError(err, 'download');
     } finally {
@@ -396,14 +416,26 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
       <div className="card-head">
         <div>
           <div className="card-title"><HardDrive size={16} aria-hidden="true" />加密备份管理</div>
-          <div className="card-sub">生成、校验和下载单个加密 .tar.gz；可选 WebDAV 上传。恢复仅限主机。</div>
+          <div className="card-sub">创建、校验与下载备份，可选 WebDAV 上传。</div>
         </div>
         <div className="backup-head-actions">
           {status && <Badge tone={stateMeta.tone} dot>{stateMeta.label}</Badge>}
           <button
             type="button"
             className="btn btn-secondary btn-sm"
-            onClick={() => void fetchStatus(true)}
+            onClick={() => setWebdavDialogOpen(true)}
+            title="配置 WebDAV 上传目的地"
+          >
+            <Cloud size={14} aria-hidden="true" />
+            配置 WebDAV
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => {
+              void fetchStatus(true);
+              void fetchWebDAVConfig();
+            }}
             disabled={loading || refreshing || busyAction !== null}
             title="刷新备份状态与最近操作"
           >
@@ -414,13 +446,6 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
       </div>
 
       <div className="card-body backup-manager-body">
-        <p className="backup-boundary">
-          <LockKeyhole size={13} aria-hidden="true" />
-          <span>
-            <strong>仅保存路由配置。</strong> 每个备份为一个加密 <code>.tar.gz</code>，不含 Vantage 数据库或 <code>VANTAGE_DATA_KEY</code>。口令、目录与 WebDAV 由 root 在 guardd.env 配置，Web 不回显凭据。
-          </span>
-        </p>
-
         {loading && !status && <LoadingState label="正在读取加密备份状态…" rows={4} />}
 
         {!status && !loading && loadError && (
@@ -452,15 +477,14 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
             )}
 
             {state === 'disabled' && (
-              <Notice tone="info" compact title="Web 加密备份未启用">
+              <Notice tone="warning" compact title="Web 加密备份未启用">
                 {status.notice && <span>{status.notice} </span>}
-                请管理员在 guardd.env 中配置 <code>VANTAGE_BACKUP_PASSPHRASE_FILE</code>（推荐，仅 root 可读的 0600 文件）或 <code>VANTAGE_BACKUP_PASSPHRASE</code>，以及 <code>VANTAGE_BACKUP_DIR</code>，然后重启 guardd。
+                请管理员在 guardd.env 中配置 <code>VANTAGE_BACKUP_PASSPHRASE_FILE</code> 或 <code>VANTAGE_BACKUP_PASSPHRASE</code>，以及 <code>VANTAGE_BACKUP_DIR</code>，然后重启 guardd。
               </Notice>
             )}
             {state === 'legacy' && (
-              <Notice tone="info" compact title="加密备份管理不可用">
+              <Notice tone="warning" compact title="加密备份管理不可用">
                 {status.notice || '当前 guardd 不支持或拒绝了备份操作，请升级 guardd 或检查 API socket 授权。'}
-                {' '}不影响下方 CLI 参考。
               </Notice>
             )}
             {state === 'unreachable' && (
@@ -506,6 +530,11 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
                         <em className="backup-fact-note">
                           {status.webdav.code === 'WEBDAV_READY' ? '已启用，每次成功归档后上传' : `配置异常（${status.webdav.code}），本地备份不受影响`}
                         </em>
+                        {webdavConfig?.configured && (
+                          <em className="backup-fact-note">
+                            Web 配置{webdavConfig.enabled ? '' : '已停用'} · {webdavConfig.usernameConfigured ? '用户名已配置' : '无认证'}
+                          </em>
+                        )}
                       </>
                     )
                     : '未配置（仅本地备份目录）'}
@@ -575,11 +604,11 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
                 {busyAction === 'verify' ? <Spinner size={14} /> : <ListChecks size={14} />}
                 {busyAction === 'verify' ? '正在校验…' : '校验全部'}
               </button>
-              <span className="backup-action-hint">
-                {actionLocked
-                  ? `${lockedReason}。${status.busy && busyAction === null && !downloading ? '完成后会自动刷新状态。' : ''}`
-                  : '立即备份生成一个 .tar.gz 并按保留份数清理旧备份；配置 WebDAV 时同时上传。'}
-              </span>
+              {actionLocked && usable && (
+                <span className="backup-action-hint">
+                  {lockedReason}{status.busy && busyAction === null && !downloading ? ' 完成后会自动刷新状态。' : ''}
+                </span>
+              )}
             </div>
 
             {status.busy && busyAction === null && !downloading && (
@@ -609,7 +638,7 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
                 {verifyResult.total === 0 ? (
                   <p className="backup-verify-ok">没有可校验的备份。</p>
                 ) : verifyResult.failed === 0 ? (
-                  <p className="backup-verify-ok">所有备份校验通过，未写入文件或修改配置。</p>
+                  <p className="backup-verify-ok">所有备份校验通过。</p>
                 ) : (
                   <ul className="backup-verify-failures">
                     {verifyResult.results.filter((item) => !item.ok).map((item) => (
@@ -634,7 +663,7 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
                 </span>
               </div>
               {entries.length === 0 ? (
-                <p className="backup-empty">尚无备份，启用后可点击“立即备份”创建。</p>
+                <p className="backup-empty">尚无备份。</p>
               ) : (
                 <div className="table-wrap backup-table-wrap">
                   <table className="data-table backup-table">
@@ -670,7 +699,7 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
                           <td>
                             <div className="backup-container">
                               <Badge tone={entry.container === 'vngbak' ? 'neutral' : 'info'}>
-                                {entry.container || (entry.name.endsWith('.tar.gz') ? 'tar.gz' : 'vngbak')} · v{entry.formatVersion}
+                                {entry.container || (entry.name.endsWith('.tar.gz') ? 'tar.gz' : 'vngbak')}
                               </Badge>
                               {entry.uploadStatus === 'ok' && <em className="backup-fact-note">WebDAV 已上传</em>}
                               {entry.uploadStatus === 'failed' && (
@@ -684,7 +713,7 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
                               className="btn btn-secondary btn-sm"
                               onClick={() => void handleDownload(entry)}
                               disabled={actionLocked}
-                              title={actionLocked ? lockedReason : `下载该备份（${entry.container || (entry.name.endsWith('.tar.gz') ? '.tar.gz 归档' : '.vngbak')}，仅含密文与清单），不含明文与口令`}
+                              title={actionLocked ? lockedReason : '下载该备份'}
                             >
                               {downloading === entry.name ? <Spinner size={14} /> : <Download size={14} />}
                               {downloading === entry.name ? '下载中…' : '下载归档'}
@@ -696,23 +725,17 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
                   </table>
                 </div>
               )}
-              <p className="backup-table-note">
-                <Info size={13} aria-hidden="true" />
-                <span>
-                  新备份为单个 <code>.tar.gz</code>（v{entries[0]?.formatVersion ?? '—'}），兼容旧 <code>.vngbak</code>。下载前校验格式与完整性；校验全部只在内存中验证。
-                </span>
-              </p>
             </section>
-
-            <p className="backup-restore-note">
-              <Terminal size={13} aria-hidden="true" />
-              <span>
-                <strong>恢复仅限主机：</strong>停止 guardd 后以 root 执行 <code>vantage-ctl backup restore FILE --yes --passphrase-file …</code>，或运行 <code>vantage-ctl --direct</code> 在 Snapshots 按 <code>i</code> 导入。仅恢复路由配置。
-              </span>
-            </p>
           </>
         )}
       </div>
+
+      <BackupWebDAVDialog
+        open={webdavDialogOpen}
+        onClose={() => setWebdavDialogOpen(false)}
+        initialConfig={webdavConfig}
+        onChanged={handleWebDAVChanged}
+      />
     </section>
   );
 }

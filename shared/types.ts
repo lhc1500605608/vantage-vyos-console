@@ -932,6 +932,18 @@ export interface AlertChannelView {
   hasQuery: boolean;
 }
 
+export type AlertChannelMethod = 'POST' | 'PUT' | 'PATCH';
+
+/** Body format for outgoing webhooks: vantage = built-in event JSON; json/form/text = stored custom template. */
+export type AlertChannelBodyMode = 'vantage' | 'json' | 'form' | 'text';
+
+/** Configured custom header name only; every header value is redacted and never returned by the API. */
+export interface AlertChannelHeaderView {
+  name: string;
+  /** Always true: the value is stored encrypted and omitted from API responses. */
+  secret: boolean;
+}
+
 /** One admin-managed (or read-only env) webhook channel; url is redacted and the signing secret is never returned. */
 export interface AlertChannelConfig {
   id: string;
@@ -945,6 +957,14 @@ export interface AlertChannelConfig {
   enabled: boolean;
   secretConfigured: boolean;
   editable: boolean;
+  /** HTTP method; absent on older backends (treat as POST). */
+  method?: AlertChannelMethod | string;
+  /** Header names only; values are never returned. Empty/absent means no custom headers. */
+  headers?: AlertChannelHeaderView[];
+  /** Request body format; absent on older backends (treat as vantage). */
+  bodyMode?: AlertChannelBodyMode | string;
+  /** True when a custom body template is stored; template contents are never returned. */
+  bodyConfigured?: boolean;
   createdAt: number | null;
   updatedAt: number | null;
 }
@@ -1191,6 +1211,10 @@ export interface ReservationDraft {
   subnet: string;
 }
 
+export interface ReservationUpdateDraft extends ReservationDraft {
+  id: string;
+}
+
 export type ChangeInput =
   | { type: 'firewall.rule.add'; payload: FirewallRuleDraft }
   | { type: 'firewall.rule.edit'; payload: FirewallRuleDraft & { id: number } }
@@ -1219,6 +1243,7 @@ export type ChangeInput =
   | { type: 'security.block_source'; payload: { ip: string; reason: string; eventId?: string } }
   | { type: 'security.unblock_source'; payload: { groupId: string } }
   | { type: 'dhcp.reservation.add'; payload: ReservationDraft }
+  | { type: 'dhcp.reservation.update'; payload: ReservationUpdateDraft }
   | { type: 'dhcp.reservation.delete'; payload: { id: string } }
   | { type: 'wireguard.peer.add'; payload: WireGuardPeerDraft }
   | { type: 'wireguard.peer.edit'; payload: WireGuardPeerDraft }
@@ -1998,6 +2023,30 @@ export interface BackupWebDAVStatus {
   notice?: string;
 }
 
+/** Admin WebDAV destination stored by the Go API (GET/PUT/DELETE /api/backups/webdav). */
+export interface BackupWebDAVConfigView {
+  configured: boolean;
+  enabled: boolean;
+  /** Redacted scheme://host[:port] only; the URL path and credentials are never returned. */
+  target?: string;
+  usernameConfigured: boolean;
+  passwordConfigured: boolean;
+  /** False when stored config cannot be read or no data key is configured. */
+  available: boolean;
+  /** False when VANTAGE_DATA_KEY is absent and credentials cannot be encrypted. */
+  encryptionAvailable: boolean;
+}
+
+/** Full PUT body; blank URL/username/password keep existing values and clear flags remove credentials. */
+export interface BackupWebDAVConfigInput {
+  enabled: boolean;
+  url: string;
+  username: string;
+  password: string;
+  clearUsername?: boolean;
+  clearPassword?: boolean;
+}
+
 export interface BackupUploadView {
   name: string;
   status: 'ok' | 'failed' | string;
@@ -2126,4 +2175,108 @@ export interface ApiKeyListResult {
 export interface ApiKeyCreateResult {
   apiKey: ApiKeyMetadata;
   token: string;
+}
+
+/** Container pull source: Docker Hub direct, the tested domestic mirror, or a custom mirror host. */
+export type RegistryMode = 'official' | 'mirror' | 'custom';
+
+/** Registry selection returned by GET/PUT /api/settings/system; never affects VyOS config. */
+export interface SystemRegistrySettings {
+  mode: RegistryMode;
+  /** Server-provided domestic mirror preset (currently docker.m.daocloud.io). */
+  presetMirror: string;
+  /** Validated host[:port] used when mode is `custom`; empty for other modes. */
+  custom: string;
+}
+
+/** Redacted proxy configuration; the password is never returned, only whether one is stored. */
+export interface SystemProxySettings {
+  httpProxy: string;
+  httpsProxy: string;
+  noProxy: string;
+  username: string;
+  passwordConfigured: boolean;
+}
+
+/** Response of GET/PUT /api/settings/system and POST /api/settings/system/proxy/ack. */
+export interface SystemSettings {
+  registry: SystemRegistrySettings;
+  proxy: SystemProxySettings;
+  /** True after generated Podman files changed until an admin acknowledges restarting vantage-podman. */
+  restartRequired: boolean;
+  /** False when the server has no valid VANTAGE_DATA_KEY, so proxy credentials cannot be saved. */
+  credentialsAvailable: boolean;
+  updatedAt: number | null;
+}
+
+/** Full-replacement body accepted by PUT /api/settings/system (admin). */
+export interface SystemSettingsUpdate {
+  registry: {
+    mode: RegistryMode;
+    custom: string;
+  };
+  proxy: {
+    httpProxy: string;
+    httpsProxy: string;
+    noProxy: string;
+    username: string;
+    /** Empty keeps the stored password for the same username; never echoed back by the API. */
+    password: string;
+    /** Clears stored username/password; conflicts with non-empty username/password. */
+    clearCredentials: boolean;
+  };
+}
+
+// ── Container insights ──────────────────────────────────────────────────────
+
+export interface ContainerInsightCounts {
+  total: number;
+  running: number;
+  /** Dead/restarting/removing/unknown containers or containers with unhealthy health; can overlap running. */
+  error: number;
+  /** Exited, stopped, or paused containers, excluding error states. */
+  stopped: number;
+  /** Created containers that have not been started. */
+  unused: number;
+}
+
+export interface ImageInsightCounts {
+  total: number;
+  /** Images whose ID is referenced by at least one container. */
+  used: number;
+  unused: number;
+}
+
+export interface ComposeInsightCounts {
+  /** False when the stacks service is unreachable or its engine snapshot is unavailable. */
+  available: boolean;
+  running: number;
+  abnormal: number;
+}
+
+export interface ContainerInsightsReport {
+  containers: ContainerInsightCounts;
+  images: ImageInsightCounts;
+  compose: ComposeInsightCounts;
+}
+
+export interface ContainerInsightPoint {
+  timestamp: number;
+  /** Sum of running-container CPU percentages (can exceed 100 on multi-core hosts). */
+  cpuPercent: number;
+  memoryBytes: number;
+  /** Cumulative across running containers; null when network counters were unavailable. */
+  networkRxBytes: number | null;
+  networkTxBytes: number | null;
+}
+
+export interface ContainerInsightsData {
+  engine: DockerEngineInfo;
+  /** True for demo simulation, including demo-only synthetic network counters. */
+  simulated: boolean;
+  generatedAt: number;
+  sampleIntervalMs: number;
+  retentionMs: number;
+  report: ContainerInsightsReport;
+  series: ContainerInsightPoint[];
 }

@@ -2,8 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -200,22 +204,33 @@ func TestGuarddAPIBackupOpsRestrictions(t *testing.T) {
 	}
 
 	// Parameter smuggling and unsupported restore/delete operations.
+	davTarget, _, err := backup.NewWebDAVConfig("https://dav.example.com/secret-dav-path", "dav-user", "dav-pass")
+	if err != nil {
+		t.Fatalf("NewWebDAVConfig: %v", err)
+	}
 	bad := []ipc.Request{
 		{Op: "backup-status", Name: validName},
 		{Op: "backup-status", Offset: 1},
 		{Op: "backup-status", Length: 1},
 		{Op: "backup-status", Summary: "x"},
+		{Op: "backup-status", BackupWebDAV: davTarget},
 		{Op: "backup-run", Name: validName},
 		{Op: "backup-run", Snapshot: "lkg-x.boot"},
 		{Op: "backup-run", Length: 16},
+		{Op: "backup-run", BackupWebDAV: &backup.WebDAVConfig{}},
+		{Op: "backup-run", Snapshot: "lkg-x.boot", BackupWebDAV: davTarget},
 		{Op: "backup-verify", Offset: 16},
+		{Op: "backup-verify", BackupWebDAV: davTarget},
 		{Op: "backup-download", Name: validName},
 		{Op: "backup-download", Length: 16},
 		{Op: "backup-download", Name: validName, Offset: -1, Length: 16},
 		{Op: "backup-download", Name: validName, Offset: 0, Length: backup.MaxDownloadChunkBytes + 1},
 		{Op: "backup-download", Name: validName, Length: 16, Summary: "x"},
+		{Op: "backup-download", Name: validName, Length: 16, BackupWebDAV: davTarget},
 		{Op: "status", Name: validName},
+		{Op: "status", BackupWebDAV: davTarget},
 		{Op: "apply", Length: 16},
+		{Op: "apply", BackupWebDAV: davTarget},
 		{Op: "backup-restore"},
 		{Op: "backup-delete"},
 		{Op: "backup-prune"},
@@ -256,5 +271,101 @@ func TestGuarddAPIBackupOpsRestrictions(t *testing.T) {
 	}
 	if backend.loadCalls != 0 || backend.confirmCalls != 0 || backend.saveCalls != 0 {
 		t.Fatalf("backup operations touched the router backend: %+v", backend)
+	}
+}
+
+type guarddWebDAVSource struct{}
+
+func (guarddWebDAVSource) ReadSnapshot(string) (guard.SnapshotInfo, []byte, error) {
+	return guard.SnapshotInfo{Name: "lkg-test.boot", Fingerprint: strings.Repeat("ab", 32)}, []byte("interfaces {}\n"), nil
+}
+
+func TestGuarddAPIForwardsEphemeralWebDAVTarget(t *testing.T) {
+	ctx := context.Background()
+	backend := &svcBackend{current: "fp-pre"}
+	svc, _, _, _ := newTestService(t, backend)
+	peer := ipc.Peer{UID: 1001, GID: 1001}
+	const (
+		uiUser  = "guardd-ui-user-canary"
+		uiPass  = "guardd-ui-pass-canary"
+		uiPath  = "/guardd-ui-dav-secret/"
+		envUser = "guardd-env-user-canary"
+		envPass = "guardd-env-pass-canary"
+		envPath = "/guardd-env-dav-secret/"
+	)
+	var envHits, uiHits int
+	var uiAuth, uiPathSeen, envAuth, envPathSeen string
+	uiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		uiHits++
+		uiAuth = r.Header.Get("Authorization")
+		uiPathSeen = r.URL.Path
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer uiServer.Close()
+	envServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		envHits++
+		envAuth = r.Header.Get("Authorization")
+		envPathSeen = r.URL.Path
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer envServer.Close()
+
+	envSettings := backup.LoadWebDAVSettings(envOf(map[string]string{
+		backup.EnvWebDAVURL:      envServer.URL + envPath,
+		backup.EnvWebDAVUsername: envUser,
+		backup.EnvWebDAVPassword: envPass,
+	}))
+	if !envSettings.Ready || envSettings.Config == nil {
+		t.Fatalf("env WebDAV settings not ready: %+v", envSettings)
+	}
+	svc.backups = backup.NewService(backup.ServiceOptions{
+		Dir:        filepath.Join(t.TempDir(), "backups"),
+		Keep:       5,
+		Passphrase: []byte(guardTestPassphrase),
+		Source:     guarddWebDAVSource{},
+		KDF:        &backup.KDFParams{N: 16384, R: 8, P: 1, KeyLen: 32},
+		WebDAV:     envSettings,
+	})
+	t.Cleanup(svc.backups.Close)
+
+	target, _, err := backup.NewWebDAVConfig(uiServer.URL+uiPath, uiUser, uiPass)
+	if err != nil {
+		t.Fatalf("NewWebDAVConfig: %v", err)
+	}
+	resp := svc.handleAPI(ctx, peer, ipc.Request{Op: "backup-run", BackupWebDAV: target})
+	if !resp.OK || resp.BackupRun == nil {
+		t.Fatalf("backup-run with ephemeral target: %+v", resp)
+	}
+	if resp.BackupRun.UploadStatus != "ok" || resp.BackupRun.UploadTarget != uiServer.URL || resp.BackupRun.UploadCode != "" {
+		t.Fatalf("ephemeral summary: %+v", resp.BackupRun)
+	}
+	wantUIAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte(uiUser+":"+uiPass))
+	if uiHits != 1 || uiAuth != wantUIAuth || uiPathSeen != uiPath+resp.BackupRun.Name {
+		t.Fatalf("UI upload hits=%d auth=%q path=%q", uiHits, uiAuth, uiPathSeen)
+	}
+	if envHits != 0 {
+		t.Fatalf("ephemeral run also uploaded to env destination: hits=%d", envHits)
+	}
+	raw, _ := json.Marshal(resp)
+	for _, secret := range []string{uiUser, uiPass, "guardd-ui-dav-secret", envUser, envPass, "guardd-env-dav-secret"} {
+		if strings.Contains(string(raw), secret) {
+			t.Fatalf("backup-run response leaked %q: %s", secret, raw)
+		}
+	}
+
+	// Without a target the same guardd service keeps using its env destination.
+	resp = svc.handleAPI(ctx, peer, ipc.Request{Op: "backup-run"})
+	if !resp.OK || resp.BackupRun == nil || resp.BackupRun.UploadStatus != "ok" || resp.BackupRun.UploadTarget != envServer.URL {
+		t.Fatalf("env fallback backup-run: %+v", resp)
+	}
+	wantEnvAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte(envUser+":"+envPass))
+	if envHits != 1 || envAuth != wantEnvAuth || envPathSeen != envPath+resp.BackupRun.Name || uiHits != 1 {
+		t.Fatalf("env upload hits=%d auth=%q path=%q uiHits=%d", envHits, envAuth, envPathSeen, uiHits)
+	}
+	st := svc.handleAPI(ctx, peer, ipc.Request{Op: "backup-status"})
+	if !st.OK || st.BackupStatus == nil || st.BackupStatus.WebDAV.Target != envServer.URL {
+		t.Fatalf("guardd status destination changed: %+v", st.BackupStatus)
 	}
 }

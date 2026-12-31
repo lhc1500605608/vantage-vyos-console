@@ -3,11 +3,13 @@ package alerts
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -25,6 +27,8 @@ const (
 // HTTPS to HTTP or exceeds the redirect limit. It is a permanent delivery
 // failure: retrying cannot make a cross-origin redirect safe.
 var errRedirectRejected = errors.New("webhook redirect rejected")
+
+var errWebhookBodyTooLarge = errors.New("webhook body too large")
 
 // newHTTPClient builds the only HTTP client used for webhook delivery. It uses
 // the standard library transport with a total timeout, bounded connection reuse
@@ -76,14 +80,32 @@ type attemptOutcome struct {
 	retryAfter time.Duration
 }
 
-func (s *Service) postWebhook(ctx context.Context, channel channelRecord, eventID string, body []byte) attemptOutcome {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, channel.URL, bytes.NewReader(body))
+func (s *Service) postWebhook(ctx context.Context, channel channelRecord, eventID string, payload []byte) attemptOutcome {
+	body, err := buildWebhookBody(channel, payload)
+	if err != nil {
+		if errors.Is(err, errWebhookBodyTooLarge) {
+			return attemptOutcome{permanent: true, errText: "custom webhook body too large"}
+		}
+		return attemptOutcome{permanent: true, errText: "invalid webhook request body"}
+	}
+	method := channel.Method
+	if method == "" {
+		method = ChannelMethodPost
+	}
+	req, err := http.NewRequestWithContext(ctx, method, channel.URL, bytes.NewReader(body))
 	if err != nil {
 		return attemptOutcome{permanent: true, errText: "invalid webhook request"}
 	}
 	at := s.now()
 	for key, value := range signatureHeaders(channel.Secret, eventID, at, body) {
 		req.Header.Set(key, value)
+	}
+	req.Header.Set("Content-Type", webhookContentType(channel))
+	for _, header := range channel.Headers {
+		if strings.EqualFold(header.Name, "Content-Type") {
+			continue
+		}
+		req.Header.Set(header.Name, header.Value)
 	}
 	resp, err := s.client.Do(req)
 	if err != nil {
@@ -120,6 +142,127 @@ func (s *Service) postWebhook(ctx context.Context, channel channelRecord, eventI
 	// Any other non-2xx (notably 3xx redirects that were not followed and
 	// permanent 4xx such as 400/401/403/404/410/422) will not succeed on retry.
 	return attemptOutcome{permanent: true, httpStatus: &status, errText: errText + " (permanent)"}
+}
+
+func webhookContentType(channel channelRecord) string {
+	for _, header := range channel.Headers {
+		if strings.EqualFold(header.Name, "Content-Type") && header.Value != "" {
+			return header.Value
+		}
+	}
+	switch channel.BodyMode {
+	case BodyModeForm:
+		return "application/x-www-form-urlencoded"
+	case BodyModeText:
+		return "text/plain; charset=utf-8"
+	default:
+		return "application/json"
+	}
+}
+
+func buildWebhookBody(channel channelRecord, payload []byte) ([]byte, error) {
+	mode := channel.BodyMode
+	if mode == "" {
+		mode = BodyModeVantage
+	}
+	if mode == BodyModeVantage {
+		return payload, nil
+	}
+	switch mode {
+	case BodyModeJSON, BodyModeForm, BodyModeText:
+	default:
+		return nil, errors.New("unsupported webhook body mode")
+	}
+	var event StoredEvent
+	if err := json.Unmarshal(payload, &event); err != nil {
+		return nil, err
+	}
+	return renderWebhookBody(mode, channel.BodyTemplate, event, payload)
+}
+
+func jsonTemplateValue(value string) string {
+	encoded, err := json.Marshal(value)
+	if err != nil || len(encoded) < 2 {
+		return ""
+	}
+	return string(encoded[1 : len(encoded)-1])
+}
+
+// renderWebhookBody substitutes {{name}} placeholders in one pass. Replacement
+// values are never rescanned, so event text containing "{{...}}" stays literal.
+// JSON mode inserts JSON-escaped string contents for scalar placeholders and
+// the original event JSON for {{payload}}. Form mode URL-encodes every value.
+func renderWebhookBody(mode, template string, event StoredEvent, payload []byte) ([]byte, error) {
+	if template == "" {
+		return nil, errors.New("empty webhook body template")
+	}
+	if len(template) > maxChannelBodyTemplateBytes {
+		return nil, errWebhookBodyTooLarge
+	}
+	values := map[string]string{
+		"id":        event.ID,
+		"event":     event.Event,
+		"severity":  event.Severity,
+		"title":     event.Title,
+		"message":   event.Message,
+		"timestamp": strconv.FormatInt(event.Timestamp, 10),
+		"instance":  event.Instance,
+		"hostname":  event.Hostname,
+		"payload":   string(payload),
+	}
+	switch mode {
+	case BodyModeJSON:
+		for _, key := range []string{"id", "event", "severity", "title", "message", "timestamp", "instance", "hostname"} {
+			values[key] = jsonTemplateValue(values[key])
+		}
+	case BodyModeForm:
+		for key, value := range values {
+			values[key] = url.QueryEscape(value)
+		}
+	case BodyModeText:
+	default:
+		return nil, errors.New("unsupported webhook body mode")
+	}
+
+	var out strings.Builder
+	appendPart := func(part string) error {
+		if len(part) > maxWebhookRequestBytes-out.Len() {
+			return errWebhookBodyTooLarge
+		}
+		out.WriteString(part)
+		return nil
+	}
+	rest := template
+	for len(rest) > 0 {
+		start := strings.Index(rest, "{{")
+		if start < 0 {
+			if err := appendPart(rest); err != nil {
+				return nil, err
+			}
+			break
+		}
+		if err := appendPart(rest[:start]); err != nil {
+			return nil, err
+		}
+		closeRel := strings.Index(rest[start+2:], "}}")
+		if closeRel < 0 {
+			if err := appendPart(rest[start:]); err != nil {
+				return nil, err
+			}
+			break
+		}
+		end := start + 2 + closeRel + 2
+		token := rest[start+2 : end-2]
+		part := rest[start:end]
+		if replacement, ok := values[token]; ok {
+			part = replacement
+		}
+		if err := appendPart(part); err != nil {
+			return nil, err
+		}
+		rest = rest[end:]
+	}
+	return []byte(out.String()), nil
 }
 
 func isTimeoutError(err error) bool {

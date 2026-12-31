@@ -1389,47 +1389,21 @@
 .flow-risk-text.risk-high { color: var(--tone-danger-fg); }
 .flow-risk-text.risk-critical { color: var(--tone-critical-fg); }
 
-.client-drawer-tip {
+.client-reservation-form {
   display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  margin-top: 18px;
-  padding: 11px 12px;
-  border-radius: var(--radius-card);
+  flex-direction: column;
+  gap: 12px;
+}
+
+.client-reservation-note {
+  margin: 0;
   font-size: 11.5px;
-  line-height: 1.65;
-  color: var(--muted);
-  background: var(--surface-soft);
-  border: 1px solid var(--line);
-}
-
-.client-drawer-tip svg {
-  flex-shrink: 0;
-  margin-top: 2px;
-  color: var(--accent-strong);
-}
-
-.client-drawer-tip code {
-  padding: 1px 4px;
-  border-radius: 4px;
-  color: var(--ink-soft);
-  background: var(--surface-tint);
-}
-
-.client-detail-foot {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 6px 12px;
-  margin-top: 14px;
-  font-size: 10.5px;
+  line-height: 1.55;
   color: var(--muted);
 }
 
-.client-detail-foot span {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+.client-reservation-remove {
+  margin-right: auto;
 }
 
 @media (max-width: 1100px) {

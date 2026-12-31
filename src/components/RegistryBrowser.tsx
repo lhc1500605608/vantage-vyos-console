@@ -538,9 +538,6 @@ export function RegistryBrowser({
             </div>
 
             {bindPreset === '0.0.0.0' && ports.length > 0 && <Notice tone="warning" compact>端口已映射到全部网口，请确认 VyOS 防火墙规则，避免误暴露数据库等内部服务。</Notice>}
-            <Notice tone="info" compact>
-              提交后本机将拉取 <code>docker.io/{selected.repository}:{tag || '…'}</code> 并启动，可能耗时数十秒。镜像须为公开镜像。<strong>环境变量会传入容器，请只填写镜像需要的配置。</strong>
-            </Notice>
             {formError && <div className="registry-form-error" role="alert"><AlertTriangle size={15} /><span>{formError}</span></div>}
             <button type="button" className="registry-change-image" onClick={closeImage} disabled={installing}><ChevronLeft size={13} /> 返回选择其他镜像</button>
           </form>

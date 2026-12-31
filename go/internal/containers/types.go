@@ -55,6 +55,7 @@ type DockerContainer struct {
 	ID               string             `json:"id"`
 	Name             string             `json:"name"`
 	Image            string             `json:"image"`
+	imageID          string             `json:"-"`
 	Command          string             `json:"command"`
 	State            string             `json:"state"`
 	Health           string             `json:"health"`

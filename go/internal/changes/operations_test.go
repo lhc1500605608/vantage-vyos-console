@@ -468,8 +468,10 @@ func TestClientAndSecurityChanges(t *testing.T) {
 
 	live := baseContext()
 	live.Mode = ModeLive
-	_, err = PrepareChange(*live, []byte(`{"type":"client.block","payload":{"clientId":"guest-iphone"}}`), 1000)
-	wantAppError(t, err, 400, "LIVE_UNSUPPORTED")
+	liveBlock := mustPrepare(t, live, `{"type":"client.block","payload":{"clientId":"guest-iphone"}}`, 1000)
+	if liveBlock.Kind != ActClientBlock || len(liveBlock.Operations) != 4 {
+		t.Fatalf("live client block should use the managed forward rule: %+v", liveBlock)
+	}
 
 	_, err = PrepareChange(*ctx, []byte(`{"type":"security.block_source","payload":{"ip":"not-an-ip","reason":"测试"}}`), 1000)
 	wantAppError(t, err, 400, "VALIDATION_ERROR")

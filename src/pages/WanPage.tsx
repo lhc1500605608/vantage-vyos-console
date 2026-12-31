@@ -3,27 +3,23 @@ import {
   Activity,
   ArrowDown,
   ArrowUp,
-  CheckCircle2,
-  Clock3,
   Info,
   KeyRound,
-  LockKeyhole,
   Pencil,
   Plus,
   RadioTower,
   RefreshCw,
-  Route,
   Ruler,
   Trash2,
 } from 'lucide-react';
-import { Badge, EmptyState, ErrorState, LoadingState, Modal, Notice, PageHeader, Spinner, Switch } from '../components/ui';
+import { Badge, ErrorState, LoadingState, Modal, Notice, PageHeader, Spinner, Switch } from '../components/ui';
 import { useApi } from '../hooks/useApi';
 import { canWrite, useAuth } from '../context/AuthContext';
 import { useChanges } from '../context/ChangesContext';
 import { useToast } from '../context/ToastContext';
 import { errorMessage } from '../api';
 import { useDocumentTitle } from '../components/AppShell';
-import { formatBits, formatBytes, formatCount, formatDateTime } from '../lib/format';
+import { formatBits, formatBytes, formatCount } from '../lib/format';
 import type { InterfaceInfo, SecretListResult, WanBalanceRule, WanData, WanLoadBalancing, WanRuntime, WanSession, WanSessionCreateDraft, WanSessionEditDraft, WanSummary, WanVersionProfile } from '../../shared/types';
 import '../styles/wan.css';
 
@@ -82,10 +78,9 @@ function noticeTone(notice: string): 'info' | 'warning' {
   return /未知|不可用|无法|失败/.test(notice) ? 'warning' : 'info';
 }
 
-function WanOverview({ summary, demoUnmodeled }: { summary: WanSummary; demoUnmodeled: boolean }) {
+function WanOverview({ summary }: { summary: WanSummary }) {
   const v4 = summary.defaultEgressInterfaces ?? [];
   const v6 = summary.defaultEgressV6 ?? [];
-  const value = (count: number) => (demoUnmodeled ? '—' : formatCount(count));
   const egressChips = (devices: string[]) => (
     <div className="wan-chips">
       {devices.map((device) => <code key={device} className="mono wan-chip">{device}</code>)}
@@ -97,41 +92,32 @@ function WanOverview({ summary, demoUnmodeled }: { summary: WanSummary; demoUnmo
       <div className="wan-kpis">
         <div className="wan-kpi">
           <span>总会话</span>
-          <strong>{value(summary.total)}</strong>
-          <em>{demoUnmodeled ? '未模拟' : `${summary.enabled} 个已启用`}</em>
+          <strong>{formatCount(summary.total)}</strong>
+          <em>{summary.enabled} 个已启用</em>
         </div>
         <div className="wan-kpi">
           <span>已连接</span>
-          <strong>{value(summary.connected)}</strong>
-          <em>{demoUnmodeled ? '未模拟' : '健康状态为已连接'}</em>
+          <strong>{formatCount(summary.connected)}</strong>
         </div>
         <div className="wan-kpi">
           <span>未连接</span>
-          <strong>{value(summary.disconnected)}</strong>
-          <em>{demoUnmodeled ? '未模拟' : '含拨号中或未连通'}</em>
+          <strong>{formatCount(summary.disconnected)}</strong>
+          <em>含拨号中或未连通</em>
         </div>
         <div className="wan-kpi">
           <span>多 WAN</span>
-          <strong className="wan-kpi-word">{demoUnmodeled ? '—' : summary.multiWan ? '是' : '否'}</strong>
-          <em>{demoUnmodeled ? '未模拟' : summary.multiWan ? '已识别多出口' : '未识别多出口'}</em>
+          <strong className="wan-kpi-word">{summary.multiWan ? '是' : '否'}</strong>
+          <em>{summary.multiWan ? '已识别多出口' : '未识别多出口'}</em>
         </div>
       </div>
       <div className="wan-egress">
         <div className="wan-egress-row">
           <span className="wan-egress-label">IPv4 默认出口</span>
-          {demoUnmodeled
-            ? <span className="wan-chip-empty">未模拟</span>
-            : v4.length > 0 ? egressChips(v4) : <span className="wan-chip-empty">默认出口未知</span>}
+          {v4.length > 0 ? egressChips(v4) : <span className="wan-chip-empty">默认出口未知</span>}
         </div>
         <div className="wan-egress-row">
           <span className="wan-egress-label">IPv6 默认出口</span>
-          {demoUnmodeled
-            ? <span className="wan-chip-empty">未模拟</span>
-            : v6.length > 0 ? egressChips(v6) : <span className="wan-chip-empty">默认出口未知</span>}
-        </div>
-        <div className="wan-egress-note">
-          <span>运行态：{demoUnmodeled ? '未模拟' : summary.runtimeAvailable ? '已采集' : '未知'}</span>
-          <span>默认出口取自内核路由表；多 WAN 按启用会话数与默认出口判定。</span>
+          {v6.length > 0 ? egressChips(v6) : <span className="wan-chip-empty">默认出口未知</span>}
         </div>
       </div>
     </section>
@@ -300,9 +286,6 @@ function WanSessionCreateModal({ open, onClose }: { open: boolean; onClose: () =
       )}
     >
       <form id="wan-create-session-form" className="form-stack wan-edit-form" noValidate onSubmit={(event) => void handleSubmit(event)}>
-        <Notice tone="info" compact title="Vault 密钥引用">
-          请先在 <a href="/secrets">密钥库</a> 为用户名和密码分别创建密钥，再在此选择。新会话默认禁用，启用需另行确认。
-        </Notice>
         {secrets.error && <Notice tone="danger" compact>读取 Vault 密钥列表失败：{secrets.error}</Notice>}
         {!secrets.loading && secrets.data && !vaultAvailable && <Notice tone="warning" compact>Vault 当前不可用，无法创建会话。</Notice>}
         {!secrets.loading && vaultAvailable && secretOptions.length < 2 && <Notice tone="warning" compact>密钥库至少需要两项密钥（用户名、密码各一项）。</Notice>}
@@ -355,10 +338,6 @@ function WanSessionCreateModal({ open, onClose }: { open: boolean; onClose: () =
             <span className="field-hint">范围 576–9000；MRU 不得大于 MTU。</span>
           </label>
         </div>
-        <div className="wan-edit-preserve" role="note">
-          <LockKeyhole size={14} aria-hidden="true" />
-          <span>默认路由、按需拨号、IPv6、负载均衡和认证替换不在此配置。</span>
-        </div>
         {formError && <Notice tone="danger" compact>{formError}</Notice>}
       </form>
     </Modal>
@@ -390,7 +369,6 @@ function WanMtuMruModal({ session, onClose }: { session: WanSession | null; onCl
           <label className="field"><span className="field-label">MTU <em>*</em></span><input className="input mono" type="number" min={576} max={9000} step={1} value={mtuText} onChange={(e) => setMtuText(e.target.value)} disabled={saving || Boolean(session?.enabled)} data-autofocus /></label>
           <label className="field"><span className="field-label">MRU <em>*</em></span><input className="input mono" type="number" min={576} max={9000} step={1} value={mruText} onChange={(e) => setMruText(e.target.value)} disabled={saving || Boolean(session?.enabled)} /></label>
         </div>
-        <div className="wan-edit-preserve"><LockKeyhole size={14} aria-hidden="true" /><span>仅修改 {session?.name} 的 MTU/MRU，其它配置保持不变。</span></div>
         {session?.enabled && <Notice tone="danger" compact>该会话已启用，请先禁用并确认。</Notice>}
         {formError && <Notice tone="danger" compact>{formError}</Notice>}
       </form>
@@ -423,7 +401,6 @@ function WanAuthReplaceModal({ session, onClose }: { session: WanSession | null;
         {secrets.error && <Notice tone="danger" compact>读取 Vault 密钥失败：{secrets.error}</Notice>}
         {!secrets.loading && !available && <Notice tone="warning" compact>Vault 当前不可用。</Notice>}
         {!secrets.loading && available && options.length < 2 && <Notice tone="warning" compact>密钥库至少需要两项密钥。</Notice>}
-        <div className="wan-edit-preserve"><LockKeyhole size={14} aria-hidden="true" /><span>仅替换认证引用，不改 MTU/MRU、IPv6 或路由。</span></div>
         <div className="form-grid">
           <label className="field"><span className="field-label"><KeyRound size={13} aria-hidden="true" /> 新用户名 Vault 密钥 <em>*</em></span><select className="select mono" value={userRef} onChange={(e) => setUserRef(e.target.value)} disabled={saving || !available || Boolean(session?.enabled)}><option value="">请选择密钥引用</option>{options.map((o) => <option key={o.name} value={o.name}>{o.name}</option>)}</select></label>
           <label className="field"><span className="field-label"><KeyRound size={13} aria-hidden="true" /> 新密码 Vault 密钥 <em>*</em></span><select className="select mono" value={passRef} onChange={(e) => setPassRef(e.target.value)} disabled={saving || !available || Boolean(session?.enabled)}><option value="">请选择密钥引用</option>{options.map((o) => <option key={o.name} value={o.name}>{o.name}</option>)}</select></label>
@@ -456,7 +433,6 @@ function WanSessionDeleteModal({ session, onClose }: { session: WanSession | nul
       footer={<><button type="button" className="btn btn-secondary" onClick={onClose} disabled={saving}>取消</button><button type="submit" form="wan-delete-session-form" className="btn btn-danger" disabled={saving || !session || session.enabled}>{saving ? <Spinner size={15} /> : <Trash2 size={15} />}{saving ? '正在暂存…' : '暂存删除'}</button></>}>
       <form id="wan-delete-session-form" className="form-stack" onSubmit={(event) => void handleDelete(event)}>
         <Notice tone="warning" compact title="删除整段会话配置">将删除 <code>interfaces pppoe {session?.name}</code> 的全部配置（认证、MTU/MRU、IPv6 等），不影响源接口、其它会话或防火墙。应用后生效，确认超时自动回滚。</Notice>
-        <div className="wan-edit-preserve"><LockKeyhole size={14} aria-hidden="true" /><span>历史快照可能仍保留认证信息。</span></div>
         {session?.enabled && <Notice tone="danger" compact>该会话已启用，请先禁用并确认。</Notice>}
         {formError && <Notice tone="danger" compact>{formError}</Notice>}
       </form>
@@ -565,10 +541,6 @@ function WanSessionEditModal({ session, onClose }: { session: WanSession | null;
             <span className="field-hint">{enabled ? '保存后启用，拨号模式按既有配置。' : '保存后禁用，不删除会话或认证配置。'}</span>
           </div>
           <Switch checked={enabled} onChange={setEnabled} disabled={saving} label={`启用 PPPoE 会话 ${session?.name ?? ''}`} />
-        </div>
-        <div className="wan-edit-preserve" role="note">
-          <LockKeyhole size={14} aria-hidden="true" />
-          <span>认证、源接口、默认路由、拨号模式、IPv6、地址与负载均衡配置保持不变。</span>
         </div>
         {formError && <Notice tone="danger" compact>{formError}</Notice>}
       </form>
@@ -697,7 +669,6 @@ function WanVersionPanel({ profile }: { profile: WanVersionProfile }) {
       <div className="card-head">
         <div>
           <div className="card-title"><Info size={16} aria-hidden="true" />版本与拨号语法</div>
-          <div className="card-sub">对照版本预期与运行配置方言，提示兼容性风险</div>
         </div>
         <Badge tone={profile.dialectConflict ? 'warning' : profile.versionSource === 'vyos_info' ? 'info' : 'neutral'}>
           {profile.dialectConflict ? '语法不一致' : profile.versionSource === 'vyos_info' ? '已取得版本' : '版本证据有限'}
@@ -721,7 +692,6 @@ function WanVersionPanel({ profile }: { profile: WanVersionProfile }) {
             {warnings.map((warning, index) => <li key={`${index}-${warning}`}>{warning}</li>)}
           </ul>
         )}
-        <p className="wan-version-note"><Info size={13} aria-hidden="true" /><span>{profile.notice} 负载均衡配置：{profile.loadBalancingObserved ? '已观测' : '未知'}。</span></p>
       </div>
     </section>
   );
@@ -758,90 +728,34 @@ function WanLoadBalancingPanel({ lb }: { lb: WanLoadBalancing }) {
       <div className="card-head">
         <div>
           <div className="card-title"><Activity size={16} aria-hidden="true" />WAN 负载均衡与健康策略</div>
-          <div className="card-sub">只读展示 VyOS <code>load-balancing wan</code> 配置</div>
         </div>
-        <Badge tone={lb.configured ? 'info' : 'neutral'}><LockKeyhole size={12} aria-hidden="true" />{lb.configured ? '已配置 · 只读' : '未配置 · 只读'}</Badge>
+        <Badge tone="info">已配置</Badge>
       </div>
       <div className="card-body wan-lb-body">
-        {!lb.configured ? <p className="wan-lb-note"><Info size={13} aria-hidden="true" /><span>{lb.notice}</span></p> : (
-          <>
-            <div className="wan-lb-chips">
-              {lb.disableSourceNat && <Badge tone="neutral">disable-source-nat</Badge>}
-              {lb.stickyConnectionsInbound && <Badge tone="neutral">sticky-connections inbound</Badge>}
-              {lb.flushConnections && <Badge tone="warning">flush-connections 已配置（可能影响现有会话）</Badge>}
-            </div>
-            <div className="wan-lb-section-title">线路健康探测 <span>{lb.interfaceHealth.length} 条线路</span></div>
-            {lb.interfaceHealth.length === 0 ? <p className="wan-lb-note">未配置线路健康探测，不推断线路健康。</p> : (
-              <div className="wan-lb-health-grid">
-                {lb.interfaceHealth.map((item) => (
-                  <article className="wan-lb-health" key={item.interface}>
-                    <header><strong className="mono">{item.interface}</strong><Badge tone="neutral">只读配置</Badge></header>
-                    <dl>
-                      <div><dt>下一跳</dt><dd className="mono">{item.nexthop || '未配置'}</dd></div>
-                      <div><dt>失败阈值</dt><dd>{item.failureCount ?? '默认'}</dd></div>
-                      <div><dt>成功恢复阈值</dt><dd>{item.successCount ?? '默认'}</dd></div>
-                    </dl>
-                    {item.tests.length > 0 ? <ul>{item.tests.map((test) => <li key={test.id}>#{test.id} <strong>{test.type || '未指定类型'}</strong>{test.target ? <code>{test.target}</code> : null}{test.respTimeSeconds != null && <span>响应≤{test.respTimeSeconds}s</span>}{test.ttlLimit != null && <span>TTL≤{test.ttlLimit}</span>}{test.customScript && <span>自定义脚本已配置</span>}</li>)}</ul> : <span className="wan-lb-muted">使用 VyOS 默认健康探测。</span>}
-                  </article>
-                ))}
-              </div>
-            )}
-            <div className="wan-lb-section-title">负载均衡与分流规则 <span>{lb.rules.length} 条</span></div>
-            {lb.rules.length === 0 ? <p className="wan-lb-note">未配置负载均衡规则。</p> : <div className="wan-lb-rules">{lb.rules.map((rule) => <WanBalanceRuleCard key={rule.id} rule={rule} />)}</div>}
-          </>
+        <div className="wan-lb-chips">
+          {lb.disableSourceNat && <Badge tone="neutral">disable-source-nat</Badge>}
+          {lb.stickyConnectionsInbound && <Badge tone="neutral">sticky-connections inbound</Badge>}
+          {lb.flushConnections && <Badge tone="warning">flush-connections 已配置（可能影响现有会话）</Badge>}
+        </div>
+        <div className="wan-lb-section-title">线路健康探测 <span>{lb.interfaceHealth.length} 条线路</span></div>
+        {lb.interfaceHealth.length === 0 ? <p className="wan-lb-note">未配置线路健康探测。</p> : (
+          <div className="wan-lb-health-grid">
+            {lb.interfaceHealth.map((item) => (
+              <article className="wan-lb-health" key={item.interface}>
+                <header><strong className="mono">{item.interface}</strong></header>
+                <dl>
+                  <div><dt>下一跳</dt><dd className="mono">{item.nexthop || '未配置'}</dd></div>
+                  <div><dt>失败阈值</dt><dd>{item.failureCount ?? '默认'}</dd></div>
+                  <div><dt>成功恢复阈值</dt><dd>{item.successCount ?? '默认'}</dd></div>
+                </dl>
+                {item.tests.length > 0 ? <ul>{item.tests.map((test) => <li key={test.id}>#{test.id} <strong>{test.type || '未指定类型'}</strong>{test.target ? <code>{test.target}</code> : null}{test.respTimeSeconds != null && <span>响应≤{test.respTimeSeconds}s</span>}{test.ttlLimit != null && <span>TTL≤{test.ttlLimit}</span>}{test.customScript && <span>自定义脚本已配置</span>}</li>)}</ul> : <span className="wan-lb-muted">使用 VyOS 默认健康探测。</span>}
+              </article>
+            ))}
+          </div>
         )}
+        <div className="wan-lb-section-title">负载均衡与分流规则 <span>{lb.rules.length} 条</span></div>
+        {lb.rules.length === 0 ? <p className="wan-lb-note">未配置负载均衡规则。</p> : <div className="wan-lb-rules">{lb.rules.map((rule) => <WanBalanceRuleCard key={rule.id} rule={rule} />)}</div>}
         {lb.unsupported.length > 0 && <div className="wan-lb-unknown"><span>未识别的字段：</span>{lb.unsupported.map((code) => <code key={code}>{code}</code>)}</div>}
-        <p className="wan-lb-note"><Info size={13} aria-hidden="true" /><span>{lb.notice} 仅展示配置，实际拨号与出口见上方会话与概览。</span></p>
-      </div>
-    </section>
-  );
-}
-
-function WanRoadmap({ reason }: { reason?: string | null }) {
-  return (
-    <section className="card wan-roadmap" aria-label="多拨能力说明">
-      <div className="card-head">
-        <div>
-          <div className="card-title"><Route size={16} aria-hidden="true" />多拨聚合路线</div>
-          <div className="card-sub">态势只读；受控写入仅限已有会话的说明、MTU 与启停。</div>
-        </div>
-        <Badge tone="neutral"><LockKeyhole size={12} aria-hidden="true" />边界说明</Badge>
-      </div>
-      <div className="card-body wan-roadmap-body">
-        <div className="wan-roadmap-cols">
-          <div className="wan-roadmap-col">
-            <div className="wan-roadmap-head">
-              <CheckCircle2 size={14} aria-hidden="true" />
-              <h4>已支持 · 观测与受控编辑</h4>
-              <Badge tone="success" dot>当前可用</Badge>
-            </div>
-            <ul className="wan-roadmap-list">
-              <li><strong>已有 PPPoE 会话受控编辑</strong>：说明、MTU 与启用状态，经变更中心确认。</li>
-              <li>版本与拨号语法：提示预期方言与实际方言的不一致，不自动迁移。</li>
-              <li>会话清单、启用配置与健康状态。</li>
-              <li>每条线路的源接口、MTU、拨号模式、IPv6、默认路由与认证配置状态。</li>
-              <li>运行态地址、速率、流量、错误与丢包；未知时明确标注。</li>
-              <li>IPv4 / IPv6 默认出口与多 WAN 判定。</li>
-              <li>VyOS <code>load-balancing wan</code> 只读展示：健康探测、规则与匹配条件。</li>
-            </ul>
-          </div>
-          <div className="wan-roadmap-col is-planned">
-            <div className="wan-roadmap-head">
-              <Clock3 size={14} aria-hidden="true" />
-              <h4>规划中 · 尚未开放</h4>
-              <Badge tone="neutral" dot>未开放</Badge>
-            </div>
-            <ul className="wan-roadmap-list">
-              <li><strong>完整多拨编排</strong>：新增/删除会话与认证配置，设置源接口、默认路由、拨号模式及 IPv6。</li>
-              <li><strong>负载均衡写入</strong>：带宽聚合、策略路由与流量分流。</li>
-              <li><strong>故障切换</strong>：链路探测与默认出口自动切换。</li>
-            </ul>
-          </div>
-        </div>
-        <p className="wan-roadmap-reason">
-          <Info size={13} aria-hidden="true" />
-          <span>{reason || 'WAN 态势只读；写操作仅限已开放的受控变更。'}</span>
-        </p>
       </div>
     </section>
   );
@@ -862,22 +776,28 @@ export function WanPage() {
   const data = wan.data;
   const sessions = data?.sessions ?? [];
   const demoUnmodeled = Boolean(data && data.mode === 'demo' && sessions.length === 0);
-  // The demo notice duplicates the empty state and the global mode pill; keep the other notices.
-  const notices = (data?.notices ?? []).filter((notice) => !(demoUnmodeled && notice.includes('演示模式')));
+  const canCreate = Boolean(data?.capabilities?.sessionCreate) && data?.mode === 'live' && user?.role === 'admin';
+  const warnings = (data?.notices ?? []).filter((notice) => noticeTone(notice) === 'warning');
+  const versionNeedsAttention = Boolean(
+    data?.versionProfile && (data.versionProfile.dialectConflict || (data.versionProfile.warnings?.length ?? 0) > 0),
+  );
+  const createButton = (
+    <button type="button" className="btn btn-primary btn-sm" onClick={() => setCreateOpen(true)} disabled={!canWrite(user?.role)}>
+      <Plus size={15} />新建会话
+    </button>
+  );
 
   return (
     <div className="page wan-page">
       <PageHeader
         title="多线接入 · WAN 与 PPPoE"
-        description="态势只读；会话的说明、MTU 与启停经变更中心受控提交。"
         actions={backendSupportsWan ? (
           <>
-            {Boolean(data?.capabilities?.sessionCreate) && data?.mode === 'live' && user?.role === 'admin' && (
+            {sessions.length > 0 && canCreate && (
               <button type="button" className="btn btn-primary" onClick={() => setCreateOpen(true)} disabled={!canWrite(user?.role)}>
                 <Plus size={15} />新建会话
               </button>
             )}
-            <Badge tone="neutral"><LockKeyhole size={12} aria-hidden="true" />态势只读 · 变更受控</Badge>
             <button
               type="button"
               className="btn btn-secondary"
@@ -892,21 +812,7 @@ export function WanPage() {
       />
 
       {!backendSupportsWan && (
-        <>
-          <Notice tone="info" compact title="WAN 观测不可用">
-            当前后端不支持 <code>/api/wan</code>，请升级后端。
-          </Notice>
-          <div className="wan-unavailable">
-            <section className="card wan-empty-card">
-              <EmptyState
-                icon={RadioTower}
-                title="尚无可用的 WAN 观测"
-                description="新版后端支持 WAN 与 PPPoE 观测。"
-              />
-            </section>
-            <WanRoadmap />
-          </div>
-        </>
+        <Notice tone="warning" compact>当前后端不支持 WAN 观测。</Notice>
       )}
 
       {backendSupportsWan && (
@@ -920,51 +826,36 @@ export function WanPage() {
                   {wan.error} 以下为上次读取的数据。
                 </Notice>
               )}
-              {notices.length > 0 && (
-                <div className="wan-notices">
-                  {notices.map((notice, index) => (
-                    <Notice key={`${index}-${notice}`} tone={noticeTone(notice)} compact>{notice}</Notice>
-                  ))}
-                </div>
-              )}
-              {data.versionProfile && <WanVersionPanel profile={data.versionProfile} />}
-              <WanOverview summary={data.summary} demoUnmodeled={demoUnmodeled} />
               {sessions.length === 0 ? (
-                <section className="card wan-empty-card">
-                  {demoUnmodeled ? (
-                    <EmptyState
-                      icon={RadioTower}
-                      title="演示环境未模拟多 WAN / PPPoE"
-                      description="演示环境不包含 PPPoE 会话与运行态。"
-                    />
-                  ) : (
-                    <EmptyState
-                      icon={RadioTower}
-                      title="尚未配置 PPPoE 会话"
-                      description="暂无 PPPoE 会话，可新建会话或在 VyOS 中配置后刷新。"
-                    />
-                  )}
-                </section>
+                <Notice tone="warning" compact action={canCreate ? createButton : undefined}>
+                  {demoUnmodeled ? '演示环境未模拟 PPPoE 会话。' : '未配置 PPPoE 会话。'}
+                </Notice>
               ) : (
-                <section className="wan-sessions" aria-label="PPPoE 会话态势与受控编辑">
-                  {sessions.map((session) => (
-                    <WanSessionCard
-                      key={session.name}
-                      session={session}
-                      onEdit={Boolean(data.capabilities?.sessionSettings) && data.mode === 'live' && canWrite(user?.role) ? setEditSession : undefined}
-                      onDelete={Boolean(data.capabilities?.sessionDelete) && data.mode === 'live' && canWrite(user?.role) ? setDeleteSession : undefined}
-                      onReplaceAuth={Boolean(data.capabilities?.sessionSettings) && data.mode === 'live' && user?.role === 'admin' ? setAuthSession : undefined}
-                      onMtuMru={Boolean(data.capabilities?.sessionSettings) && data.mode === 'live' && canWrite(user?.role) ? setMtuSession : undefined}
-                    />
-                  ))}
-                </section>
+                <>
+                  {warnings.length > 0 && (
+                    <div className="wan-notices">
+                      {warnings.map((notice, index) => (
+                        <Notice key={`${index}-${notice}`} tone="warning" compact>{notice}</Notice>
+                      ))}
+                    </div>
+                  )}
+                  <WanOverview summary={data.summary} />
+                  <section className="wan-sessions" aria-label="PPPoE 会话态势与受控编辑">
+                    {sessions.map((session) => (
+                      <WanSessionCard
+                        key={session.name}
+                        session={session}
+                        onEdit={Boolean(data.capabilities?.sessionSettings) && data.mode === 'live' && canWrite(user?.role) ? setEditSession : undefined}
+                        onDelete={Boolean(data.capabilities?.sessionDelete) && data.mode === 'live' && canWrite(user?.role) ? setDeleteSession : undefined}
+                        onReplaceAuth={Boolean(data.capabilities?.sessionSettings) && data.mode === 'live' && user?.role === 'admin' ? setAuthSession : undefined}
+                        onMtuMru={Boolean(data.capabilities?.sessionSettings) && data.mode === 'live' && canWrite(user?.role) ? setMtuSession : undefined}
+                      />
+                    ))}
+                  </section>
+                  {versionNeedsAttention && data.versionProfile && <WanVersionPanel profile={data.versionProfile} />}
+                  {data.loadBalancing?.configured && <WanLoadBalancingPanel lb={data.loadBalancing} />}
+                </>
               )}
-              {data.loadBalancing && <WanLoadBalancingPanel lb={data.loadBalancing} />}
-              <WanRoadmap reason={data.capabilities?.reason} />
-              <p className="wan-foot">
-                <Info size={13} aria-hidden="true" />
-                <span>数据生成于 {formatDateTime(data.generatedAt, true)}（本地时间），点击“刷新”更新。编辑操作须在变更中心应用并确认。</span>
-              </p>
             </>
           )}
         </>

@@ -221,6 +221,11 @@
   line-height: 1.6;
 }
 
+.notice-action {
+  flex-shrink: 0;
+  align-self: center;
+}
+
 .notice-extra {
   display: block;
   margin-top: 4px;
@@ -677,7 +682,7 @@
   width: 34px;
   height: 20px;
   flex-shrink: 0;
-  border-radius: var(--radius-badge);
+  border-radius: 999px;
   background: var(--line-strong);
   transition: background-color 0.18s ease, opacity 0.16s ease;
   vertical-align: middle;

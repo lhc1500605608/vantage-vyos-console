@@ -1073,12 +1073,6 @@ export function UsersPage() {
                 不能降级当前登录的管理员账号，请由其他管理员操作。
               </Notice>
             )}
-            {editRole !== editTarget.role && (
-              <Notice tone="info" compact>
-                角色变更后，该用户的现有会话将被撤销，需重新登录。
-              </Notice>
-            )}
-
             <div className="user-perm-block">
               <div className="form-section-label">
                 <ShieldCheck size={14} /> 细粒度权限 <span>{editRole === 'admin' ? '管理员固定拥有全部权限' : '可逐项调整'}</span>

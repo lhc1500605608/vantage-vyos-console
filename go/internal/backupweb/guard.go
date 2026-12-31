@@ -34,7 +34,7 @@ func IsBackupOp(op string) bool {
 // HasBackupParams reports whether a request carries any backup-specific field.
 // guardd uses it to reject those fields on non-backup operations.
 func HasBackupParams(req ipc.Request) bool {
-	return req.Name != "" || req.Offset != 0 || req.Length != 0
+	return req.Name != "" || req.Offset != 0 || req.Length != 0 || req.BackupWebDAV != nil
 }
 
 // HandleGuard validates and executes one restricted backup request. It is
@@ -58,10 +58,16 @@ func HandleGuard(ctx context.Context, svc *backup.Service, req ipc.Request) ipc.
 		}
 		return ipc.Response{OK: true, BackupStatus: &status}
 	case OpRun:
-		if hasAnyParam(req) {
-			return ipc.ErrorResponse("INVALID_REQUEST", "backup-run accepts no parameters")
+		if hasNonWebDAVParam(req) {
+			return ipc.ErrorResponse("INVALID_REQUEST", "backup-run accepts only an optional WebDAV target")
 		}
-		summary, err := svc.Run(ctx)
+		var summary backup.RunSummary
+		var err error
+		if req.BackupWebDAV != nil {
+			summary, err = svc.RunWithWebDAV(ctx, req.BackupWebDAV)
+		} else {
+			summary, err = svc.Run(ctx)
+		}
 		if err != nil {
 			return guardError(err)
 		}
@@ -76,7 +82,7 @@ func HandleGuard(ctx context.Context, svc *backup.Service, req ipc.Request) ipc.
 		}
 		return ipc.Response{OK: true, BackupVerify: &summary}
 	case OpDownload:
-		if req.Summary != "" || len(req.Changes) > 0 || req.TxID != "" || req.Snapshot != "" || req.Service != "" {
+		if req.Summary != "" || len(req.Changes) > 0 || req.TxID != "" || req.Snapshot != "" || req.Service != "" || req.BackupWebDAV != nil {
 			return ipc.ErrorResponse("INVALID_REQUEST", "backup-download accepts only name, offset and length")
 		}
 		if req.Name == "" || req.Length <= 0 || req.Offset < 0 || req.Length > backup.MaxDownloadChunkBytes {
@@ -93,6 +99,10 @@ func HandleGuard(ctx context.Context, svc *backup.Service, req ipc.Request) ipc.
 }
 
 func hasAnyParam(req ipc.Request) bool {
+	return hasNonWebDAVParam(req) || req.BackupWebDAV != nil
+}
+
+func hasNonWebDAVParam(req ipc.Request) bool {
 	return req.Summary != "" || len(req.Changes) > 0 || req.TxID != "" || req.Snapshot != "" ||
 		req.Service != "" || req.Name != "" || req.Offset != 0 || req.Length != 0
 }
@@ -119,6 +129,8 @@ func guardError(err error) ipc.Response {
 		return ipc.ErrorResponse("INVALID_REQUEST", "invalid download range")
 	case errors.Is(err, backup.ErrTooManyBackups):
 		return ipc.ErrorResponse("TOO_MANY", "too many backups to verify in one request")
+	case errors.Is(err, backup.ErrInvalidWebDAV):
+		return ipc.ErrorResponse("INVALID_REQUEST", "WebDAV destination is invalid")
 	case errors.Is(err, context.DeadlineExceeded):
 		return ipc.ErrorResponse("BACKUP_TIMEOUT", "backup operation timed out")
 	case errors.Is(err, context.Canceled):

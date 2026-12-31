@@ -978,16 +978,22 @@ func quarantinedClientIDs(chains changes.FirewallSet) []string {
 		if state == nil {
 			continue
 		}
-		for _, rule := range state.Rules {
-			if !rule.Enabled || derefStr(rule.ManagedBy) != "client" {
-				continue
+		ruleSets := [][]changes.FirewallRule{state.Rules}
+		if state.IPv6 != nil {
+			ruleSets = append(ruleSets, state.IPv6.Rules)
+		}
+		for _, rules := range ruleSets {
+			for _, rule := range rules {
+				if !rule.Enabled || derefStr(rule.ManagedBy) != "client" {
+					continue
+				}
+				clientID := derefStr(rule.ClientID)
+				if clientID == "" || seen[clientID] {
+					continue
+				}
+				seen[clientID] = true
+				ids = append(ids, clientID)
 			}
-			clientID := derefStr(rule.ClientID)
-			if clientID == "" || seen[clientID] {
-				continue
-			}
-			seen[clientID] = true
-			ids = append(ids, clientID)
 		}
 	}
 	return ids

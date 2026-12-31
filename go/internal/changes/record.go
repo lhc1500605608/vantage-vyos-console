@@ -67,6 +67,7 @@ const (
 	ActSecurityBlockSource      = "security.block_source"
 	ActSecurityUnblock          = "security.unblock_source"
 	ActDhcpReservationAdd       = "dhcp.reservation.add"
+	ActDhcpReservationUpdate    = "dhcp.reservation.update"
 	ActDhcpReservationDel       = "dhcp.reservation.delete"
 	ActWireGuardPeerAdd         = "wireguard.peer.add"
 	ActWireGuardPeerEdit        = "wireguard.peer.edit"
@@ -202,9 +203,16 @@ type ClientBlockPayload struct {
 	Rule     ActionFirewallRule `json:"rule"`
 }
 
+type ClientRuleRef struct {
+	Chain  string `json:"chain"`
+	ID     int    `json:"id"`
+	Family string `json:"family,omitempty"`
+}
+
 type ClientUnblockPayload struct {
-	ClientID string `json:"clientId"`
-	RuleID   int    `json:"ruleId"`
+	ClientID string          `json:"clientId"`
+	RuleID   int             `json:"ruleId,omitempty"`
+	Rules    []ClientRuleRef `json:"rules,omitempty"`
 }
 
 type SecurityBlockSourcePayload struct {
@@ -223,6 +231,11 @@ type SecurityUnblockSourcePayload struct {
 
 type DhcpReservationPayload struct {
 	Reservation DhcpReservation `json:"reservation"`
+}
+
+type DhcpReservationUpdatePayload struct {
+	Reservation DhcpReservation `json:"reservation"`
+	Previous    DhcpReservation `json:"previous"`
 }
 
 type WireGuardPeerPayload struct {

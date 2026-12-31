@@ -488,13 +488,6 @@ html[data-login-bg='true'] .login-page.identity-login .login-box.identity-auth-c
   }
 }
 
-/* The extra appearance action needs room on narrow phones; the mode is shown on login. */
-@media (max-width: 430px) {
-  .topbar .mode-pill {
-    display: none;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .appearance-backdrop-image {
     transform: none !important;

@@ -1,16 +1,15 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
-  Activity,
   ArrowDown,
   ArrowUp,
   Cable,
-  Clock3,
   FileText,
   Network,
+  Pin,
+  Power,
   RefreshCw,
   Search,
-  ShieldAlert,
   ShieldCheck,
   ShieldOff,
   Users,
@@ -18,10 +17,12 @@ import {
 } from 'lucide-react';
 import {
   Badge,
+  ConfirmDialog,
   Drawer,
   EmptyState,
   ErrorState,
   LoadingState,
+  Modal,
   Notice,
   PageHeader,
   SearchInput,
@@ -33,7 +34,7 @@ import { canWrite, useAuth } from '../context/AuthContext';
 import { useChanges } from '../context/ChangesContext';
 import { useToast } from '../context/ToastContext';
 import { useDocumentTitle } from '../components/AppShell';
-import { errorMessage } from '../api';
+import { api, errorMessage } from '../api';
 import {
   FLOW_ACTION_META,
   RISK_META,
@@ -42,11 +43,10 @@ import {
   deviceTypeLabel,
   formatBytes,
   formatDateTime,
-  formatDuration,
   timeAgo,
 } from '../lib/format';
 import { categoryIcon, deviceIcon } from '../lib/visual';
-import type { ClientData, ClientRecord, FlowPage } from '../../shared/types';
+import type { ClientData, ClientRecord, DhcpData, DhcpReservation, FirewallData, FlowPage, WolResult } from '../../shared/types';
 import '../styles/secondary.css';
 
 function sourceLabel(source: string): string {
@@ -59,13 +59,6 @@ function sourceIcon(source: string) {
   return source === 'lease' ? FileText : Network;
 }
 
-function lastSeenSourceLabel(source: string | null | undefined): string {
-  if (source === 'neighbor') return 'ARP/NDP 邻居表';
-  if (source === 'lease-cltt') return '租约分配时间';
-  if (source === 'collected') return '本次采集时间';
-  return '来源未提供';
-}
-
 function hostnameLabel(client: ClientRecord): string {
   return client.hostname && client.hostname.trim() ? client.hostname : '未提供主机名';
 }
@@ -76,6 +69,61 @@ function vendorLabel(client: ClientRecord): string {
 
 function sourcesOf(client: ClientRecord): string[] {
   return Array.isArray(client.sources) ? client.sources.filter((source): source is string => typeof source === 'string') : [];
+}
+
+function normalizeMacValue(value: string | null | undefined): string {
+  const compact = (value ?? '').replace(/[^0-9a-f]/gi, '').toUpperCase();
+  return compact.length === 12 ? compact : '';
+}
+
+function ipv4ToNumber(ip: string): number | null {
+  const parts = ip.trim().split('.').map(Number);
+  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return null;
+  return (((parts[0] << 24) >>> 0) + (parts[1] << 16) + (parts[2] << 8) + parts[3]) >>> 0;
+}
+
+function ipv4InSubnet(ip: string, cidr: string): boolean {
+  const [network, bitsText] = cidr.trim().split('/');
+  const bits = Number(bitsText);
+  const ipNumber = ipv4ToNumber(ip);
+  const networkNumber = ipv4ToNumber(network ?? '');
+  if (ipNumber === null || networkNumber === null || !Number.isInteger(bits) || bits < 0 || bits > 32) return false;
+  const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
+  return ((ipNumber & mask) >>> 0) === ((networkNumber & mask) >>> 0);
+}
+
+function reservationHostname(client: ClientRecord): string {
+  const raw = (client.hostname ?? client.name ?? '').trim();
+  const candidate = raw
+    .replace(/[^A-Za-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 32)
+    .replace(/-+$/g, '');
+  if (candidate) return candidate;
+  const mac = normalizeMacValue(client.mac);
+  return mac ? `client-${mac.slice(-6).toLowerCase()}` : 'client';
+}
+
+function findMappedReservation(reservations: DhcpReservation[], client: ClientRecord): DhcpReservation | undefined {
+  const clientMac = normalizeMacValue(client.mac);
+  if (clientMac) {
+    const byMac = reservations.find((reservation) => normalizeMacValue(reservation.mac) === clientMac);
+    if (byMac) return byMac;
+  }
+  if (!clientMac && client.ip) return reservations.find((reservation) => reservation.ip === client.ip);
+  return undefined;
+}
+
+function hasManagedClientRule(firewall: FirewallData | null, clientId: string): boolean {
+  if (!firewall || !clientId) return false;
+  for (const chain of ['forward', 'input', 'output'] as const) {
+    const state = firewall.chains?.[chain];
+    if (!state) continue;
+    for (const rules of [state.rules ?? [], state.ipv6?.rules ?? []]) {
+      if (rules.some((rule) => rule.enabled && rule.managedBy === 'client' && rule.clientId === clientId)) return true;
+    }
+  }
+  return false;
 }
 
 function ClientCard({
@@ -113,13 +161,13 @@ function ClientCard({
         <div className="client-title">
           <h3>{client.name}</h3>
           {live ? (
-            <p>{hostnameLabel(client)}{sources.length > 0 ? ` · ${sources.map(sourceLabel).join(' + ')}` : ''}</p>
+            <p>{hostnameLabel(client)}</p>
           ) : (
             <p>{vendorLabel(client)} · {deviceTypeLabel(client.deviceType)}</p>
           )}
         </div>
         {quarantined ? (
-          <Badge tone="danger" dot>已隔离</Badge>
+          <Badge tone="danger" dot>已拉黑</Badge>
         ) : (
           <Badge tone={client.online ? 'success' : 'neutral'} dot>{client.online ? (live ? '活动' : '在线') : '离线'}</Badge>
         )}
@@ -150,9 +198,7 @@ function ClientCard({
             })}
             {client.interface && <span className="client-source-tag">接口 {client.interface}</span>}
           </div>
-          <span className="client-observed-meta">
-            最近观测 {timeAgo(client.lastSeen)} · {lastSeenSourceLabel(client.lastSeenSource)}
-          </span>
+          <span className="client-observed-meta">最近观测 {timeAgo(client.lastSeen)}</span>
           {ips.length > 1 && <span className="client-observed-meta mono">全部地址 {ips.join(' · ')}</span>}
         </div>
       ) : (
@@ -193,23 +239,37 @@ export function ClientsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const selectedId = searchParams.get('client');
   const { data, error, loading, refreshing, refetch } = useApi<ClientData<ClientRecord>>('/clients', { refreshMs: 15000 });
+  const { data: firewall } = useApi<FirewallData>(selectedId ? '/firewall' : null);
+  const { data: dhcp, loading: dhcpLoading, error: dhcpError } = useApi<DhcpData>(selectedId ? '/dhcp' : null);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<'all' | 'online' | 'offline' | 'quarantined'>('all');
   const [actionBusy, setActionBusy] = useState(false);
+  const [isolationConfirmOpen, setIsolationConfirmOpen] = useState(false);
+  const [wolBusy, setWolBusy] = useState(false);
+  const [reservationOpen, setReservationOpen] = useState(false);
+  const [reservationBusy, setReservationBusy] = useState<'save' | 'remove' | null>(null);
+  const [reservationEditingId, setReservationEditingId] = useState<string | null>(null);
+  const [reservationError, setReservationError] = useState<string | null>(null);
+  const [reservationPoolId, setReservationPoolId] = useState('');
+  const [reservationHostnameValue, setReservationHostnameValue] = useState('');
+  const [reservationIp, setReservationIp] = useState('');
+  const [reservationMac, setReservationMac] = useState('');
 
   const clients = data?.clients ?? [];
   const quarantinedIds = data?.quarantinedIds ?? [];
   const selected = clients.find((client) => client.id === selectedId) ?? null;
   const editable = canWrite(user?.role);
-  // Real live inventory from the Go backend always carries leaseDataAvailable/neighborDataAvailable.
-  // Demo and legacy servers omit them and keep the original simulated rendering.
   const liveInventory = data?.mode === 'live';
-  const liveInventoryFlagsKnown = typeof data?.leaseDataAvailable === 'boolean' || typeof data?.neighborDataAvailable === 'boolean';
-  // Live write support for client.block does not exist (LIVE_UNSUPPORTED); only offer isolation when it can work.
-  const isolationUnsupported = liveInventory && typeof data?.leaseDataAvailable === 'boolean';
   const recentFlows = useApi<FlowPage>(
     selectedId ? `/audit/flows?clientId=${encodeURIComponent(selectedId)}&range=24h&pageSize=5` : null,
   );
+  const pools = dhcp?.pools ?? [];
+  const reservations = dhcp?.reservations ?? [];
+  const selectedMappedReservation = selected ? findMappedReservation(reservations, selected) : undefined;
+  const selectedQuarantined = selected
+    ? quarantinedIds.includes(selected.id) || hasManagedClientRule(firewall, selected.id)
+    : false;
+  const selectedPool = pools.find((pool) => pool.id === reservationPoolId);
 
   const online = clients.filter((client) => client.online).length;
   const wireless = clients.filter((client) => client.connection === 'wireless' && client.online).length;
@@ -240,40 +300,146 @@ export function ClientsPage() {
   }, [clients, query, filter, quarantinedIds]);
 
   const openClient = (id: string) => setSearchParams({ client: id }, { replace: true });
-  const closeClient = () => setSearchParams({}, { replace: true });
+  const closeClient = () => {
+    setIsolationConfirmOpen(false);
+    setReservationOpen(false);
+    setReservationError(null);
+    setReservationEditingId(null);
+    setSearchParams({}, { replace: true });
+  };
 
   const handleIsolation = async () => {
-    if (!selected || !editable || isolationUnsupported) return;
-    const quarantined = quarantinedIds.includes(selected.id);
+    if (!selected || !editable || actionBusy) return;
+    const quarantined = selectedQuarantined;
     setActionBusy(true);
     try {
       const change = await changes.stage({
         type: quarantined ? 'client.unblock' : 'client.block',
         payload: { clientId: selected.id },
       });
-      toast.info(`“${change.title}”已暂存，应用后${quarantined ? '恢复终端网络访问' : '将丢弃该终端的转发流量'}。`, '已加入变更队列');
+      toast.info(`“${change.title}”已暂存，应用并确认后${quarantined ? '恢复该终端的转发访问' : '丢弃该终端的转发流量'}。`, '已加入变更队列');
       closeClient();
     } catch (err) {
-      toast.error(errorMessage(err), quarantined ? '无法解除隔离' : '无法隔离终端');
+      setIsolationConfirmOpen(false);
+      toast.error(errorMessage(err), quarantined ? '无法解除拉黑' : '无法拉黑终端');
     } finally {
       setActionBusy(false);
     }
   };
 
-  const selectedQuarantined = selected ? quarantinedIds.includes(selected.id) : false;
+  const handleWake = async () => {
+    if (!selected || !editable || wolBusy || !selected.mac.trim()) return;
+    setWolBusy(true);
+    try {
+      const result = await api<WolResult>('/tools/wol', { method: 'POST', body: { mac: selected.mac.trim() } });
+      const message = result.warning ? `${result.summary} ${result.warning}` : result.summary;
+      toast.success(message, result.simulated ? '唤醒已模拟' : '唤醒包已发送');
+    } catch (err) {
+      toast.error(errorMessage(err), '发送唤醒包失败');
+    } finally {
+      setWolBusy(false);
+    }
+  };
+
+  const openFixedIp = () => {
+    if (!selected || !editable) return;
+    const mapped = findMappedReservation(reservations, selected);
+    const inferredPool = mapped
+      ? pools.find((pool) => pool.networkName === mapped.networkName && pool.subnet === mapped.subnet)
+      : pools.find((pool) => ipv4InSubnet(selected.ip, pool.subnet)) ?? pools[0];
+    setReservationEditingId(mapped?.id ?? null);
+    setReservationPoolId(inferredPool?.id ?? '');
+    setReservationHostnameValue(mapped?.hostname ?? reservationHostname(selected));
+    setReservationIp(mapped?.ip ?? selected.ip);
+    setReservationMac(mapped?.mac ?? selected.mac);
+    setReservationError(null);
+    setReservationOpen(true);
+  };
+
+  const closeReservationModal = () => {
+    if (reservationBusy) return;
+    setReservationOpen(false);
+    setReservationError(null);
+    setReservationEditingId(null);
+  };
+
+  const handleReservationSave = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!selected || !editable || reservationBusy) return;
+    const hostname = reservationHostnameValue.trim();
+    const ip = reservationIp.trim();
+    const mac = reservationMac.trim();
+    if (!selectedPool) {
+      setReservationError('请选择 DHCP 地址池。');
+      return;
+    }
+    if (!hostname || !ip || !mac) {
+      setReservationError('请填写 IP 地址、主机名与 MAC 地址。');
+      return;
+    }
+    setReservationBusy('save');
+    setReservationError(null);
+    try {
+      const draft = {
+        hostname,
+        ip,
+        mac,
+        networkName: selectedPool.networkName,
+        subnet: selectedPool.subnet,
+      };
+      const change = reservationEditingId
+        ? await changes.stage({ type: 'dhcp.reservation.update', payload: { id: reservationEditingId, ...draft } })
+        : await changes.stage({ type: 'dhcp.reservation.add', payload: draft });
+      toast.info(`“${change.title}”已暂存，应用并确认后生效。`, '已加入变更队列');
+      setReservationOpen(false);
+      setReservationEditingId(null);
+    } catch (err) {
+      setReservationError(errorMessage(err));
+    } finally {
+      setReservationBusy(null);
+    }
+  };
+
+  const handleReservationRemove = async () => {
+    if (!editable || !reservationEditingId || reservationBusy) return;
+    setReservationBusy('remove');
+    setReservationError(null);
+    try {
+      const change = await changes.stage({ type: 'dhcp.reservation.delete', payload: { id: reservationEditingId } });
+      toast.info(`“${change.title}”已暂存，应用并确认后生效。`, '已加入变更队列');
+      setReservationOpen(false);
+      setReservationEditingId(null);
+    } catch (err) {
+      setReservationError(errorMessage(err));
+    } finally {
+      setReservationBusy(null);
+    }
+  };
+
   const emptyInventoryDescription = liveInventory
-    ? (data?.leaseDataAvailable === false && data?.neighborDataAvailable === false)
+    ? data?.leaseDataAvailable === false && data?.neighborDataAvailable === false
       ? '未读取到 DHCP 租约或邻居表数据。'
-      : (data?.leaseDataAvailable === true || data?.neighborDataAvailable === true)
-        ? '当前没有活动租约或邻居表项。'
-        : '尚未接入 DHCP 租约或邻居表数据源。'
+      : '当前没有活动租约或邻居表项。'
     : '当前网络中没有发现终端。';
+
+  const fixedIpDisabled = !selected?.mac || actionBusy || Boolean(reservationBusy) || (dhcpLoading && !dhcp) || (pools.length === 0 && !selectedMappedReservation);
+  const fixedIpTitle = !editable
+    ? '只读访客无法设置固定 IP'
+    : !selected?.mac
+      ? '该终端缺少 MAC 地址，无法设置静态分配'
+      : dhcpError && !dhcp
+        ? dhcpError
+        : dhcpLoading && !dhcp
+          ? '正在读取 DHCP 配置'
+          : pools.length === 0 && !selectedMappedReservation
+            ? '没有可用的 DHCP 地址池'
+            : undefined;
 
   return (
     <div className="page clients-page">
       <PageHeader
         title="终端设备"
-        description="查看接入终端，隔离可疑设备。"
+        description="查看接入终端，管理拉黑与固定 IP。"
         actions={
           <button type="button" className="btn btn-secondary" onClick={refetch} disabled={refreshing}>
             <RefreshCw size={15} className={refreshing ? 'spin' : undefined} />
@@ -282,21 +448,11 @@ export function ClientsPage() {
         }
       />
 
-      {data?.notices?.map((notice) => <Notice key={notice} tone="info">{notice}</Notice>)}
       {loading && !data && <LoadingState label="正在读取终端…" rows={4} />}
       {error && !data && <ErrorState message={error} onRetry={refetch} />}
 
       {data && (
         <>
-          {liveInventory && liveInventoryFlagsKnown && (
-            <Notice tone="info" compact>
-              数据来源：DHCP 租约{data.leaseDataAvailable === true ? '已读取' : data.leaseDataAvailable === false ? '不可用' : '状态未知'}
-              {' · '}邻居表{data.neighborDataAvailable === true ? '已读取' : data.neighborDataAvailable === false ? '不可用' : '状态未知'}
-              {data.collectedAt !== null && data.collectedAt !== undefined ? ` · 采集于 ${formatDateTime(data.collectedAt, true)}` : ''}。
-              “活动”仅表示有活动租约或邻居表项，不代表实时可达。
-            </Notice>
-          )}
-
           {liveInventory ? (
             <section className="sec-strip" aria-label="终端汇总">
               <span className="sec-stat metric-tile">
@@ -315,7 +471,7 @@ export function ClientsPage() {
                 {data.neighborDataAvailable === false && <em>邻居表未读取</em>}
               </span>
               <span className="sec-stat metric-tile">
-                <span>隔离中的终端</span>
+                <span>已拉黑终端</span>
                 <strong>{quarantinedIds.length}<small> 台</small></strong>
               </span>
             </section>
@@ -335,7 +491,7 @@ export function ClientsPage() {
                 <strong>{clients.filter((client) => client.connection === 'wired' && client.online).length}<small> 台</small></strong>
               </span>
               <span className="sec-stat metric-tile">
-                <span>隔离中的终端</span>
+                <span>已拉黑终端</span>
                 <strong>{quarantinedIds.length}<small> 台</small></strong>
               </span>
             </section>
@@ -361,7 +517,7 @@ export function ClientsPage() {
                     { value: 'all', label: '全部', count: clients.length },
                     { value: 'online', label: liveInventory ? '活动' : '在线', count: online },
                     { value: 'offline', label: '离线', count: offline },
-                    { value: 'quarantined', label: '已隔离', count: quarantinedIds.length },
+                    { value: 'quarantined', label: '已拉黑', count: quarantinedIds.length },
                   ]}
                 />
                 <span className="toolbar-result">{filtered.length} 台设备</span>
@@ -401,7 +557,7 @@ export function ClientsPage() {
         subtitle={
           selected
             ? liveInventory
-              ? `${hostnameLabel(selected)}${sourcesOf(selected).length > 0 ? ` · ${sourcesOf(selected).map(sourceLabel).join(' + ')}` : ''}`
+              ? hostnameLabel(selected)
               : `${vendorLabel(selected)} · ${deviceTypeLabel(selected.deviceType)}${selected.os ? ` · ${selected.os}` : ''}`
             : undefined
         }
@@ -409,29 +565,41 @@ export function ClientsPage() {
         width={492}
         footer={
           selected ? (
-            isolationUnsupported ? (
+            editable ? (
               <>
-                <span className="drawer-footnote">实时模式暂不支持隔离操作。</span>
-                <button type="button" className="btn btn-secondary" onClick={closeClient}>关闭</button>
-              </>
-            ) : editable ? (
-              <>
-                <button type="button" className="btn btn-secondary" onClick={closeClient} disabled={actionBusy}>关闭</button>
+                <button type="button" className="btn btn-secondary" onClick={closeClient} disabled={actionBusy || Boolean(reservationBusy)}>关闭</button>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={openFixedIp}
+                  disabled={fixedIpDisabled}
+                  title={fixedIpTitle}
+                >
+                  <Pin size={15} />
+                  固定 IP
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => void handleWake()}
+                  disabled={!selected.mac || wolBusy || actionBusy}
+                  title={selected.mac ? '发送 Wake-on-LAN 魔术包' : '该终端缺少 MAC 地址'}
+                >
+                  {wolBusy ? <Spinner size={15} /> : <Power size={15} />}
+                  唤醒
+                </button>
                 <button
                   type="button"
                   className={cx('btn', selectedQuarantined ? 'btn-primary' : 'btn-danger')}
-                  onClick={handleIsolation}
-                  disabled={actionBusy}
+                  onClick={() => setIsolationConfirmOpen(true)}
+                  disabled={actionBusy || wolBusy}
                 >
-                  {actionBusy ? <Spinner size={15} /> : selectedQuarantined ? <ShieldCheck size={15} /> : <ShieldOff size={15} />}
-                  {selectedQuarantined ? '解除隔离' : '隔离终端'}
+                  {selectedQuarantined ? <ShieldCheck size={15} /> : <ShieldOff size={15} />}
+                  {selectedQuarantined ? '解除拉黑' : '拉黑'}
                 </button>
               </>
             ) : (
-              <>
-                <span className="drawer-footnote">只读访客无法隔离或解除隔离。</span>
-                <button type="button" className="btn btn-secondary" onClick={closeClient}>关闭</button>
-              </>
+              <button type="button" className="btn btn-secondary" onClick={closeClient}>关闭</button>
             )
           ) : undefined
         }
@@ -442,8 +610,8 @@ export function ClientsPage() {
           return (
             <div className={cx('client-drawer', liveInventory && 'client-drawer-live')}>
               {selectedQuarantined && (
-                <Notice tone="danger" title="该终端已被隔离" compact>
-                  该终端（<span className="mono">{selected.ip}</span>）发往其他网段的流量会被丢弃，同网段二层流量不受影响。
+                <Notice tone="danger" title="该终端已拉黑" compact>
+                  来自 <span className="mono">{selected.ip}</span> 的转发流量会被丢弃，同网段二层流量不受影响。
                 </Notice>
               )}
               <div className="client-detail-badges">
@@ -466,27 +634,19 @@ export function ClientsPage() {
               </div>
 
               {liveInventory ? (
-                <>
-                  <section className="detail-section">
-                    <h4>网络身份</h4>
-                    <dl className="detail-list">
-                      <div><dt>主 IP 地址</dt><dd className="mono">{selected.ip || '未知'}</dd></div>
-                      {selectedIps.length > 1 && <div><dt>全部 IP</dt><dd className="mono">{selectedIps.join(', ')}</dd></div>}
-                      <div><dt>MAC 地址</dt><dd className="mono">{selected.mac || '未知'}</dd></div>
-                      <div><dt>主机名</dt><dd className="mono">{hostnameLabel(selected)}</dd></div>
-                      <div><dt>厂商识别</dt><dd>{selected.vendor && selected.vendor.trim() ? selected.vendor : '未识别'}</dd></div>
-                      <div><dt>来源</dt><dd>{selectedSources.length > 0 ? selectedSources.map(sourceLabel).join(' + ') : '未提供'}</dd></div>
-                      <div><dt>邻居接口</dt><dd className="mono">{selected.interface ?? '未关联'}</dd></div>
-                      <div><dt>最近观测</dt><dd>{timeAgo(selected.lastSeen)}（{formatDateTime(selected.lastSeen)} · {lastSeenSourceLabel(selected.lastSeenSource)}）</dd></div>
-                      <div><dt>首次发现</dt><dd>{selected.firstSeen > 0 ? formatDateTime(selected.firstSeen) : '无记录'}</dd></div>
-                    </dl>
-                  </section>
-
-                  <section className="detail-section">
-                    <h4>流量画像</h4>
-                    <p className="detail-readonly">实时模式不采集终端流量。</p>
-                  </section>
-                </>
+                <section className="detail-section">
+                  <h4>网络身份</h4>
+                  <dl className="detail-list">
+                    <div><dt>主 IP 地址</dt><dd className="mono">{selected.ip || '未知'}</dd></div>
+                    {selectedIps.length > 1 && <div><dt>全部 IP</dt><dd className="mono">{selectedIps.join(', ')}</dd></div>}
+                    <div><dt>MAC 地址</dt><dd className="mono">{selected.mac || '未知'}</dd></div>
+                    <div><dt>主机名</dt><dd className="mono">{hostnameLabel(selected)}</dd></div>
+                    <div><dt>厂商识别</dt><dd>{selected.vendor && selected.vendor.trim() ? selected.vendor : '未识别'}</dd></div>
+                    <div><dt>邻居接口</dt><dd className="mono">{selected.interface ?? '未关联'}</dd></div>
+                    <div><dt>最近观测</dt><dd>{timeAgo(selected.lastSeen)}（{formatDateTime(selected.lastSeen)}）</dd></div>
+                    <div><dt>首次发现</dt><dd>{selected.firstSeen > 0 ? formatDateTime(selected.firstSeen) : '无记录'}</dd></div>
+                  </dl>
+                </section>
               ) : (
                 <>
                   <section className="detail-section">
@@ -512,7 +672,7 @@ export function ClientsPage() {
                       <div>
                         <span><ArrowUp size={13} /> 累计上行</span>
                         <strong>{formatBytes(selected.uploadBytes, 2)}</strong>
-                        <div className="mini-bar up"><span style={{ width: `${selected.downloadBytes + selected.uploadBytes > 0 ? (selected.uploadBytes / (selected.downloadBytes + selected.uploadBytes)) * 100 : 0}%` }} /></div>
+                        <div className="mini-bar up"><span className="up" style={{ width: `${selected.downloadBytes + selected.uploadBytes > 0 ? (selected.uploadBytes / (selected.downloadBytes + selected.uploadBytes)) * 100 : 0}%` }} /></div>
                       </div>
                     </div>
                   </section>
@@ -553,23 +713,118 @@ export function ClientsPage() {
                   })}
                 </div>
               </section>
-
-              {!isolationUnsupported && (
-                <div className="client-drawer-tip">
-                  <ShieldAlert size={15} />
-                  <span>将暂存一条 <code>drop</code> 规则，应用后生效。</span>
-                </div>
-              )}
-              <div className="client-detail-foot">
-                <span>
-                  <Activity size={13} /> {liveInventory ? '流量画像来自已采集的流记录，终端身份来自租约与邻居表。' : '流量画像来自已采集的流记录。'}
-                </span>
-                <span><Clock3 size={13} /> 最近观测 {selected.lastSeen > 0 ? `${formatDuration(Date.now() - selected.lastSeen)}前` : '未知'}</span>
-              </div>
             </div>
           );
         })()}
       </Drawer>
+
+      <ConfirmDialog
+        open={Boolean(selected) && isolationConfirmOpen}
+        title={selected ? (selectedQuarantined ? `解除拉黑 ${selected.name}？` : `拉黑 ${selected.name}？`) : ''}
+        description={selected ? (
+          selectedQuarantined ? (
+            <>将暂存移除该终端的托管拉黑规则，应用并确认后恢复其转发访问。</>
+          ) : (
+            <>将暂存一条转发链 <code className="mono">drop</code> 规则，应用并确认后丢弃来自 <code className="mono">{selected.ip}</code> 的转发流量；同网段二层流量不受影响。</>
+          )
+        ) : undefined}
+        confirmLabel={selectedQuarantined ? '解除拉黑' : '拉黑'}
+        tone={selectedQuarantined ? 'primary' : 'danger'}
+        busy={actionBusy}
+        onClose={() => { if (!actionBusy) setIsolationConfirmOpen(false); }}
+        onConfirm={() => void handleIsolation()}
+      />
+
+      <Modal
+        open={Boolean(selected) && reservationOpen}
+        onClose={closeReservationModal}
+        title="固定 IP"
+        subtitle={selected ? `${selected.name} · ${selected.ip}` : undefined}
+        icon={<Pin size={19} />}
+        size="sm"
+        closeDisabled={Boolean(reservationBusy)}
+        footer={
+          <>
+            {reservationEditingId && (
+              <button
+                type="button"
+                className="btn btn-danger client-reservation-remove"
+                onClick={() => void handleReservationRemove()}
+                disabled={Boolean(reservationBusy)}
+              >
+                {reservationBusy === 'remove' && <Spinner size={15} />}
+                移除固定 IP
+              </button>
+            )}
+            <button type="button" className="btn btn-secondary" onClick={closeReservationModal} disabled={Boolean(reservationBusy)}>
+              取消
+            </button>
+            <button
+              type="submit"
+              form="client-reservation-form"
+              className="btn btn-primary"
+              disabled={Boolean(reservationBusy) || !selectedPool}
+            >
+              {reservationBusy === 'save' && <Spinner size={15} />}
+              保存
+            </button>
+          </>
+        }
+      >
+        <form id="client-reservation-form" className="client-reservation-form" onSubmit={handleReservationSave}>
+          {reservationError && <Notice tone="danger" compact>{reservationError}</Notice>}
+          {reservationEditingId && <p className="client-reservation-note">已固定，保存将更新当前映射，也可移除。</p>}
+          {pools.length === 0 && <Notice tone="warning" compact>当前没有可用的 DHCP 地址池。</Notice>}
+          <label className="field">
+            <span className="field-label">DHCP 地址池</span>
+            <select
+              className="select"
+              value={reservationPoolId}
+              onChange={(event) => setReservationPoolId(event.target.value)}
+              disabled={Boolean(reservationBusy) || pools.length === 0}
+            >
+              {pools.length === 0 && <option value="">无可用地址池</option>}
+              {pools.map((pool) => (
+                <option key={pool.id} value={pool.id}>{pool.networkName} · {pool.subnet}</option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span className="field-label">IP 地址</span>
+            <input
+              className="input mono"
+              value={reservationIp}
+              onChange={(event) => setReservationIp(event.target.value)}
+              placeholder="10.10.10.50"
+              spellCheck={false}
+              disabled={Boolean(reservationBusy)}
+              data-autofocus
+            />
+          </label>
+          <label className="field">
+            <span className="field-label">主机名 / 映射名</span>
+            <input
+              className="input"
+              value={reservationHostnameValue}
+              onChange={(event) => setReservationHostnameValue(event.target.value)}
+              placeholder="例如 nas-office"
+              maxLength={32}
+              disabled={Boolean(reservationBusy)}
+            />
+          </label>
+          <label className="field">
+            <span className="field-label">MAC 地址</span>
+            <input
+              className="input mono"
+              value={reservationMac}
+              onChange={(event) => setReservationMac(event.target.value)}
+              placeholder="A8:60:B6:1C:4E:21"
+              spellCheck={false}
+              disabled={Boolean(reservationBusy)}
+            />
+          </label>
+        </form>
+      </Modal>
     </div>
   );
 }

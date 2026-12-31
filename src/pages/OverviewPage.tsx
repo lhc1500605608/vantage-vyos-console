@@ -18,7 +18,6 @@ import {
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
-  Thermometer,
 } from 'lucide-react';
 import { PageHeader, Badge, EmptyState, ErrorState, Segmented } from '../components/ui';
 import { RadialGauge, TrafficChart } from '../components/charts';
@@ -238,7 +237,6 @@ export function OverviewPage() {
   const cpuPercent = isFiniteNumber(health.cpu) ? health.cpu : null;
   const memoryPercent = isFiniteNumber(health.memory) ? health.memory : null;
   const diskPercent = isFiniteNumber(health.disk) ? health.disk : null;
-  const temperatureValue = isFiniteNumber(health.temperature) ? health.temperature : null;
   const cpuCores = isFiniteNumber(health.cpuCores) && health.cpuCores > 0 ? health.cpuCores : null;
   const loadValues = Array.isArray(health.load) ? health.load.slice(0, 3) : null;
   const loadKnown = loadValues !== null
@@ -259,13 +257,6 @@ export function OverviewPage() {
   const rootDiskAvailable = rootDisk && isFiniteNumber(rootDisk.availableBytes)
     ? `可用 ${formatBytes(rootDisk.availableBytes, 1)}`
     : '可用量未知';
-  const temperatures = Array.isArray(health.temperatures) ? health.temperatures : [];
-  const hottestSensor = temperatures.length > 0
-    ? [...temperatures].sort((a, b) => b.celsius - a.celsius)[0]
-    : null;
-  const hottestSensorLabel = hottestSensor
-    ? hottestSensor.label || hottestSensor.chip || hottestSensor.source || '传感器未知'
-    : '传感器未知';
   const rxRates = interfaces.map((iface) => iface.rxBps).filter(isFiniteNumber);
   const txRates = interfaces.map((iface) => iface.txBps).filter(isFiniteNumber);
   const totalRxBps = rxRates.reduce((sum, value) => sum + value, 0);
@@ -275,12 +266,10 @@ export function OverviewPage() {
   const hasTelemetry = cpuPercent !== null
     || memoryPercent !== null
     || diskPercent !== null
-    || temperatureValue !== null
     || health.collectedAt !== null && health.collectedAt !== undefined;
   const coreHealthKnown = cpuPercent !== null
     && memoryPercent !== null
-    && diskPercent !== null
-    && temperatureValue !== null;
+    && diskPercent !== null;
   const healthBadge = coreHealthKnown
     ? { label: '运行良好', tone: 'success' }
     : hasTelemetry
@@ -726,10 +715,7 @@ export function OverviewPage() {
           <div className="card-head">
             <div>
               <div className="card-title"><Cpu size={16} />系统健康</div>
-              <div className="card-sub">
-                {router.model}
-                {health.collectedAt !== null && health.collectedAt !== undefined ? ` · 采集于 ${formatTime(health.collectedAt, true)}` : ''}
-              </div>
+              <div className="card-sub">{router.model}</div>
             </div>
             <Badge tone={healthBadge.tone} dot>{healthBadge.label}</Badge>
           </div>
@@ -737,9 +723,7 @@ export function OverviewPage() {
             <div className="health-top">
               <div className="health-main-gauge">
                 <RadialGauge value={cpuPercent} color="var(--accent)" size={134} thickness={10} />
-                <span className="gauge-caption" title="基于 /proc/stat 两次采样间的忙/总 jiffies 差值">
-                  CPU 使用率{cpuPercent === null ? '（未知）' : ''}
-                </span>
+                <span className="gauge-caption">CPU 使用率{cpuPercent === null ? '（未知）' : ''}</span>
               </div>
               <div className="health-facts">
                 <div className="health-fact">
@@ -747,9 +731,7 @@ export function OverviewPage() {
                   <strong>{formatUptime(router.uptimeSeconds)}</strong>
                 </div>
                 <div className="health-fact">
-                  <span title="Linux 1 / 5 / 15 分钟平均负载（可运行与不可中断任务数）；空闲时可接近 0.00">
-                    系统负载（1 / 5 / 15 分钟）
-                  </span>
+                  <span>系统负载（1 / 5 / 15 分钟）</span>
                   <strong className="mono">
                     {loadText}
                     {loadIdle && <small className="health-note">空闲</small>}
@@ -778,11 +760,6 @@ export function OverviewPage() {
                 <RadialGauge value={diskPercent} color="var(--amber)" size={72} thickness={6} />
                 <span><Gauge size={13} />根分区</span>
                 <em className="health-mini-note">{rootDiskAvailable}</em>
-              </div>
-              <div className="health-mini">
-                <RadialGauge value={temperatureValue} color="var(--orange)" size={72} thickness={6} unit="°" />
-                <span><Thermometer size={13} />最高温度</span>
-                <em className="health-mini-note">{hottestSensorLabel}</em>
               </div>
             </div>
             <HostHealthDetails health={health} compact />

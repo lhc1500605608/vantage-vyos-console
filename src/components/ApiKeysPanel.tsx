@@ -15,18 +15,15 @@ import { api, errorMessage } from '../api';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { useApi } from '../hooks/useApi';
-import { formatDateTime, roleLabel } from '../lib/format';
-import { PERMISSION_META } from '../../shared/permissions';
+import { formatDateTime } from '../lib/format';
+import { PERMISSIONS, PERMISSION_META, type Permission } from '../../shared/permissions';
 import type { ApiKeyCreateResult, ApiKeyListResult, ApiKeyMetadata, ApiKeyStatus, Role } from '../../shared/types';
 import '../styles/api-keys.css';
 
 const KEY_NAME_MAX = 40;
 
-const ROLE_OPTIONS: { value: Role; label: string; hint: string }[] = [
-  { value: 'viewer', label: '只读访客（默认）', hint: '只读访问现有接口，不能修改配置。' },
-  { value: 'operator', label: '操作员', hint: '可暂存变更、执行诊断和操作托管容器；默认不能应用变更。' },
-  { value: 'admin', label: '管理员', hint: '可调用管理员接口；仍不能访问账号安全、用户管理和密钥管理。' },
-];
+const READ_ONLY_PERMISSIONS: Permission[] = ['containers.unmanaged.read'];
+const WRITE_PERMISSIONS = [...PERMISSIONS];
 
 const STATUS_META: Record<ApiKeyStatus, { label: string; tone: 'success' | 'danger' | 'warning' }> = {
   active: { label: '有效', tone: 'success' },
@@ -35,9 +32,14 @@ const STATUS_META: Record<ApiKeyStatus, { label: string; tone: 'success' | 'dang
 };
 
 function permissionSummary(key: ApiKeyMetadata): string {
-  if (key.role === 'admin') return '全部权限（管理员）';
-  if (key.permissions.length === 0) return '无附加权限';
+  if (key.role === 'admin') return '全部权限';
+  if (key.permissions.length === 0) return '只读';
   return key.permissions.map((permission) => PERMISSION_META[permission]?.label ?? permission).join('、');
+}
+
+function permissionScopeLabel(key: ApiKeyMetadata): string {
+  if (key.role === 'admin') return '完全权限';
+  return key.permissions.length > 0 ? '自定义权限' : '只读';
 }
 
 /**
@@ -52,7 +54,8 @@ export function ApiKeysPanel() {
 
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState('');
-  const [role, setRole] = useState<Role>('viewer');
+  const [fullAccess, setFullAccess] = useState(false);
+  const [permissions, setPermissions] = useState<Permission[]>([]);
   const [createBusy, setCreateBusy] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
@@ -112,7 +115,12 @@ export function ApiKeysPanel() {
     setRevokingId(null);
     setRevokeError(null);
     setName('');
-    setRole('viewer');
+    setFullAccess(false);
+    setPermissions([]);
+  };
+
+  const togglePermission = (permission: Permission, checked: boolean) => {
+    setPermissions((current) => checked ? [...new Set([...current, permission])] : current.filter((item) => item !== permission));
   };
 
   const cancelCreate = () => {
@@ -139,7 +147,9 @@ export function ApiKeysPanel() {
     setCreateBusy(true);
     setCreateError(null);
     try {
-      const result = await api<ApiKeyCreateResult>('/auth/api-keys', { method: 'POST', body: { name: trimmed, role } });
+      const role: Role = fullAccess ? 'admin' : permissions.every((item) => READ_ONLY_PERMISSIONS.includes(item)) ? 'viewer' : 'operator';
+      const body = fullAccess ? { name: trimmed, role } : { name: trimmed, role, permissions };
+      const result = await api<ApiKeyCreateResult>('/auth/api-keys', { method: 'POST', body });
       if (!result?.token || !result.apiKey) {
         setCreateError('服务响应无效，请重试。');
         return;
@@ -155,7 +165,8 @@ export function ApiKeysPanel() {
       setCopied(false);
       setCreateOpen(false);
       setName('');
-      setRole('viewer');
+      setFullAccess(false);
+      setPermissions([]);
       setCreateError(null);
       setRevokingId(null);
       setRevokeError(null);
@@ -261,8 +272,6 @@ export function ApiKeysPanel() {
 
   if (!isAdmin) return null;
 
-  const selectedRole = ROLE_OPTIONS.find((option) => option.value === role) ?? ROLE_OPTIONS[0];
-
   return (
     <section className="api-keys-panel" aria-labelledby="api-keys-title">
       <header className="ak-head">
@@ -307,7 +316,7 @@ export function ApiKeysPanel() {
           <div className="ak-reveal-head">
             <CheckCircle2 size={18} aria-hidden="true" />
             <div>
-              <strong>密钥“{issued.apiKey.name}”已创建（{roleLabel(issued.apiKey.role)}）</strong>
+              <strong>密钥“{issued.apiKey.name}”已创建（{permissionScopeLabel(issued.apiKey)}）</strong>
               <p>请立即复制并妥善保存。关闭后无法再次查看，只能撤销后重新创建。</p>
             </div>
           </div>
@@ -333,7 +342,7 @@ export function ApiKeysPanel() {
         <form className="ak-create" onSubmit={(event) => void handleCreate(event)} noValidate>
           <div className="ak-create-title">
             <strong>创建 API 密钥</strong>
-            <p>角色决定权限上限，默认只读；密钥创建后不能修改角色，只能撤销后重新创建。</p>
+            <p>选择完全权限，或单独勾选需要的权限。</p>
           </div>
           <div className="ak-form-grid">
             <label className="ak-field" htmlFor="api-key-name">
@@ -365,24 +374,38 @@ export function ApiKeysPanel() {
               />
               <span className="ak-hint" id="api-key-name-hint">仅用于在列表中区分密钥，请勿填写密码或口令。</span>
             </label>
-            <label className="ak-field" htmlFor="api-key-role">
-              <span className="ak-label">角色</span>
-              <select
-                id="api-key-role"
-                className="ak-input ak-select"
-                name="apiKeyRole"
-                value={role}
-                onChange={(event) => setRole(event.target.value as Role)}
-                disabled={createBusy}
-                aria-describedby="api-key-role-hint"
-              >
-                {ROLE_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>{option.label}</option>
-                ))}
-              </select>
-              <span className="ak-hint" id="api-key-role-hint">{selectedRole.hint}</span>
-            </label>
+            <div className="ak-field">
+              <span className="ak-label">访问范围</span>
+              <label className="ak-perm-all">
+                <input type="checkbox" checked={fullAccess} onChange={(event) => setFullAccess(event.target.checked)} disabled={createBusy} />
+                <span><strong>完全权限</strong><small>可调用全部自动化接口，仍不可管理账号与密钥。</small></span>
+              </label>
+            </div>
           </div>
+          {!fullAccess && (
+            <div className="ak-perms">
+              <div className="ak-perms-head">
+                <span className="ak-label">权限</span>
+                <div className="ak-perms-presets">
+                  <button type="button" className="ak-btn secondary ak-btn-sm" onClick={() => setPermissions([...READ_ONLY_PERMISSIONS])} disabled={createBusy}>只读</button>
+                  <button type="button" className="ak-btn secondary ak-btn-sm" onClick={() => setPermissions([...WRITE_PERMISSIONS])} disabled={createBusy}>读写</button>
+                  <button type="button" className="ak-btn secondary ak-btn-sm" onClick={() => setPermissions([])} disabled={createBusy}>清空</button>
+                </div>
+              </div>
+              <div className="ak-perm-grid">
+                {PERMISSIONS.map((permission) => {
+                  const meta = PERMISSION_META[permission];
+                  return (
+                    <label key={permission} className="ak-perm-item">
+                      <input type="checkbox" checked={permissions.includes(permission)} onChange={(event) => togglePermission(permission, event.target.checked)} disabled={createBusy} />
+                      <span><strong>{meta.label}</strong><small>{meta.description}</small></span>
+                    </label>
+                  );
+                })}
+              </div>
+              <span className="ak-hint">未勾选写操作时仅只读；权限创建后不可修改，只能撤销后重建。</span>
+            </div>
+          )}
           {createError && (
             <div className="ak-alert is-danger" role="alert">
               <AlertTriangle size={15} aria-hidden="true" />
@@ -447,7 +470,7 @@ export function ApiKeysPanel() {
                           <span className="ak-dot" aria-hidden="true" />
                           {status.label}
                         </span>
-                        <span className="ak-tag">{roleLabel(item.role)}</span>
+                        <span className="ak-tag">{permissionScopeLabel(item)}</span>
                       </div>
                       <dl className="ak-meta">
                         <div>

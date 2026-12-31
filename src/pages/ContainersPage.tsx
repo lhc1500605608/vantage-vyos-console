@@ -32,6 +32,7 @@ import {
   Switch,
 } from '../components/ui';
 import { ComposePanel } from '../components/ComposePanel';
+import { ContainerInsights } from '../components/ContainerInsights';
 import { ContainerPullDialog } from '../components/ContainerPullDialog';
 import { api, errorMessage } from '../api';
 import { isAdmin as isAdminRole, useAuth } from '../context/AuthContext';
@@ -576,6 +577,8 @@ export function ContainersPage() {
           )}
 
           {accessSummary && <p className="ctr-access-note">{accessSummary}</p>}
+
+          {engineReady && <ContainerInsights />}
 
           <section
             className={cx('ctr-engine-strip', simulated && 'is-simulated', !engineReady && 'is-unavailable')}

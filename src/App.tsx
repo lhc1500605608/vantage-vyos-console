@@ -23,6 +23,7 @@ import { ContainersPage } from './pages/ContainersPage';
 import { VpnPage } from './pages/VpnPage';
 import { SecurityPage } from './pages/SecurityPage';
 import { SystemPage } from './pages/SystemPage';
+import { SettingsPage } from './pages/SettingsPage';
 import { UsersPage } from './pages/UsersPage';
 import { AccountSecurityPage } from './pages/AccountSecurityPage';
 import { SecretsPage } from './pages/SecretsPage';
@@ -109,6 +110,7 @@ function AppRoutes() {
         <Route path="/diagnostics" element={<DiagnosticsPage />} />
         <Route path="/security" element={<SecurityPage />} />
         <Route path="/system" element={<SystemPage />} />
+        <Route path="/settings" element={<SettingsPage />} />
         <Route path="/admin/users" element={<UsersPage />} />
         <Route path="/account/security" element={<AccountSecurityPage />} />
         <Route path="/admin/secrets" element={<SecretsPage />} />

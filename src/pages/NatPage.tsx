@@ -216,8 +216,6 @@ export function NatPage() {
         }
       />
 
-      {data?.notices?.map((notice) => <Notice key={notice} tone="info">{notice}</Notice>)}
-      {showSourceNat && data?.sourceNotice && <Notice tone="info" compact>{data.sourceNotice}</Notice>}
       {loading && !data && <LoadingState label="正在读取 NAT 配置…" rows={4} />}
       {error && !data && <ErrorState message={error} onRetry={refetch} />}
 
@@ -398,7 +396,7 @@ export function NatPage() {
                   compact
                   icon={Lock}
                   title="未发现 Source NAT 规则"
-                  description={data.sourceNotice || '运行配置中没有源 NAT 规则。'}
+                  description="运行配置中没有源 NAT 规则。"
                 />
               ) : (
                 <>

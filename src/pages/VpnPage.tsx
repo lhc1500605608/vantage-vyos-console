@@ -12,7 +12,6 @@ import {
   Pencil,
   Plus,
   RefreshCw,
-  ShieldCheck,
   Trash2,
   Users,
   Waypoints,
@@ -932,13 +931,6 @@ export function VpnPage() {
                   />
                 ))
               )}
-
-              {hasInterfaces && (
-                <p className="vpn-footnote">
-                  <ShieldCheck size={13} aria-hidden="true" />
-                  <span>Vantage 不保存 WireGuard 私钥，不修改已有 PSK；对等端变更需应用后生效。</span>
-                </p>
-              )}
             </>
           )}
         </div>
@@ -1095,17 +1087,7 @@ export function VpnPage() {
             </label>
           </div>
 
-          {editing?.peer.presharedKeyConfigured && (
-            <Notice tone="info" compact>
-              该对等端已配置 PSK；编辑不会修改或回显 PSK。
-            </Notice>
-          )}
           {formError && <Notice tone="danger">{formError}</Notice>}
-          <Notice tone="info" compact>
-            {editing
-              ? '仅暂存本次修改，应用并确认后生效。'
-              : '不会自动生成客户端配置、二维码或修改路由、防火墙。'}
-          </Notice>
         </form>
       </Modal>
 

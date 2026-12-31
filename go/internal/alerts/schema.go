@@ -53,7 +53,11 @@ CREATE TABLE IF NOT EXISTS alerts_channels (
   secret_enc TEXT,
   enabled INTEGER NOT NULL DEFAULT 1,
   created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
+  updated_at INTEGER NOT NULL,
+  method TEXT NOT NULL DEFAULT 'POST',
+  headers_enc TEXT,
+  body_mode TEXT NOT NULL DEFAULT 'vantage',
+  body_template_enc TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_alerts_channels_name ON alerts_channels(name COLLATE NOCASE);
 
@@ -77,8 +81,63 @@ func ensureSchema(db *sql.DB) error {
 	if db == nil {
 		return fmt.Errorf("alerts: nil database")
 	}
-	if _, err := db.ExecContext(context.Background(), alertsSchema); err != nil {
+	ctx := context.Background()
+	if _, err := db.ExecContext(ctx, alertsSchema); err != nil {
 		return fmt.Errorf("alerts: create schema: %w", err)
+	}
+	if err := migrateAlertsChannels(ctx, db); err != nil {
+		return fmt.Errorf("alerts: migrate alerts_channels: %w", err)
+	}
+	return nil
+}
+
+// migrateAlertsChannels upgrades existing alerts_channels tables in place. The
+// added columns have defaults so legacy rows keep POST + the built-in vantage
+// JSON payload without rewriting any channel config.
+func migrateAlertsChannels(ctx context.Context, db *sql.DB) error {
+	rows, err := db.QueryContext(ctx, `PRAGMA table_info(alerts_channels)`)
+	if err != nil {
+		return err
+	}
+	existing := make(map[string]bool)
+	for rows.Next() {
+		var cid, notNull, primaryKey int
+		var name, columnType string
+		var defaultValue sql.NullString
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
+			rows.Close()
+			return err
+		}
+		existing[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	columns := []struct {
+		name string
+		ddl  string
+	}{
+		{"method", `method TEXT NOT NULL DEFAULT 'POST'`},
+		{"headers_enc", `headers_enc TEXT`},
+		{"body_mode", `body_mode TEXT NOT NULL DEFAULT 'vantage'`},
+		{"body_template_enc", `body_template_enc TEXT`},
+	}
+	for _, column := range columns {
+		if existing[column.name] {
+			continue
+		}
+		if _, err := db.ExecContext(ctx, `ALTER TABLE alerts_channels ADD COLUMN `+column.ddl); err != nil {
+			return err
+		}
+	}
+	// Defensive fill for installations that already had nullable/blank columns.
+	if _, err := db.ExecContext(ctx, `UPDATE alerts_channels SET method = 'POST' WHERE method IS NULL OR TRIM(method) = ''`); err != nil {
+		return err
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE alerts_channels SET body_mode = 'vantage' WHERE body_mode IS NULL OR TRIM(body_mode) = ''`); err != nil {
+		return err
 	}
 	return nil
 }

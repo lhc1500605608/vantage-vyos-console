@@ -271,19 +271,20 @@ const step = async (name, fn) => {
     await page.goto(`${base}/clients`, { waitUntil: 'networkidle' });
     await page.waitForSelector('.client-card');
     const guestCard = page.locator('.client-card', { hasText: '访客 iPhone 15' });
-    await guestCard.locator('.badge', { hasText: '已隔离' }).waitFor();
-    assert.match(await page.locator('.metric-tile', { hasText: '隔离中的终端' }).innerText(), /1\s*台/);
+    await guestCard.locator('.badge', { hasText: '已拉黑' }).waitFor();
+    assert.match(await page.locator('.metric-tile', { hasText: '已拉黑终端' }).innerText(), /1\s*台/);
     await shot('smoke-clients-isolated.png');
 
     await guestCard.click();
     await page.locator('.drawer').waitFor();
-    await page.locator('.drawer').getByRole('button', { name: '解除隔离' }).waitFor();
-    await page.locator('.drawer').getByRole('button', { name: '解除隔离' }).click();
+    await page.locator('.drawer').getByRole('button', { name: '解除拉黑' }).waitFor();
+    await page.locator('.drawer').getByRole('button', { name: '解除拉黑' }).click();
+    await page.locator('.modal').getByRole('button', { name: '解除拉黑' }).click();
     await page.locator('.drawer').waitFor({ state: 'detached' });
     await clearToasts();
     await applyAndKeep();
-    await guestCard.locator('.badge', { hasText: '已隔离' }).waitFor({ state: 'detached' });
-    assert.match(await page.locator('.metric-tile', { hasText: '隔离中的终端' }).innerText(), /0\s*台/);
+    await guestCard.locator('.badge', { hasText: '已拉黑' }).waitFor({ state: 'detached' });
+    assert.match(await page.locator('.metric-tile', { hasText: '已拉黑终端' }).innerText(), /0\s*台/);
   });
 
   await step('traffic audit: search, session drawer, CSV export with BOM, insights and policy save', async () => {

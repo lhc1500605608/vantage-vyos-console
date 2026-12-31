@@ -240,7 +240,6 @@ export function FirewallObjectsPage() {
           </label>
           {editing && editing.usedBy > 0 && <Notice tone="warning" compact>该对象正被 {editing.usedBy} 条规则引用，变更需应用后生效。</Notice>}
           {formError && <Notice tone="danger">{formError}</Notice>}
-          <Notice tone="info" compact>对象需被规则引用并应用后生效。</Notice>
         </form>
       </Modal>
 

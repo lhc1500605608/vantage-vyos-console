@@ -369,7 +369,6 @@ export function WolTargetsPanel({
             <div><strong>启用唤醒</strong><span>停用后保留设备记录，但拒绝发送魔术包。</span></div>
           </div>
           {formError && <Notice tone="danger">{formError}</Notice>}
-          <Notice tone="info" compact>绑定设备时，后端会按当前设备发现结果写入 MAC、IP 与名称快照；手动模式请核对 MAC。</Notice>
         </form>
       </Modal>
 

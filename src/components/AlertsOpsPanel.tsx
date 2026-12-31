@@ -16,7 +16,16 @@ import { api, ApiRequestError, errorMessage } from '../api';
 import { useToast } from '../context/ToastContext';
 import { formatDateTime } from '../lib/format';
 import { Badge, ConfirmDialog, EmptyState, InlineLoading, LoadingState, Modal, Notice, Spinner, Switch } from './ui';
-import type { AlertChannelConfig, AlertChannelList, AlertDelivery, AlertStatusView, AlertTestResult } from '../../shared/types';
+import type {
+  AlertChannelBodyMode,
+  AlertChannelConfig,
+  AlertChannelHeaderView,
+  AlertChannelList,
+  AlertChannelMethod,
+  AlertDelivery,
+  AlertStatusView,
+  AlertTestResult,
+} from '../../shared/types';
 
 type NoticeTone = 'info' | 'warning' | 'danger' | 'success';
 
@@ -24,6 +33,11 @@ interface ActionNotice {
   tone: NoticeTone;
   title: string;
   message: string;
+}
+
+interface ChannelHeaderRow {
+  name: string;
+  value: string;
 }
 
 interface ChannelForm {
@@ -34,6 +48,55 @@ interface ChannelForm {
   enabled: boolean;
   clearSecret: boolean;
   secretConfigured: boolean;
+  method: AlertChannelMethod;
+  bodyMode: AlertChannelBodyMode;
+  headerRows: ChannelHeaderRow[];
+  clearHeaders: boolean;
+  existingHeaders: AlertChannelHeaderView[];
+  bodyTemplate: string;
+  existingBodyConfigured: boolean;
+}
+
+const CHANNEL_METHODS: AlertChannelMethod[] = ['POST', 'PUT', 'PATCH'];
+const BODY_MODE_OPTIONS: { value: AlertChannelBodyMode; label: string }[] = [
+  { value: 'vantage', label: 'Vantage 事件 JSON（默认）' },
+  { value: 'json', label: '自定义 JSON' },
+  { value: 'form', label: '表单（x-www-form-urlencoded）' },
+  { value: 'text', label: '纯文本' },
+];
+const BODY_MODE_LABELS: Record<AlertChannelBodyMode, string> = {
+  vantage: 'Vantage JSON',
+  json: '自定义 JSON',
+  form: '表单',
+  text: '纯文本',
+};
+const CHANNEL_HEADER_LIMIT = 32;
+const BODY_TEMPLATE_PLACEHOLDERS = '{{event}} {{title}} {{message}} {{severity}} {{timestamp}} {{payload}}';
+
+function normalizeChannelMethod(value?: string): AlertChannelMethod {
+  return value === 'PUT' || value === 'PATCH' ? value : 'POST';
+}
+
+function normalizeChannelBodyMode(value?: string): AlertChannelBodyMode {
+  return value === 'json' || value === 'form' || value === 'text' ? value : 'vantage';
+}
+
+function channelBodyModeLabel(value?: string): string {
+  return BODY_MODE_LABELS[normalizeChannelBodyMode(value)];
+}
+
+function bodyTemplatePlaceholder(mode: AlertChannelBodyMode): string {
+  if (mode === 'json') return '{"event":"{{event}}","title":"{{title}}","message":"{{message}}","payload":{{payload}}}';
+  if (mode === 'form') return 'event={{event}}&title={{title}}&message={{message}}';
+  if (mode === 'text') return '[{{severity}}] {{title}} — {{message}}';
+  return '';
+}
+
+function bodyTemplateHint(mode: AlertChannelBodyMode): string {
+  if (mode === 'json') return '占位符按 JSON 字符串转义；{{payload}} 原样插入完整事件 JSON（不加引号）。';
+  if (mode === 'form') return '每个占位符按 application/x-www-form-urlencoded 编码。';
+  if (mode === 'text') return '占位符按原样插入，{{payload}} 为完整事件 JSON。';
+  return '';
 }
 
 /** The API slices recentDeliveries to 50; the ops card shows the newest 10 and says how many exist. */
@@ -450,7 +513,22 @@ export function AlertsOpsPanel({
   };
 
   const startAddChannel = () => {
-    setChannelForm({ id: null, name: '', url: '', secret: '', enabled: true, clearSecret: false, secretConfigured: false });
+    setChannelForm({
+      id: null,
+      name: '',
+      url: '',
+      secret: '',
+      enabled: true,
+      clearSecret: false,
+      secretConfigured: false,
+      method: 'POST',
+      bodyMode: 'vantage',
+      headerRows: [],
+      clearHeaders: false,
+      existingHeaders: [],
+      bodyTemplate: '',
+      existingBodyConfigured: false,
+    });
     setChannelFormError(null);
     setChannelTestNotice(null);
   };
@@ -464,28 +542,79 @@ export function AlertsOpsPanel({
       enabled: channel.enabled,
       clearSecret: false,
       secretConfigured: channel.secretConfigured,
+      method: normalizeChannelMethod(channel.method),
+      bodyMode: normalizeChannelBodyMode(channel.bodyMode),
+      headerRows: [],
+      clearHeaders: false,
+      existingHeaders: channel.headers ?? [],
+      bodyTemplate: '',
+      existingBodyConfigured: Boolean(channel.bodyConfigured),
     });
     setChannelFormError(null);
+  };
+
+  const updateHeaderRow = (index: number, patch: Partial<ChannelHeaderRow>) => {
+    if (!channelForm) return;
+    setChannelForm({
+      ...channelForm,
+      headerRows: channelForm.headerRows.map((row, rowIndex) => (rowIndex === index ? { ...row, ...patch } : row)),
+    });
+  };
+
+  const addHeaderRow = () => {
+    if (!channelForm || channelForm.clearHeaders || channelForm.headerRows.length >= CHANNEL_HEADER_LIMIT) return;
+    setChannelForm({ ...channelForm, headerRows: [...channelForm.headerRows, { name: '', value: '' }] });
+  };
+
+  const removeHeaderRow = (index: number) => {
+    if (!channelForm) return;
+    setChannelForm({ ...channelForm, headerRows: channelForm.headerRows.filter((_, rowIndex) => rowIndex !== index) });
   };
 
   const submitChannelForm = async (event: FormEvent) => {
     event.preventDefault();
     if (!channelForm || channelSaving) return;
+    const headerRows = channelForm.clearHeaders
+      ? []
+      : channelForm.headerRows
+        .map((row) => ({ name: row.name.trim(), value: row.value.trim() }))
+        .filter((row) => row.name !== '' || row.value !== '');
+    const customBody = channelForm.bodyMode !== 'vantage';
+    const hasTemplate = channelForm.bodyTemplate.trim() !== '';
+    if (customBody && !hasTemplate && !(channelForm.id && channelForm.existingBodyConfigured)) {
+      setChannelFormError('请输入请求体模板。');
+      return;
+    }
     setChannelSaving(true);
     setChannelFormError(null);
     try {
       if (channelForm.id) {
-        const body: Record<string, unknown> = { name: channelForm.name.trim(), enabled: channelForm.enabled };
+        const body: Record<string, unknown> = {
+          name: channelForm.name.trim(),
+          enabled: channelForm.enabled,
+          method: channelForm.method,
+          bodyMode: channelForm.bodyMode,
+        };
         if (channelForm.url.trim() !== '') body.url = channelForm.url.trim();
         if (channelForm.clearSecret) body.clearSecret = true;
         else if (channelForm.secret.trim() !== '') body.secret = channelForm.secret;
+        if (channelForm.clearHeaders) body.headers = [];
+        else if (headerRows.length > 0) body.headers = headerRows;
+        if (customBody && hasTemplate) body.bodyTemplate = channelForm.bodyTemplate;
         await api<AlertChannelConfig>(`/alerts/channels/${encodeURIComponent(channelForm.id)}`, { method: 'PUT', body });
         toast.success(`通道“${channelForm.name.trim()}”已更新。`, '通道已更新');
       } else {
-        await api<AlertChannelConfig>('/alerts/channels', {
-          method: 'POST',
-          body: { name: channelForm.name.trim(), url: channelForm.url.trim(), secret: channelForm.secret, enabled: channelForm.enabled },
-        });
+        const body: Record<string, unknown> = {
+          name: channelForm.name.trim(),
+          url: channelForm.url.trim(),
+          secret: channelForm.secret,
+          enabled: channelForm.enabled,
+          method: channelForm.method,
+          bodyMode: channelForm.bodyMode,
+          headers: headerRows,
+        };
+        if (customBody) body.bodyTemplate = channelForm.bodyTemplate;
+        await api<AlertChannelConfig>('/alerts/channels', { method: 'POST', body });
         toast.success(`通道“${channelForm.name.trim()}”已添加。`, '通道已添加');
       }
       setChannelForm(null);
@@ -576,6 +705,10 @@ export function AlertsOpsPanel({
           enabled: true,
           secretConfigured: status.channel.signing,
           editable: false,
+          method: 'POST',
+          headers: [],
+          bodyMode: 'vantage',
+          bodyConfigured: false,
           createdAt: null,
           updatedAt: null,
         }]
@@ -1035,6 +1168,13 @@ export function AlertsOpsPanel({
                           <Badge tone={channel.secretConfigured ? 'success' : 'neutral'}>
                             {channel.secretConfigured ? '已配置签名' : '未签名'}
                           </Badge>
+                          <Badge tone="neutral">{channel.method || 'POST'}</Badge>
+                          {(channel.headers?.length ?? 0) > 0 && (
+                            <Badge tone="neutral">请求头 {channel.headers?.length}</Badge>
+                          )}
+                          {(channel.bodyMode ?? 'vantage') !== 'vantage' && (
+                            <Badge tone="info">{channelBodyModeLabel(channel.bodyMode)}</Badge>
+                          )}
                           {channel.hasQuery && <Badge tone="warning">含查询参数</Badge>}
                         </div>
                         <code className="mono alerts-config-url" title="已脱敏">{channel.url}</code>
@@ -1092,7 +1232,7 @@ export function AlertsOpsPanel({
                 <form className="alerts-channel-form" onSubmit={(event) => void submitChannelForm(event)}>
                   <div className="alerts-channel-form-head">
                     <strong>{channelForm.id ? '编辑通道' : '新增通道'}</strong>
-                    <span>已保存的地址和密钥不会回显。</span>
+                    <span>已保存的地址、密钥、请求头和请求体不会回显。</span>
                   </div>
                   <div className="alerts-form-grid">
                     <label className="field">
@@ -1123,6 +1263,145 @@ export function AlertsOpsPanel({
                     </label>
                   </div>
                   <span className="field-hint">仅支持 https://（回环地址可用 http:// 供本地测试）；地址内不得包含用户名或密码。</span>
+                  <div className="alerts-form-grid">
+                    <label className="field">
+                      <span className="field-label">HTTP 方法</span>
+                      <select
+                        className="select"
+                        value={channelForm.method}
+                        disabled={channelSaving}
+                        onChange={(event) => setChannelForm({ ...channelForm, method: event.target.value as AlertChannelMethod })}
+                      >
+                        {CHANNEL_METHODS.map((method) => (
+                          <option key={method} value={method}>{method}{method === 'POST' ? '（默认）' : ''}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="field">
+                      <span className="field-label">请求体格式</span>
+                      <select
+                        className="select"
+                        value={channelForm.bodyMode}
+                        disabled={channelSaving}
+                        onChange={(event) => setChannelForm({ ...channelForm, bodyMode: event.target.value as AlertChannelBodyMode })}
+                      >
+                        {BODY_MODE_OPTIONS.map((option) => (
+                          <option key={option.value} value={option.value}>{option.label}</option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                  <span className="field-hint">
+                    默认 POST + Vantage 事件 JSON 与旧版一致；未指定 Content-Type 时，JSON 用 application/json，表单用 application/x-www-form-urlencoded，纯文本用 text/plain; charset=utf-8。
+                  </span>
+                  <div className="alerts-header-editor">
+                    <div className="alerts-header-head">
+                      <span className="field-label">自定义请求头（可选）</span>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={addHeaderRow}
+                        disabled={channelSaving || channelForm.clearHeaders || channelForm.headerRows.length >= CHANNEL_HEADER_LIMIT}
+                      >
+                        <Plus size={13} /> 添加请求头
+                      </button>
+                    </div>
+                    {channelForm.existingHeaders.length > 0 && (
+                      <div className="alerts-header-saved">
+                        <span>已保存：</span>
+                        {channelForm.existingHeaders.map((header) => (
+                          <code key={header.name}>{header.name}</code>
+                        ))}
+                        <em>（值已隐藏）</em>
+                      </div>
+                    )}
+                    {channelForm.headerRows.length > 0 && (
+                      <div className="alerts-header-rows">
+                        {channelForm.headerRows.map((row, index) => (
+                          <div className="alerts-header-row" key={index}>
+                            <input
+                              className="input mono"
+                              value={row.name}
+                              disabled={channelSaving || channelForm.clearHeaders}
+                              maxLength={64}
+                              autoComplete="off"
+                              spellCheck={false}
+                              placeholder="名称，如 Authorization"
+                              aria-label={`请求头 ${index + 1} 名称`}
+                              onChange={(event) => updateHeaderRow(index, { name: event.target.value })}
+                            />
+                            <input
+                              className="input mono"
+                              type="password"
+                              value={row.value}
+                              disabled={channelSaving || channelForm.clearHeaders}
+                              maxLength={4096}
+                              autoComplete="new-password"
+                              spellCheck={false}
+                              placeholder="值（不回显）"
+                              aria-label={`请求头 ${index + 1} 值`}
+                              onChange={(event) => updateHeaderRow(index, { value: event.target.value })}
+                            />
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm alerts-header-remove"
+                              onClick={() => removeHeaderRow(index)}
+                              disabled={channelSaving || channelForm.clearHeaders}
+                              aria-label={`移除请求头 ${index + 1}`}
+                              title="移除请求头"
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {channelForm.id && channelForm.existingHeaders.length > 0 && (
+                      <div className="alerts-form-checks">
+                        <label className="alerts-check">
+                          <input
+                            type="checkbox"
+                            checked={channelForm.clearHeaders}
+                            disabled={channelSaving}
+                            onChange={(event) => setChannelForm({
+                              ...channelForm,
+                              clearHeaders: event.target.checked,
+                              headerRows: event.target.checked ? [] : channelForm.headerRows,
+                            })}
+                          />
+                          清除已保存的请求头（{channelForm.existingHeaders.length} 项）
+                        </label>
+                      </div>
+                    )}
+                    <span className="field-hint">
+                      {channelForm.id && channelForm.existingHeaders.length > 0
+                        ? '新增请求头将整体替换已保存列表（值不会回显）；不填写则保留。'
+                        : '名称须为 HTTP Token，值不回显，最多 32 项。'}
+                      禁止 Host、Content-Length、逐跳/Proxy-* 与 X-Vantage-* 请求头。
+                    </span>
+                  </div>
+                  {channelForm.bodyMode !== 'vantage' && (
+                    <label className="field">
+                      <span className="field-label">
+                        请求体模板 {channelForm.id && channelForm.existingBodyConfigured ? '（留空保留当前）' : <em>*</em>}
+                      </span>
+                      <textarea
+                        className="textarea mono alerts-body-template"
+                        value={channelForm.bodyTemplate}
+                        maxLength={64 * 1024}
+                        rows={4}
+                        disabled={channelSaving}
+                        spellCheck={false}
+                        placeholder={bodyTemplatePlaceholder(channelForm.bodyMode)}
+                        onChange={(event) => setChannelForm({ ...channelForm, bodyTemplate: event.target.value })}
+                      />
+                      <span className="field-hint">
+                        {channelForm.id && channelForm.existingBodyConfigured ? '已保存的自定义请求体不会回显，留空保留当前。' : ''}
+                        {bodyTemplateHint(channelForm.bodyMode)}
+                        占位符：{BODY_TEMPLATE_PLACEHOLDERS}；替换仅执行一次，模板加密保存。
+                      </span>
+                    </label>
+                  )}
                   <label className="field">
                     <span className="field-label">
                       签名密钥（可选{channelForm.id && channelForm.secretConfigured ? '，留空保留当前' : ''}）

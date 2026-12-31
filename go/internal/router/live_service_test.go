@@ -499,9 +499,9 @@ func TestLivePrepareChangeUsesRunningConfig(t *testing.T) {
 	if prepared.Risk != "high" {
 		t.Errorf("peer delete risk = %s", prepared.Risk)
 	}
-	// Client isolation is unsupported in live mode.
+	// Live client isolation requires an observed client, never an invented inventory.
 	_, err = live.PrepareChange(ctx, json.RawMessage(`{"type":"client.block","payload":{"clientId":"guest-iphone"}}`))
-	wantLiveAppErr(t, err, 400, "LIVE_UNSUPPORTED")
+	wantLiveAppErr(t, err, 404, "NOT_FOUND")
 }
 
 func TestDirectBackendFullChangeWorkflow(t *testing.T) {

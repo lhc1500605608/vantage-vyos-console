@@ -15,6 +15,9 @@ Group=vantage-api
 Environment=HOME=/config/vantage/data
 Environment=XDG_RUNTIME_DIR=/run/user/999
 Environment=PATH=/config/vantage/podman/bin:/usr/local/bin:/usr/bin:/bin
+# Optional pull-proxy environment written by Vantage System Settings (0600, owned by vantage-api).
+# Read only when this service starts; restart vantage-podman.service after changing proxy settings.
+EnvironmentFile=-/config/vantage/data/podman-proxy.env
 ExecStartPre=/usr/bin/mkdir -p /run/user/999/podman
 ExecStart=/usr/bin/podman --cgroup-manager=cgroupfs system service --time=0 unix:///run/user/999/podman/podman.sock
 Restart=always

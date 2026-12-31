@@ -170,9 +170,15 @@ func (c *Client) Status(ctx context.Context) (*backup.Status, *CallError) {
 	return resp.BackupStatus, nil
 }
 
-// Run asks guardd to create one encrypted backup and apply retention.
-func (c *Client) Run(ctx context.Context) (*backup.RunSummary, *CallError) {
-	resp, cerr := c.call(ctx, ipc.Request{Op: OpRun}, c.runTimeout())
+// Run asks guardd to create one encrypted backup and apply retention. An
+// optional validated target is sent as an ephemeral per-run WebDAV override;
+// without one guardd keeps its own environment-configured destination.
+func (c *Client) Run(ctx context.Context, target ...*backup.WebDAVConfig) (*backup.RunSummary, *CallError) {
+	var ephemeral *backup.WebDAVConfig
+	if len(target) > 0 {
+		ephemeral = target[0]
+	}
+	resp, cerr := c.call(ctx, ipc.Request{Op: OpRun, BackupWebDAV: ephemeral}, c.runTimeout())
 	if cerr != nil {
 		return nil, cerr
 	}
