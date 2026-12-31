@@ -38,7 +38,7 @@
 .diag-tool-card > span:last-child { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .diag-tool-card strong { font-size: 13px; line-height: 1.35; }
 .diag-tool-card em { font-style: normal; font-size: 11px; line-height: 1.55; color: var(--muted); }
-.diag-layout { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 16px; align-items: start; }
+.diag-layout { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 16px; align-items: stretch; }
 .diag-console { padding: 24px; display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 .diag-console-head { display: flex; align-items: center; gap: 12px; }
 .diag-console-head > div { flex: 1; min-width: 0; }
@@ -69,11 +69,11 @@
 .diag-fields dt { flex: none; font-size: 11px; font-weight: 560; line-height: 1.6; color: var(--muted); }
 .diag-fields dd { min-width: 0; margin: 0; font-size: 12px; font-weight: 650; line-height: 1.6; color: var(--ink); text-align: right; overflow-wrap: anywhere; }
 .diag-output { margin: 0 16px 16px; padding: 16px; max-height: 280px; overflow: auto; border-radius: var(--radius-card); background: #202421; border: 1px solid #343a35; color: #d8ddd7; font-size: 12px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
-.diag-history { padding: 20px; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
-.diag-history .card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
-.diag-history .card-head h2 { margin: 0; font-size: 15px; }
-.diag-history .card-head p { margin: 4px 0 0; font-size: 11px; line-height: 1.55; color: var(--muted); }
-.diag-history-empty { min-height: 120px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 7px; color: var(--muted); border: 1px dashed var(--line); border-radius: var(--radius-card); font-size: 12px; }
+.diag-history { padding: 24px; display: flex; flex-direction: column; gap: 16px; min-width: 0; height: 100%; }
+.diag-history .card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; padding: 0; }
+.diag-history .card-head h2 { margin: 0; font-size: 16px; line-height: 1.4; }
+.diag-history .card-head p { margin: 4px 0 0; font-size: 12px; line-height: 1.5; color: var(--muted); }
+.diag-history-empty { flex: 1; min-height: 210px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: var(--muted); border: 1px dashed var(--line-strong); border-radius: var(--radius-card); background: var(--surface-soft); font-size: 12.5px; }
 .diag-history-empty p { margin: 0; }
 .diag-history-list { display: flex; flex-direction: column; gap: 4px; }
 .diag-history-row { display: flex; align-items: flex-start; gap: 12px; width: 100%; padding: 8px; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--ink); text-align: left; font: inherit; cursor: pointer; }

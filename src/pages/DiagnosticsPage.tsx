@@ -173,7 +173,6 @@ export function DiagnosticsPage() {
               ))}
             </div>
           )}
-          <div className="diag-history-note"><ShieldCheck size={14} aria-hidden="true" /><span>只读操作，不修改配置；探测目标与结果摘要会记入审计日志。</span></div>
         </aside>
       </div>
 

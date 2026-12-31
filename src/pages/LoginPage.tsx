@@ -361,7 +361,6 @@ export function LoginPage() {
   const mfaBusy = totpSubmitting || recoverySubmitting || passkeySubmitting;
   const totpRemaining = challenge ? Math.max(0, challenge.expiresAt - now) : 0;
   const challengeExpired = Boolean(challenge && totpRemaining <= 0);
-  const modeLabel = meta ? (meta.mode === 'live' ? '实时模式' : '演示模式') : '正在连接';
 
   return (
     <div className="login-page identity-login">
@@ -379,10 +378,12 @@ export function LoginPage() {
                 <strong className="login-brand-name">Vantage</strong>
                 <span className="login-brand-sub">VyOS 网络运营控制台</span>
               </div>
-              <span className={`login-context is-${meta?.mode === 'live' ? 'live' : 'demo'}`}>
-                <i className="login-context-dot" aria-hidden="true" />
-                {modeLabel}
-              </span>
+              {meta?.mode === 'demo' && (
+                <span className="login-context is-demo">
+                  <i className="login-context-dot" aria-hidden="true" />
+                  演示模式
+                </span>
+              )}
             </div>
             <h2>{challenge ? '双因素验证' : '登录控制台'}</h2>
             {!challenge && <p className="login-subtitle">验证身份以管理路由、策略与容器服务</p>}

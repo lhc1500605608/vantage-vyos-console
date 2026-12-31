@@ -344,6 +344,10 @@ html[data-theme-style='nordic'] .topbar .topbar-search {
   border-radius: 999px;
 }
 
+html[data-theme-style='nordic'] .nav-link.is-active::before {
+  display: none;
+}
+
 html[data-theme-style='nordic'] .topbar .topbar-search {
   padding-left: 14px;
   padding-right: 10px;
@@ -1083,7 +1087,9 @@ html[data-panel-glass='true'] .live-quick-card,
 html[data-panel-glass='true'] .device-facts,
 html[data-panel-glass='true'] .device-facts > div,
 html[data-panel-glass='true'] .posture-control,
+html[data-panel-glass='true'] .posture-stat-box,
 html[data-panel-glass='true'] .diag-placeholder,
+html[data-panel-glass='true'] .diag-history-empty,
 html[data-panel-glass='true'] .diag-result,
 html[data-panel-glass='true'] .diag-fields > div,
 html[data-panel-glass='true'] .diag-wol-result,

@@ -150,7 +150,7 @@ function Sidebar({
   onToggleCollapse: () => void;
   onClose: () => void;
 }) {
-  const { user, mode, meta, logout } = useAuth();
+  const { user, meta, logout } = useAuth();
   const containersEnabled = meta?.features?.containers !== false;
   const navigate = useNavigate();
 
@@ -168,12 +168,6 @@ function Sidebar({
           <span className="brand-copy">
             <strong>Vantage</strong>
           </span>
-          <span
-            className={cx('sidebar-live-dot', mode === 'live' && 'is-live')}
-            title={mode === 'live' ? '已连接实时设备' : '演示设备'}
-            aria-label={mode === 'live' ? '已连接实时设备' : '演示设备'}
-            role="status"
-          />
         </NavLink>
         <button
           type="button"

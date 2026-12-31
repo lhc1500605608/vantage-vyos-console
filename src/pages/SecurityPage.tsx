@@ -28,6 +28,7 @@ import {
   Segmented,
   Spinner,
 } from '../components/ui';
+import { RadialGauge } from '../components/charts';
 import { useApi } from '../hooks/useApi';
 import { canWrite, useAuth } from '../context/AuthContext';
 import { useChanges } from '../context/ChangesContext';
@@ -280,24 +281,43 @@ export function SecurityPage() {
         <>
           <section className="card posture-card" aria-label="安全态势">
             <div className="posture-summary">
-              <div className="posture-score">
-                <span className="posture-label">防护评分</span>
-                <strong className="posture-score-value">
-                  {score === null ? '—' : score}
-                  {score !== null && <small> / 100</small>}
-                </strong>
-                <span className={cx('posture-indicator', `is-${gradeTone}`)}>{grade}</span>
+              <div className="posture-hero">
+                <RadialGauge
+                  value={score}
+                  size={88}
+                  thickness={7}
+                  unit=""
+                  sublabel={score === null ? '待评估' : '安全分'}
+                  color={
+                    gradeTone === 'good'
+                      ? 'var(--tone-success-dot)'
+                      : gradeTone === 'warning'
+                        ? 'var(--amber)'
+                        : gradeTone === 'danger'
+                          ? 'var(--red)'
+                          : 'var(--accent)'
+                  }
+                />
+                <div className="posture-hero-copy">
+                  <div className="posture-hero-title">
+                    <span className="posture-label">安全态势评分</span>
+                    <span className={cx('posture-indicator', `is-${gradeTone}`)}>{grade}</span>
+                  </div>
+                  <p className="posture-hero-sub">
+                    {controls.filter((c) => c.status === 'active' || c.status === 'monitoring').length} 项防护已启用 · {controls.filter((c) => c.status === 'inactive').length} 项未启用 · {controls.filter((c) => c.status === 'unknown').length} 项待接入
+                  </p>
+                </div>
               </div>
               <dl className="posture-stats">
-                <div>
-                  <dt>待处理</dt>
+                <div className="posture-stat-box">
+                  <dt>待处理告警</dt>
                   <dd className={cx(!unresolvedKnown && 'is-unavailable', unresolvedKnown && (data.stats.unresolved ?? 0) > 0 && 'is-warn')}>{unresolvedDisplay}</dd>
                 </div>
-                <div>
-                  <dt>已阻断</dt>
+                <div className="posture-stat-box">
+                  <dt>已阻断攻击</dt>
                   <dd className={cx(!blockedKnown && 'is-unavailable')}>{blockedDisplay}</dd>
                 </div>
-                <div>
+                <div className="posture-stat-box">
                   <dt>活动封禁源</dt>
                   <dd className={cx(!sourcesKnown && 'is-unavailable')}>{blockedSourcesDisplay}</dd>
                 </div>
@@ -308,9 +328,12 @@ export function SecurityPage() {
                 const Icon = CONTROL_ICONS[control.id] ?? ShieldCheck;
                 const statusMeta = CONTROL_STATUS[control.status];
                 return (
-                  <div key={control.id} className="posture-control">
+                  <div key={control.id} className={cx('posture-control', `is-${control.status}`)}>
                     <div className="posture-control-head">
-                      <span className="posture-control-name"><Icon size={14} aria-hidden="true" /><strong>{control.label}</strong></span>
+                      <span className="posture-control-name">
+                        <span className="posture-control-icon" aria-hidden="true"><Icon size={14} /></span>
+                        <strong>{control.label}</strong>
+                      </span>
                       <span className={cx('posture-indicator', `is-${statusMeta.tone}`)}>{statusMeta.label}</span>
                     </div>
                     <p className="posture-control-detail">{control.detail}</p>

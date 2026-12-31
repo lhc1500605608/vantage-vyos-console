@@ -193,6 +193,20 @@
   overflow: hidden;
 }
 
+.system-log-card .table-wrap {
+  margin: 0 20px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  overflow: hidden;
+}
+
+@media (max-width: 760px) {
+  .system-log-card .table-wrap {
+    margin: 0 12px 14px;
+    overflow-x: auto;
+  }
+}
+
 .system-log-head {
   display: flex;
   align-items: flex-start;

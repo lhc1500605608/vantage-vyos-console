@@ -337,10 +337,7 @@ export function SystemPage() {
           {/* Admin-only encrypted backup management. The Go API advertises meta.features and serves /api/backups/*;
               the legacy Node server has neither, so it keeps only the static CLI reference and is never probed. */}
           {isAdmin && (meta?.features ? (
-            <>
-              <BackupManagerPanel refreshToken={adminRefreshToken} />
-              <BackupCliCard compact />
-            </>
+            <BackupManagerPanel refreshToken={adminRefreshToken} />
           ) : (
             <BackupCliCard />
           ))}
