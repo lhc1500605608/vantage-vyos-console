@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import type { EdacHealth, HealthData } from '../../shared/types';
 import { cx, formatBytes, formatCount, formatDateTime, formatNumber } from '../lib/format';
+import { LoadTripletMeter, ThermalScale } from './charts';
 
 /** User-facing text for a value the collector did not obtain. Never a fabricated zero. */
 export const UNKNOWN_TEXT = '未知';
@@ -179,33 +180,28 @@ export function HostHealthDetails({ health, compact = false }: { health: HealthD
   }
 
   const keyTemps = keyTemperatures(health);
+  const thermalItems: { label: string; celsius: number }[] = [];
   if (keyTemps.length > 0) {
     for (const sensor of keyTemps) {
-      rows.push({
-        label: `${sensor.label}温度`,
-        value: `${sensor.celsius.toFixed(1)} °C`,
-        mono: true,
-        compact: true,
-      });
+      thermalItems.push({ label: `${sensor.label}温度`, celsius: sensor.celsius });
     }
-  } else {
-    const legacyTemperature = health.temperature;
-    if (typeof legacyTemperature === 'number' && Number.isFinite(legacyTemperature)) {
-      rows.push({ label: '温度', value: `${legacyTemperature.toFixed(1)} °C`, mono: true, compact: true });
-    } else if (!compact) {
-      rows.push({ label: '温度', value: UNKNOWN_TEXT });
-    }
+  } else if (typeof health.temperature === 'number' && Number.isFinite(health.temperature)) {
+    thermalItems.push({ label: '核心温度', celsius: health.temperature });
+  } else if (!compact) {
+    rows.push({ label: '温度', value: UNKNOWN_TEXT });
   }
 
   const loadValues = Array.isArray(health.load) ? health.load.slice(0, 3) : null;
   const loadKnown = loadValues !== null
     && loadValues.length === 3
     && loadValues.every((value) => Number.isFinite(value));
-  rows.push({
-    label: '系统负载',
-    value: loadKnown && loadValues ? loadValues.map((value) => value.toFixed(2)).join(' / ') : UNKNOWN_TEXT,
-    mono: loadKnown,
-  });
+  if (!compact && !loadKnown) {
+    rows.push({
+      label: '系统负载',
+      value: UNKNOWN_TEXT,
+      mono: false,
+    });
+  }
 
   // Unavailable EDAC is expected on hardware without a controller: keep the
   // full (system page) row as "未知", but do not add a noise row to the compact overview.
@@ -230,14 +226,40 @@ export function HostHealthDetails({ health, compact = false }: { health: HealthD
 
   const visibleRows = compact ? rows.filter((row) => row.compact) : rows;
 
+  if (compact && thermalItems.length === 0 && visibleRows.length === 0) {
+    return null;
+  }
+
   return (
-    <dl className={cx('host-facts', compact && 'host-facts-compact')}>
-      {visibleRows.map((row) => (
-        <div key={row.label} className="host-fact">
-          <dt>{row.label}</dt>
-          <dd className={cx(row.mono && 'mono')}>{row.value}</dd>
+    <div className={cx('host-health-visuals', compact && 'is-compact')}>
+      {!compact && loadKnown && (
+        <div className="host-visual-block">
+          <div className="host-visual-title">
+            <span>系统负载（1 / 5 / 15 分钟）</span>
+            {typeof health.cpuCores === 'number' && health.cpuCores > 0 && (
+              <em className="mono">{health.cpuCores} 核基准</em>
+            )}
+          </div>
+          <LoadTripletMeter load={loadValues} cores={health.cpuCores} />
         </div>
-      ))}
-    </dl>
+      )}
+      {thermalItems.length > 0 && (
+        <div className="host-visual-block host-thermals">
+          {thermalItems.map((item) => (
+            <ThermalScale key={item.label} label={item.label} celsius={item.celsius} />
+          ))}
+        </div>
+      )}
+      {visibleRows.length > 0 && (
+        <dl className={cx('host-facts', compact && 'host-facts-compact')}>
+          {visibleRows.map((row) => (
+            <div key={row.label} className="host-fact">
+              <dt>{row.label}</dt>
+              <dd className={cx(row.mono && 'mono')}>{row.value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+    </div>
   );
 }

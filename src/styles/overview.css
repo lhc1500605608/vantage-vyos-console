@@ -15,18 +15,62 @@
 }
 
 .stat-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
   min-width: 0;
   padding: 14px 16px;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius-card);
+  box-shadow: var(--shadow-card);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.stat-card:hover {
+  border-color: var(--line-strong);
 }
 
 .stat-top {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
   min-width: 0;
+}
+
+.stat-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--radius-badge);
+  font-size: 10px;
+  font-weight: 620;
+  color: var(--muted);
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+  white-space: nowrap;
+}
+
+.stat-body-row {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+  margin-top: 6px;
+}
+
+.stat-spark {
+  flex-shrink: 0;
+  opacity: 0.92;
+}
+
+.stat-mini-meter {
+  width: 74px;
+  flex-shrink: 0;
+  padding-bottom: 4px;
 }
 
 .stat-label {
@@ -1452,4 +1496,401 @@
   .host-facts {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+/* ── Hardware Port Bay (Router Front-Panel Strip) ──────────────────────── */
+.port-bay-card {
+  margin-bottom: 16px;
+  padding: 12px 16px 14px;
+  background: linear-gradient(180deg, var(--surface) 0%, var(--surface-soft) 100%);
+}
+
+.port-bay-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding-bottom: 10px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.port-bay-ident {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.port-bay-led {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.port-bay-ident strong {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.port-bay-sub {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.port-bay-telemetry {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.port-bay-telemetry strong {
+  margin-left: 3px;
+  font-weight: 650;
+  color: var(--ink-soft);
+}
+
+.port-bay-strip {
+  display: flex;
+  align-items: stretch;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.port-slot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  min-width: 82px;
+  padding: 8px 10px;
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  text-align: center;
+  transition: border-color 0.16s ease, background-color 0.16s ease, transform 0.14s ease;
+}
+
+.port-slot:hover {
+  border-color: var(--accent);
+  background: var(--surface-hover);
+  transform: translateY(-1px);
+}
+
+.port-slot.is-up {
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--line));
+}
+
+.port-slot.is-down {
+  opacity: 0.68;
+}
+
+.port-slot.is-loopback {
+  border-style: dashed;
+}
+
+.port-slot-leds {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 6px;
+}
+
+.port-led {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.port-led.led-up {
+  background: var(--accent);
+  box-shadow: 0 0 5px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.port-led.led-down {
+  background: var(--muted-2);
+  opacity: 0.5;
+}
+
+.port-led.led-unknown {
+  background: var(--amber);
+}
+
+.port-speed {
+  font-size: 9.5px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  color: var(--muted);
+}
+
+.port-slot.is-up .port-speed {
+  color: var(--accent-strong);
+}
+
+.port-slot-cavity {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 30px;
+  border-radius: 4px;
+  color: var(--muted);
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+}
+
+.port-slot.is-up .port-slot-cavity {
+  color: var(--accent-strong);
+  background: color-mix(in srgb, var(--accent-soft) 65%, var(--surface));
+  border-color: color-mix(in srgb, var(--accent) 26%, var(--line));
+}
+
+.port-slot-name {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.2;
+}
+
+.port-slot-meta {
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 9.8px;
+  color: var(--muted);
+  line-height: 1.2;
+}
+
+/* ── Graphical System Health Meters & Dual Interface Tracks ───────────── */
+.health-load-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+
+.health-load-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 620;
+  color: var(--muted);
+}
+
+.health-load-head em {
+  font-style: normal;
+}
+
+.health-load-unknown {
+  padding: 10px;
+  border-radius: var(--radius-control);
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.health-meters {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.health-meter-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.health-meter-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.health-meter-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 640;
+  color: var(--ink-soft);
+}
+
+.health-meter-label svg {
+  color: var(--muted);
+}
+
+.health-meter-label code {
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--surface-tint);
+  font-size: 10.5px;
+  color: var(--ink);
+}
+
+.health-meter-head strong {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.health-meter-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.iface-dual-track {
+  display: flex;
+  gap: 2px;
+  height: 3.5px;
+  overflow: hidden;
+  border-radius: var(--radius-badge);
+  background: var(--surface-tint);
+}
+
+.iface-dual-track .track-rx {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  border-radius: var(--radius-badge);
+  transition: width 0.3s ease;
+}
+
+.iface-dual-track .track-tx {
+  display: block;
+  height: 100%;
+  background: var(--blue);
+  border-radius: var(--radius-badge);
+  transition: width 0.3s ease;
+}
+
+/* ── Live Interface Volume Donut & Guard Pipeline ──────────────────────── */
+.iface-vol-body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  padding-top: 10px;
+}
+
+.iface-vol-donut .donut-center strong {
+  font-size: 14px;
+}
+
+.iface-vol-donut .donut-center span {
+  font-size: 9.5px;
+}
+
+.iface-vol-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+}
+
+.iface-vol-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.iface-vol-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11.5px;
+}
+
+.iface-vol-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.iface-vol-desc {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.iface-vol-total {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 660;
+  color: var(--ink);
+}
+
+.guard-posture-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 12px;
+}
+
+.guard-pipeline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 9px 10px;
+  border-radius: var(--radius-control);
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+}
+
+.guard-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  font-weight: 640;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.guard-step.is-ready {
+  color: var(--accent-strong);
+}
+
+.guard-step.is-active {
+  color: var(--amber);
+}
+
+.guard-connector {
+  flex: 1;
+  min-width: 8px;
+  height: 1px;
+  background: var(--line-strong);
+}
+
+.guard-change-list {
+  padding-top: 2px;
 }

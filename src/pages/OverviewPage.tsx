@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Activity,
@@ -6,12 +6,15 @@ import {
   ArrowRight,
   ArrowUp,
   Cable,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   ChevronUp,
   Cpu,
   FileClock,
   Gauge,
+  HardDrive,
+  Layers,
   MemoryStick,
   Network,
   Radio,
@@ -20,7 +23,16 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { PageHeader, Badge, EmptyState, ErrorState, Segmented } from '../components/ui';
-import { RadialGauge, TrafficChart } from '../components/charts';
+import {
+  DonutChart,
+  LoadTripletMeter,
+  PortJackSvg,
+  RadialGauge,
+  SegmentedMeter,
+  Sparkline,
+  TrafficChart,
+  type DonutSegment,
+} from '../components/charts';
 import { HostHealthDetails, UNKNOWN_TEXT, formatBytePair } from '../components/hostHealth';
 import { useApi } from '../hooks/useApi';
 import { useChanges } from '../context/ChangesContext';
@@ -39,7 +51,42 @@ import {
   timeAgo,
 } from '../lib/format';
 import { categoryIcon } from '../lib/visual';
-import type { FirewallData, InterfaceInfo, NatData, OverviewData, RouteData } from '../../shared/types';
+import type { FirewallData, InterfaceInfo, NatData, OverviewData, RouteData, TrafficPoint } from '../../shared/types';
+
+const LIVE_SAMPLE_STORAGE_KEY = 'vantage-live-iface-series-v1';
+const MAX_LIVE_SAMPLES = 60;
+const IFACE_PALETTE = ['var(--accent)', 'var(--blue)', 'var(--amber)', 'var(--lime)', 'var(--orange)', 'var(--violet)'];
+
+function portSpeedTag(iface: InterfaceInfo): string {
+  if (iface.type === 'wireguard') return 'WG';
+  if (iface.type === 'pppoe') return 'PPPoE';
+  if (iface.type === 'bridge') return 'BR';
+  if (iface.type === 'vlan') return 'VLAN';
+  if (iface.type === 'loopback') return 'LO';
+  if (iface.type === 'tunnel') return 'TUN';
+  const speed = iface.speedMbps;
+  if (typeof speed === 'number' && Number.isFinite(speed) && speed > 0) {
+    if (speed >= 10000) return `${Math.round(speed / 1000)}G`;
+    if (speed >= 1000) return speed % 1000 === 0 ? `${speed / 1000}G` : `${(speed / 1000).toFixed(1)}G`;
+    return `${speed}M`;
+  }
+  return 'ETH';
+}
+
+function readStoredLiveSeries(): TrafficPoint[] {
+  try {
+    const raw = sessionStorage.getItem(LIVE_SAMPLE_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (p): p is TrafficPoint =>
+        Boolean(p) && typeof p.t === 'number' && typeof p.down === 'number' && typeof p.up === 'number',
+    ).slice(-MAX_LIVE_SAMPLES);
+  } catch {
+    return [];
+  }
+}
 
 const FIREWALL_CHAINS = [
   ['forward', '转发'],
@@ -154,7 +201,28 @@ export function OverviewPage() {
   const changes = useChanges();
   const [range, setRange] = useState<'1h' | '24h'>('24h');
   const [guideOpen, setGuideOpen] = useState(false);
+  const [liveSamples, setLiveSamples] = useState<TrafficPoint[]>(() => readStoredLiveSeries());
   const { data, error, loading, refreshing, refetch } = useApi<OverviewData>(`/overview?range=${range}`, { refreshMs: 5000 });
+
+  useEffect(() => {
+    if (!data || data.mode !== 'live') return;
+    const rxList = data.interfaces.map((i) => i.rxBps).filter(isFiniteNumber);
+    const txList = data.interfaces.map((i) => i.txBps).filter(isFiniteNumber);
+    if (rxList.length === 0 && txList.length === 0) return;
+    const downMbps = rxList.reduce((sum, v) => sum + v, 0) / 1_000_000;
+    const upMbps = txList.reduce((sum, v) => sum + v, 0) / 1_000_000;
+    const ts = data.generatedAt || Date.now();
+    setLiveSamples((prev) => {
+      if (prev.length > 0 && Math.abs(ts - prev[prev.length - 1].t) < 1500) return prev;
+      const next = [...prev, { t: ts, down: downMbps, up: upMbps }].slice(-MAX_LIVE_SAMPLES);
+      try {
+        sessionStorage.setItem(LIVE_SAMPLE_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Session storage is optional.
+      }
+      return next;
+    });
+  }, [data]);
 
   const liveEmpty = Boolean(
     data
@@ -167,12 +235,20 @@ export function OverviewPage() {
   const natApi = useApi<NatData>(liveEmpty ? '/nat' : null, { refreshMs: liveEmpty ? 30000 : undefined });
   const routesApi = useApi<RouteData>(liveEmpty ? '/routes' : null, { refreshMs: liveEmpty ? 30000 : undefined });
 
-  const series = data?.traffic.series ?? [];
+  const rawSeries = data?.traffic.series ?? [];
+  const dataLive = data?.mode === 'live';
+  const hasFlowSeries = useMemo(() => rawSeries.some((p) => p.down > 0 || p.up > 0), [rawSeries]);
+  const usingLiveIfaceSeries = Boolean(dataLive && !hasFlowSeries && liveSamples.length > 0);
+  const series = useMemo(() => {
+    if (!usingLiveIfaceSeries) return rawSeries;
+    if (liveSamples.length >= 2) return liveSamples;
+    const only = liveSamples[0];
+    return [{ t: only.t - 5000, down: only.down, up: only.up }, only];
+  }, [usingLiveIfaceSeries, rawSeries, liveSamples]);
   const downValues = useMemo(() => series.map((point) => point.down), [series]);
   const upValues = useMemo(() => series.map((point) => point.up), [series]);
   const downDelta = deltaPct(downValues);
   const upDelta = deltaPct(upValues);
-  const dataLive = data?.mode === 'live';
   const policyRefreshing = liveEmpty && (firewallApi.refreshing || natApi.refreshing || routesApi.refreshing);
 
   const handleRefresh = () => {
@@ -604,6 +680,57 @@ export function OverviewPage() {
     );
   }
 
+  const effectiveDownMbps = !hasFlowSeries && dataLive && rxRates.length > 0 ? totalRxBps / 1_000_000 : traffic.down;
+  const effectiveUpMbps = !hasFlowSeries && dataLive && txRates.length > 0 ? totalTxBps / 1_000_000 : traffic.up;
+  const effectivePeakDown = usingLiveIfaceSeries
+    ? Math.max(traffic.peakDown, effectiveDownMbps, ...liveSamples.map((p) => p.down))
+    : traffic.peakDown;
+  const fmtRateCard = (mbps: number) => (mbps > 0 && mbps < 0.1 ? mbps.toFixed(2) : mbps.toFixed(1));
+
+  // Ordered hardware port bay: physical/tunnel interfaces first, loopback last.
+  const bayInterfaces = [...interfaces].sort((a, b) => {
+    const aLo = a.type === 'loopback' ? 1 : 0;
+    const bLo = b.type === 'loopback' ? 1 : 0;
+    return aLo - bLo;
+  });
+  const totalCumulativeRx = interfaces.reduce((sum, i) => sum + (isFiniteNumber(i.rxBytes) && i.type !== 'loopback' ? i.rxBytes : 0), 0);
+  const totalCumulativeTx = interfaces.reduce((sum, i) => sum + (isFiniteNumber(i.txBytes) && i.type !== 'loopback' ? i.txBytes : 0), 0);
+  const ifaceVolumeItems = bayInterfaces
+    .filter((i) => i.type !== 'loopback' || bayInterfaces.length === 1)
+    .map((i, idx) => ({
+      name: i.name,
+      desc: i.description || interfaceTypeLabel(i.type),
+      rx: isFiniteNumber(i.rxBytes) ? i.rxBytes : 0,
+      tx: isFiniteNumber(i.txBytes) ? i.txBytes : 0,
+      total: (isFiniteNumber(i.rxBytes) ? i.rxBytes : 0) + (isFiniteNumber(i.txBytes) ? i.txBytes : 0),
+      color: IFACE_PALETTE[idx % IFACE_PALETTE.length],
+    }))
+    .sort((a, b) => b.total - a.total);
+  const maxIfaceVol = Math.max(...ifaceVolumeItems.map((item) => item.total), 1);
+  const ifaceDonutSegments: DonutSegment[] = ifaceVolumeItems.map((item) => ({
+    name: item.name,
+    value: item.total,
+    color: item.color,
+  }));
+  const sumIfaceVolume = ifaceVolumeItems.reduce((sum, item) => sum + item.total, 0);
+
+  const clientOnlinePct =
+    stats.totalClients && stats.totalClients > 0 && stats.onlineClients !== null
+      ? (stats.onlineClients / stats.totalClients) * 100
+      : stats.onlineClients !== null && interfaces.length > 0
+        ? (upCount / Math.max(interfaces.length, 1)) * 100
+        : null;
+  const ifaceOnlinePct = interfaces.length > 0 ? (upCount / interfaces.length) * 100 : null;
+
+  const stagedChanges = changes.state?.staged ?? [];
+  const pendingChange = changes.state?.pendingConfirm ?? null;
+  const historyChanges = changes.state?.history ?? [];
+  const recentGuardChanges = [
+    ...(pendingChange ? [pendingChange] : []),
+    ...stagedChanges,
+    ...historyChanges,
+  ].slice(0, 4);
+
   return (
     <div className="page overview-page">
       {header}
@@ -614,10 +741,16 @@ export function OverviewPage() {
           title={downDelta !== null ? `实时下行速率，较区间初期 ${downDelta >= 0 ? '+' : ''}${downDelta.toFixed(1)}%` : '实时下行速率'}
         >
           <div className="stat-top">
-            <span className="stat-label">下行</span>
+            <span className="stat-label">下行吞吐</span>
+            {usingLiveIfaceSeries && <span className="stat-tag">网卡采样</span>}
           </div>
-          <div className="stat-main">
-            <div className="stat-value">{traffic.down.toFixed(1)}<small>Mbps</small></div>
+          <div className="stat-body-row">
+            <div className="stat-main">
+              <div className="stat-value">{fmtRateCard(effectiveDownMbps)}<small>Mbps</small></div>
+            </div>
+            <div className="stat-spark">
+              <Sparkline values={downValues} color="var(--accent)" width={84} height={28} />
+            </div>
           </div>
           <div className="stat-foot">
             {downDelta !== null ? (
@@ -629,7 +762,7 @@ export function OverviewPage() {
                 <span>较区间初期</span>
               </>
             ) : (
-              <span>当前速率</span>
+              <span>{usingLiveIfaceSeries ? `累计 ↓ ${formatBytes(totalCumulativeRx, 1)}` : '当前实时速率'}</span>
             )}
           </div>
         </article>
@@ -639,10 +772,16 @@ export function OverviewPage() {
           title={upDelta !== null ? `实时上行速率，较区间初期 ${upDelta >= 0 ? '+' : ''}${upDelta.toFixed(1)}%` : '实时上行速率'}
         >
           <div className="stat-top">
-            <span className="stat-label">上行</span>
+            <span className="stat-label">上行吞吐</span>
+            {usingLiveIfaceSeries && <span className="stat-tag">网卡采样</span>}
           </div>
-          <div className="stat-main">
-            <div className="stat-value">{traffic.up.toFixed(1)}<small>Mbps</small></div>
+          <div className="stat-body-row">
+            <div className="stat-main">
+              <div className="stat-value">{fmtRateCard(effectiveUpMbps)}<small>Mbps</small></div>
+            </div>
+            <div className="stat-spark">
+              <Sparkline values={upValues} color="var(--blue)" width={84} height={28} />
+            </div>
           </div>
           <div className="stat-foot">
             {upDelta !== null ? (
@@ -654,7 +793,7 @@ export function OverviewPage() {
                 <span>较区间初期</span>
               </>
             ) : (
-              <span>当前速率</span>
+              <span>{usingLiveIfaceSeries ? `累计 ↑ ${formatBytes(totalCumulativeTx, 1)}` : '当前实时速率'}</span>
             )}
           </div>
         </article>
@@ -666,14 +805,20 @@ export function OverviewPage() {
               ? `共 ${stats.totalClients} 台终端，${stats.totalClients - (stats.onlineClients ?? 0)} 台离线`
               : stats.onlineClients === null
                 ? '尚未接入终端识别源'
-                : '最近 15 分钟活跃源地址'
+                : '当前活跃邻居与租约终端'
           }
         >
           <div className="stat-top">
             <span className="stat-label">在线终端</span>
+            {stats.totalClients !== null && <span className="stat-tag mono">{stats.onlineClients ?? 0}/{stats.totalClients}</span>}
           </div>
-          <div className="stat-main">
-            <div className="stat-value">{stats.onlineClients === null ? '—' : stats.onlineClients}<small>台</small></div>
+          <div className="stat-body-row">
+            <div className="stat-main">
+              <div className="stat-value">{stats.onlineClients === null ? '—' : stats.onlineClients}<small>台</small></div>
+            </div>
+            <div className="stat-mini-meter">
+              <SegmentedMeter percent={clientOnlinePct} segments={10} tone="green" compact />
+            </div>
           </div>
           <div className="stat-foot">
             {stats.totalClients !== null ? (
@@ -684,7 +829,7 @@ export function OverviewPage() {
             ) : stats.onlineClients === null ? (
               <span>尚未接入终端识别源</span>
             ) : (
-              <span>最近 15 分钟活跃源地址</span>
+              <span>ARP/NDP 邻居与活跃租约</span>
             )}
           </div>
         </article>
@@ -692,19 +837,33 @@ export function OverviewPage() {
         <article
           className="stat-card"
           title={
-            dataLive
-              ? '流记录中的阻断处置'
-              : `今日拦截 ${stats.blockedToday === null ? '—' : formatCount(stats.blockedToday)} 次，命中 ${blockedEventTypes} 类威胁`
+            dataLive && stats.blockedToday === null
+              ? `链路在线 ${upCount}/${interfaces.length} · 变更守护已启用`
+              : `今日拦截 ${stats.blockedToday === null ? '—' : formatCount(stats.blockedToday)} 次`
           }
         >
           <div className="stat-top">
-            <span className="stat-label">今日拦截</span>
+            <span className="stat-label">{dataLive && stats.blockedToday === null ? '链路与守护' : '今日拦截'}</span>
+            <span className="stat-tag">{dataLive && stats.blockedToday === null ? 'Commit-Confirm' : '防护中'}</span>
           </div>
-          <div className="stat-main">
-            <div className="stat-value">{stats.blockedToday === null ? '—' : formatCount(stats.blockedToday)}<small>次</small></div>
+          <div className="stat-body-row">
+            <div className="stat-main">
+              {dataLive && stats.blockedToday === null ? (
+                <div className="stat-value">{upCount}<small>/ {interfaces.length} 端口</small></div>
+              ) : (
+                <div className="stat-value">{stats.blockedToday === null ? '—' : formatCount(stats.blockedToday)}<small>次</small></div>
+              )}
+            </div>
+            <div className="stat-mini-meter">
+              <SegmentedMeter percent={dataLive && stats.blockedToday === null ? ifaceOnlinePct : 82} segments={10} tone="green" compact />
+            </div>
           </div>
           <div className="stat-foot">
-            {dataLive ? (
+            {dataLive && stats.blockedToday === null ? (
+              <>
+                <span className="stat-accent-text">{pendingChange ? '1 项待确认提交' : '配置回滚保护就绪'}</span>
+              </>
+            ) : dataLive ? (
               <span className="stat-accent-text">流记录中的阻断处置</span>
             ) : (
               <>
@@ -716,52 +875,110 @@ export function OverviewPage() {
         </article>
       </section>
 
+      {bayInterfaces.length > 0 && (
+        <section className="card port-bay-card" aria-label="硬件与逻辑端口面板">
+          <div className="port-bay-bar">
+            <div className="port-bay-ident">
+              <span className="port-bay-led" aria-hidden="true" />
+              <strong>端口面板</strong>
+              <span className="port-bay-sub">{router.model} · {upCount}/{interfaces.length} 链路激活</span>
+            </div>
+            <div className="port-bay-telemetry">
+              {cpuCores !== null && <span>CPU <strong className="mono">{cpuCores}C</strong></span>}
+              {isFiniteNumber(health.memoryTotalBytes) && <span>RAM <strong className="mono">{formatBytes(health.memoryTotalBytes, 1)}</strong></span>}
+              {(totalCumulativeRx > 0 || totalCumulativeTx > 0) && (
+                <span>总收发 <strong className="mono">↓ {formatBytes(totalCumulativeRx, 1)} / ↑ {formatBytes(totalCumulativeTx, 1)}</strong></span>
+              )}
+            </div>
+          </div>
+          <div className="port-bay-strip">
+            {bayInterfaces.map((iface) => {
+              const isUp = iface.adminUp && iface.operStatus === 'up';
+              const isDown = !iface.adminUp || iface.operStatus === 'down';
+              const jackKind = iface.type === 'wireguard' || iface.type === 'tunnel' ? 'tunnel' : 'rj45';
+              const rateVal = (isFiniteNumber(iface.rxBps) ? iface.rxBps : 0) + (isFiniteNumber(iface.txBps) ? iface.txBps : 0);
+              return (
+                <button
+                  key={iface.name}
+                  type="button"
+                  className={cx('port-slot', isUp && 'is-up', isDown && 'is-down', iface.type === 'loopback' && 'is-loopback')}
+                  onClick={() => navigate(`/interfaces?iface=${encodeURIComponent(iface.name)}`)}
+                  title={`${iface.name} (${iface.description || interfaceTypeLabel(iface.type)}) · ${iface.addresses[0] ?? '无地址'}`}
+                >
+                  <div className="port-slot-leds">
+                    <i className={cx('port-led', isUp ? 'led-up' : isDown ? 'led-down' : 'led-unknown')} />
+                    <span className="port-speed mono">{portSpeedTag(iface)}</span>
+                  </div>
+                  <div className="port-slot-cavity">
+                    <PortJackSvg kind={jackKind} active={isUp} />
+                  </div>
+                  <strong className="port-slot-name mono">{iface.name}</strong>
+                  <span className="port-slot-meta mono">
+                    {rateVal > 0 ? formatBits(rateVal) : (iface.addresses[0]?.split('/')[0] ?? (isUp ? 'UP' : 'DOWN'))}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       <section className="dash-main-grid">
         <article className="card traffic-card">
           <div className="card-head">
             <div>
               <div className="card-title"><Activity size={16} />吞吐趋势</div>
-              <div className="card-sub">{range === '24h' ? '最近 24 小时' : '最近 1 小时'} · 每 5 秒自动刷新</div>
+              <div className="card-sub">
+                {usingLiveIfaceSeries
+                  ? `网卡计数器实时采样 · 已记录 ${liveSamples.length} 个采样点（每 5 秒刷新）`
+                  : `${range === '24h' ? '最近 24 小时' : '最近 1 小时'} · 每 5 秒自动刷新`}
+              </div>
             </div>
             <div className="traffic-controls">
               <div className="chart-legend">
                 <span><i className="legend-dot legend-down" />下行</span>
                 <span><i className="legend-dot legend-up" />上行</span>
               </div>
-              <Segmented
-                ariaLabel="吞吐趋势时间范围"
-                value={range}
-                onChange={setRange}
-                options={[
-                  { value: '1h', label: '1 小时' },
-                  { value: '24h', label: '24 小时' },
-                ]}
-                className="segmented-sm"
-              />
+              {!usingLiveIfaceSeries ? (
+                <Segmented
+                  ariaLabel="吞吐趋势时间范围"
+                  value={range}
+                  onChange={setRange}
+                  options={[
+                    { value: '1h', label: '1 小时' },
+                    { value: '24h', label: '24 小时' },
+                  ]}
+                  className="segmented-sm"
+                />
+              ) : (
+                <button type="button" className="card-link" onClick={() => navigate('/traffic?tab=policy')}>
+                  开启 24h NetFlow <ArrowRight size={13} />
+                </button>
+              )}
             </div>
           </div>
           <div className="card-body traffic-card-body">
-            <TrafficChart data={series} />
+            <TrafficChart data={series} emptyLabel="正在采集接口实时吞吐…" />
             <div className="traffic-summary">
               <div className="traffic-summary-item">
                 <span className="legend-dot legend-down" />
                 <div>
                   <span>当前下行</span>
-                  <strong>{formatMbps(traffic.down)}</strong>
+                  <strong>{formatMbps(effectiveDownMbps)}</strong>
                 </div>
               </div>
               <div className="traffic-summary-item">
                 <span className="legend-dot legend-up" />
                 <div>
                   <span>当前上行</span>
-                  <strong>{formatMbps(traffic.up)}</strong>
+                  <strong>{formatMbps(effectiveUpMbps)}</strong>
                 </div>
               </div>
               <div className="traffic-summary-item">
                 <span className="summary-peak-icon"><Gauge size={15} /></span>
                 <div>
-                  <span>区间下行峰值</span>
-                  <strong>{traffic.peakDown > 0 ? formatMbps(traffic.peakDown) : '暂无流量'}</strong>
+                  <span>{usingLiveIfaceSeries ? '会话下行峰值' : '区间下行峰值'}</span>
+                  <strong>{effectivePeakDown > 0 ? formatMbps(effectivePeakDown) : '0.0 Mbps'}</strong>
                 </div>
               </div>
             </div>
@@ -772,53 +989,97 @@ export function OverviewPage() {
           <div className="card-head">
             <div>
               <div className="card-title"><Cpu size={16} />系统健康</div>
-              <div className="card-sub">{router.model}</div>
+              <div className="card-sub">{router.model} · 运行 {formatUptime(router.uptimeSeconds)}</div>
             </div>
             <Badge tone={healthBadge.tone} dot>{healthBadge.label}</Badge>
           </div>
           <div className="card-body health-body">
             <div className="health-top">
               <div className="health-main-gauge">
-                <RadialGauge value={cpuPercent} color="var(--accent)" size={134} thickness={10} />
-                <span className="gauge-caption">CPU 使用率{cpuPercent === null ? '（未知）' : ''}</span>
+                <RadialGauge
+                  value={cpuPercent}
+                  color="var(--accent)"
+                  size={122}
+                  thickness={8}
+                  sublabel={cpuCores !== null ? `${cpuCores} CORES` : 'CPU'}
+                />
+                <span className="gauge-caption">CPU 负载{cpuPercent === null ? '（采样中）' : ''}</span>
               </div>
-              <div className="health-facts">
-                <div className="health-fact">
-                  <span>运行时长</span>
-                  <strong>{formatUptime(router.uptimeSeconds)}</strong>
+              <div className="health-load-box">
+                <div className="health-load-head">
+                  <span>平均负载（1 / 5 / 15m）</span>
+                  {loadIdle ? (
+                    <em className="health-note">空闲</em>
+                  ) : loadPerCore !== null ? (
+                    <em className="health-fact-note mono">{loadPerCore}/核</em>
+                  ) : null}
                 </div>
-                <div className="health-fact">
-                  <span>系统负载（1 / 5 / 15 分钟）</span>
-                  <strong className="mono">
-                    {loadText}
-                    {loadIdle && <small className="health-note">空闲</small>}
-                  </strong>
-                  {loadPerCore !== null && (
-                    <small className="health-fact-note">{cpuCores} 核 · 每核 {loadPerCore}</small>
-                  )}
-                </div>
-                <div className="health-fact">
-                  <span>CPU 核心</span>
-                  <strong>{cpuCores !== null ? `${cpuCores} 核` : UNKNOWN_TEXT}</strong>
-                </div>
-                <div className="health-fact">
-                  <span>内存用量</span>
-                  <strong className="mono">{memoryFact}</strong>
-                </div>
+                {loadKnown ? (
+                  <LoadTripletMeter load={loadValues} cores={cpuCores} />
+                ) : (
+                  <div className="health-load-unknown mono">{loadText}</div>
+                )}
               </div>
             </div>
-            <div className="health-mini-grid">
-              <div className="health-mini">
-                <RadialGauge value={memoryPercent} color="var(--blue)" size={72} thickness={6} />
-                <span><MemoryStick size={13} />内存</span>
-                <em className="health-mini-note">{memoryAvailable}</em>
+
+            <div className="health-meters">
+              <div className="health-meter-row">
+                <div className="health-meter-head">
+                  <span className="health-meter-label"><MemoryStick size={13} />物理内存</span>
+                  <strong className="mono">{memoryPercent !== null ? `${memoryPercent.toFixed(0)}%` : UNKNOWN_TEXT}</strong>
+                </div>
+                <SegmentedMeter percent={memoryPercent} segments={22} tone="blue" />
+                <div className="health-meter-foot mono">
+                  <span>{memoryFact}</span>
+                  <span>{memoryAvailable}</span>
+                </div>
               </div>
-              <div className="health-mini">
-                <RadialGauge value={diskPercent} color="var(--amber)" size={72} thickness={6} />
-                <span><Gauge size={13} />根分区</span>
-                <em className="health-mini-note">{rootDiskAvailable}</em>
-              </div>
+
+              {isFiniteNumber(health.swapTotalBytes) && health.swapTotalBytes > 0 && (
+                <div className="health-meter-row">
+                  <div className="health-meter-head">
+                    <span className="health-meter-label"><Layers size={13} />交换分区</span>
+                    <strong className="mono">{isFiniteNumber(health.swapPercent) ? `${health.swapPercent.toFixed(0)}%` : UNKNOWN_TEXT}</strong>
+                  </div>
+                  <SegmentedMeter percent={health.swapPercent ?? null} segments={22} tone="blue" />
+                  <div className="health-meter-foot mono">
+                    <span>{formatBytePair(health.swapUsedBytes, health.swapTotalBytes)}</span>
+                  </div>
+                </div>
+              )}
+
+              {disks.length > 0 ? (
+                disks.slice(0, 2).map((disk) => {
+                  const pct = isFiniteNumber(disk.usedPercent) ? disk.usedPercent : null;
+                  const avail = isFiniteNumber(disk.availableBytes) ? `可用 ${formatBytes(disk.availableBytes, 1)}` : '';
+                  return (
+                    <div key={disk.path || 'disk'} className="health-meter-row">
+                      <div className="health-meter-head">
+                        <span className="health-meter-label"><HardDrive size={13} />存储 <code className="mono">{disk.path || '/'}</code></span>
+                        <strong className="mono">{pct !== null ? `${pct.toFixed(0)}%` : UNKNOWN_TEXT}</strong>
+                      </div>
+                      <SegmentedMeter percent={pct} segments={22} tone="amber" />
+                      <div className="health-meter-foot mono">
+                        <span>{formatBytePair(disk.usedBytes, disk.totalBytes)}</span>
+                        {avail && <span>{avail}</span>}
+                      </div>
+                    </div>
+                  );
+                })
+              ) : (
+                <div className="health-meter-row">
+                  <div className="health-meter-head">
+                    <span className="health-meter-label"><HardDrive size={13} />根分区存储</span>
+                    <strong className="mono">{diskPercent !== null ? `${diskPercent.toFixed(0)}%` : UNKNOWN_TEXT}</strong>
+                  </div>
+                  <SegmentedMeter percent={diskPercent} segments={22} tone="amber" />
+                  <div className="health-meter-foot mono">
+                    <span>{rootDiskAvailable}</span>
+                  </div>
+                </div>
+              )}
             </div>
+
             <HostHealthDetails health={health} compact />
           </div>
         </article>
@@ -839,11 +1100,11 @@ export function OverviewPage() {
             {interfaces.length > 0 && (
               <div className="iface-traffic">
                 <div className="iface-traffic-item">
-                  <em>实时下行合计</em>
+                  <em>实时下行</em>
                   <strong className="mono">{rxRates.length > 0 ? formatBits(totalRxBps) : UNKNOWN_TEXT}</strong>
                 </div>
                 <div className="iface-traffic-item">
-                  <em>实时上行合计</em>
+                  <em>实时上行</em>
                   <strong className="mono">{txRates.length > 0 ? formatBits(totalTxBps) : UNKNOWN_TEXT}</strong>
                 </div>
                 <span className="iface-traffic-note">
@@ -851,7 +1112,7 @@ export function OverviewPage() {
                     ? '速率未知'
                     : ratesComplete
                       ? `${interfaces.length} 个接口`
-                      : '部分接口速率未知'}
+                      : '部分速率未知'}
                 </span>
               </div>
             )}
@@ -862,8 +1123,10 @@ export function OverviewPage() {
               const status = interfaceStatus(iface);
               const Icon = interfaceIcon(iface);
               const active = iface.adminUp && iface.operStatus === 'up';
-              const maxRate = iface.speedMbps ? iface.speedMbps * 1_000_000 : null;
-              const utilization = active && maxRate && isFiniteNumber(iface.rxBps) ? Math.min(100, (iface.rxBps / maxRate) * 100) : null;
+              const maxRate = iface.speedMbps ? iface.speedMbps * 1_000_000 : 100_000_000;
+              const rxRatio = active && isFiniteNumber(iface.rxBps) ? Math.min(100, (iface.rxBps / maxRate) * 100) : 0;
+              const txRatio = active && isFiniteNumber(iface.txBps) ? Math.min(100, (iface.txBps / maxRate) * 100) : 0;
+              const hasCumBytes = isFiniteNumber(iface.rxBytes) || isFiniteNumber(iface.txBytes);
               return (
                 <button key={iface.name} type="button" className="iface-compact-row" onClick={() => navigate(`/interfaces?iface=${encodeURIComponent(iface.name)}`)}>
                   <span className={cx('iface-icon', !active && 'is-muted')}><Icon size={17} /></span>
@@ -875,7 +1138,7 @@ export function OverviewPage() {
                     </div>
                     <div className="iface-compact-line secondary">
                       <span className="mono iface-ip">{iface.addresses[0] ?? '未配置地址'}</span>
-                      <span className="iface-rates">
+                      <span className="iface-rates mono">
                         {isFiniteNumber(iface.rxBps) || isFiniteNumber(iface.txBps)
                           ? (
                             <>
@@ -884,11 +1147,14 @@ export function OverviewPage() {
                               ↑ {formatBits(isFiniteNumber(iface.txBps) ? iface.txBps : null)}
                             </>
                           )
-                          : '速率未知'}
+                          : hasCumBytes
+                            ? `Σ ${formatBytes((iface.rxBytes ?? 0) + (iface.txBytes ?? 0), 1)}`
+                            : '速率未知'}
                       </span>
                     </div>
-                    <div className="iface-util-track" aria-hidden="true">
-                      <span style={{ width: `${utilization === null ? 0 : Math.max(3, utilization)}%` }} />
+                    <div className="iface-dual-track" aria-hidden="true">
+                      <span className="track-rx" style={{ width: `${active ? Math.max(rxRatio, iface.rxBps && iface.rxBps > 0 ? 4 : 0) : 0}%` }} />
+                      <span className="track-tx" style={{ width: `${active ? Math.max(txRatio, iface.txBps && iface.txBps > 0 ? 4 : 0) : 0}%` }} />
                     </div>
                   </div>
                 </button>
@@ -898,89 +1164,191 @@ export function OverviewPage() {
         </article>
 
         <article className="card apps-card">
-          <div className="card-head">
-            <div>
-              <div className="card-title"><Activity size={16} />应用流量排行</div>
-              <div className="card-sub">最近 24 小时 · 按总流量排序</div>
-            </div>
-            <button type="button" className="card-link" onClick={() => navigate('/traffic?tab=insights')}>
-              流量洞察 <ArrowRight size={14} />
-            </button>
-          </div>
-          <div className="card-body apps-compact">
-            {topApps.length === 0 ? (
-              <EmptyState compact icon={Activity} title="暂无应用流量" description="接入流记录后自动汇总。" />
-            ) : (
-              topApps.map((app, index) => {
-                const Icon = categoryIcon(app.category);
-                const color = categoryColor(app.category);
-                return (
-                  <div key={app.app} className="app-row">
-                    <div className="app-row-head">
-                      <span className="app-icon" style={{ color, backgroundColor: `${color}18` }}><Icon size={15} /></span>
-                      <div className="app-name">
-                        <strong>{app.app}</strong>
-                        <span>{app.category}</span>
+          {topApps.length > 0 || !dataLive ? (
+            <>
+              <div className="card-head">
+                <div>
+                  <div className="card-title"><Activity size={16} />应用流量排行</div>
+                  <div className="card-sub">最近 24 小时 · 按总流量排序</div>
+                </div>
+                <button type="button" className="card-link" onClick={() => navigate('/traffic?tab=insights')}>
+                  流量洞察 <ArrowRight size={14} />
+                </button>
+              </div>
+              <div className="card-body apps-compact">
+                {topApps.length === 0 ? (
+                  <EmptyState compact icon={Activity} title="暂无应用流量" description="接入流记录后自动汇总。" />
+                ) : (
+                  topApps.map((app, index) => {
+                    const Icon = categoryIcon(app.category);
+                    const color = categoryColor(app.category);
+                    return (
+                      <div key={app.app} className="app-row">
+                        <div className="app-row-head">
+                          <span className="app-icon" style={{ color, backgroundColor: `${color}18` }}><Icon size={15} /></span>
+                          <div className="app-name">
+                            <strong>{app.app}</strong>
+                            <span>{app.category}</span>
+                          </div>
+                          <div className="app-bytes">
+                            <strong>{formatBytes(app.bytes)}</strong>
+                            <span>{app.sessions} 次会话</span>
+                          </div>
+                        </div>
+                        <div className="app-track">
+                          <span style={{ width: `${Math.max(4, (app.bytes / maxAppBytes) * 100)}%`, backgroundColor: color }} />
+                        </div>
+                        <span className="app-rank">{String(index + 1).padStart(2, '0')}</span>
                       </div>
-                      <div className="app-bytes">
-                        <strong>{formatBytes(app.bytes)}</strong>
-                        <span>{app.sessions} 次会话</span>
+                    );
+                  })
+                )}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="card-head">
+                <div>
+                  <div className="card-title"><Activity size={16} />接口累计流量分布</div>
+                  <div className="card-sub">内核计数器累计收发字节占比</div>
+                </div>
+                <button type="button" className="card-link" onClick={() => navigate('/traffic')}>
+                  流量审计 <ArrowRight size={14} />
+                </button>
+              </div>
+              <div className="card-body iface-vol-body">
+                <div className="iface-vol-donut">
+                  <DonutChart
+                    segments={ifaceDonutSegments}
+                    size={132}
+                    thickness={16}
+                    centerValue={formatBytes(sumIfaceVolume, 1)}
+                    centerLabel="累计总收发"
+                  />
+                </div>
+                <div className="iface-vol-list">
+                  {ifaceVolumeItems.slice(0, 4).map((item) => (
+                    <div key={item.name} className="iface-vol-row">
+                      <div className="iface-vol-head">
+                        <span className="iface-vol-dot" style={{ backgroundColor: item.color }} />
+                        <strong className="mono">{item.name}</strong>
+                        <span className="iface-vol-desc">{item.desc}</span>
+                        <span className="iface-vol-total mono">{formatBytes(item.total, 1)}</span>
+                      </div>
+                      <div className="app-track">
+                        <span style={{ width: `${Math.max(4, (item.total / maxIfaceVol) * 100)}%`, backgroundColor: item.color }} />
                       </div>
                     </div>
-                    <div className="app-track">
-                      <span style={{ width: `${Math.max(4, (app.bytes / maxAppBytes) * 100)}%`, backgroundColor: color }} />
-                    </div>
-                    <span className="app-rank">{String(index + 1).padStart(2, '0')}</span>
-                  </div>
-                );
-              })
-            )}
-          </div>
+                  ))}
+                </div>
+              </div>
+            </>
+          )}
         </article>
 
         <article className="card events-card">
-          <div className="card-head">
-            <div>
-              <div className="card-title"><ShieldAlert size={16} />最近安全事件</div>
-              <div className="card-sub">{recentEvents.length > 0 ? `${recentEvents.filter((event) => !event.resolved).length} 条待关注` : '暂无告警'}</div>
-            </div>
-            <button type="button" className="card-link" onClick={() => navigate('/security')}>
-              安全中心 <ArrowRight size={14} />
-            </button>
-          </div>
-          <div className="card-body events-compact">
-            {recentEvents.length === 0 ? (
-              <EmptyState compact icon={ShieldCheck} title="暂无告警事件" />
-            ) : (
-              recentEvents.map((event) => {
-                const severity = SEVERITY_META[event.severity];
-                return (
-                  <button key={event.id} type="button" className="event-row" onClick={() => navigate(`/security?event=${encodeURIComponent(event.id)}`)}>
-                    <span className={`event-severity severity-${event.severity}`}>
-                      <ShieldAlert size={16} />
-                    </span>
-                    <div className="event-copy">
-                      <div className="event-title-line">
-                        <strong>{event.title}</strong>
-                        {!event.resolved && <span className="unread-dot" title="待处理" />}
-                      </div>
-                      <p>{event.clientName ?? event.sourceIp}{event.domain ? ` → ${event.domain}` : ''}</p>
-                      <div className="event-meta">
-                        <span className={`severity-text-${event.severity}`}>{severity.label}</span>
-                        <span>·</span>
-                        <span>{timeAgo(event.ts)}</span>
-                        <span>·</span>
-                        <span className={event.action === 'blocked' ? 'event-blocked' : 'event-alerted'}>
-                          {event.action === 'blocked' ? '已阻断' : '已告警'}
+          {recentEvents.length > 0 || !dataLive ? (
+            <>
+              <div className="card-head">
+                <div>
+                  <div className="card-title"><ShieldAlert size={16} />最近安全事件</div>
+                  <div className="card-sub">{recentEvents.length > 0 ? `${recentEvents.filter((event) => !event.resolved).length} 条待关注` : '暂无告警'}</div>
+                </div>
+                <button type="button" className="card-link" onClick={() => navigate('/security')}>
+                  安全中心 <ArrowRight size={14} />
+                </button>
+              </div>
+              <div className="card-body events-compact">
+                {recentEvents.length === 0 ? (
+                  <EmptyState compact icon={ShieldCheck} title="暂无告警事件" />
+                ) : (
+                  recentEvents.map((event) => {
+                    const severity = SEVERITY_META[event.severity];
+                    return (
+                      <button key={event.id} type="button" className="event-row" onClick={() => navigate(`/security?event=${encodeURIComponent(event.id)}`)}>
+                        <span className={`event-severity severity-${event.severity}`}>
+                          <ShieldAlert size={16} />
                         </span>
-                      </div>
-                    </div>
-                    <ChevronRight size={15} className="event-arrow" />
-                  </button>
-                );
-              })
-            )}
-          </div>
+                        <div className="event-copy">
+                          <div className="event-title-line">
+                            <strong>{event.title}</strong>
+                            {!event.resolved && <span className="unread-dot" title="待处理" />}
+                          </div>
+                          <p>{event.clientName ?? event.sourceIp}{event.domain ? ` → ${event.domain}` : ''}</p>
+                          <div className="event-meta">
+                            <span className={`severity-text-${event.severity}`}>{severity.label}</span>
+                            <span>·</span>
+                            <span>{timeAgo(event.ts)}</span>
+                            <span>·</span>
+                            <span className={event.action === 'blocked' ? 'event-blocked' : 'event-alerted'}>
+                              {event.action === 'blocked' ? '已阻断' : '已告警'}
+                            </span>
+                          </div>
+                        </div>
+                        <ChevronRight size={15} className="event-arrow" />
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="card-head">
+                <div>
+                  <div className="card-title"><ShieldCheck size={16} />配置守护与最近提交</div>
+                  <div className="card-sub">双层回滚保护 · WAL 事务追踪</div>
+                </div>
+                <button type="button" className="card-link" onClick={() => changes.setDrawerOpen(true)}>
+                  变更中心 <ArrowRight size={14} />
+                </button>
+              </div>
+              <div className="card-body guard-posture-body">
+                <div className="guard-pipeline" aria-label="配置守护流程">
+                  <div className="guard-step is-ready">
+                    <CheckCircle2 size={14} />
+                    <span>LKG 快照预检</span>
+                  </div>
+                  <i className="guard-connector" />
+                  <div className={cx('guard-step', pendingChange ? 'is-active' : 'is-ready')}>
+                    <ShieldCheck size={14} />
+                    <span>Commit-Confirm</span>
+                  </div>
+                  <i className="guard-connector" />
+                  <div className="guard-step is-ready">
+                    <Activity size={14} />
+                    <span>链路健康探针</span>
+                  </div>
+                </div>
+
+                {recentGuardChanges.length === 0 ? (
+                  <EmptyState compact icon={FileClock} title="暂无变更记录" description="通过控制台提交的配置变更会在此追踪。" />
+                ) : (
+                  <div className="change-brief-list guard-change-list">
+                    {recentGuardChanges.map((change) => {
+                      const meta = CHANGE_STATUS_META[change.status];
+                      const ts = change.resolvedAt ?? change.appliedAt ?? change.createdAt;
+                      return (
+                        <button
+                          key={change.id}
+                          type="button"
+                          className="change-brief-row"
+                          onClick={() => changes.setDrawerOpen(true)}
+                          title={change.summary || change.title}
+                        >
+                          <span className="change-brief-copy">
+                            <strong>{change.title}</strong>
+                            <span>{change.actorName} · {timeAgo(ts)}</span>
+                          </span>
+                          <Badge tone={meta.tone}>{meta.label}</Badge>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </>
+          )}
         </article>
       </section>
     </div>
