@@ -228,27 +228,36 @@ export function ContainerInsights() {
 
       <div className="ci-report">
         <div className="ci-group ci-group-containers" aria-label="容器汇总">
-          <div className="ci-group-head"><span>容器</span></div>
-          <div className="ci-metrics ci-metrics-containers">
-            <ReportMetric label="总数" value={containers.total} tone="accent" />
+          <div className="ci-group-head">
+            <span>容器</span>
+            <strong className="ci-group-total">{formatCount(containers.total)}<small> 个</small></strong>
+          </div>
+          <div className="ci-metrics ci-metrics-4">
             <ReportMetric label="运行中" value={containers.running} tone="ok" />
-            <ReportMetric label="异常" value={containers.error} tone="danger" title="包括健康检查异常，以及已终止、重启中、移除中或未知状态的容器" />
             <ReportMetric label="已停止" value={containers.stopped} title="已退出、已停止或已暂停" />
-            <ReportMetric label="未使用" value={containers.unused} title="已创建但尚未启动" />
+            <ReportMetric label="异常" value={containers.error} tone="danger" title="包括健康检查异常，以及已终止、重启中、移除中或未知状态的容器" />
+            <ReportMetric label="未启动" value={containers.unused} title="已创建但尚未启动" />
           </div>
         </div>
         <div className="ci-group ci-group-images" aria-label="镜像汇总">
-          <div className="ci-group-head"><span>镜像</span></div>
-          <div className="ci-metrics ci-metrics-images">
-            <ReportMetric label="已用" value={images.used} tone="accent" />
-            <ReportMetric label="未用" value={images.unused} />
-            <ReportMetric label="总数" value={images.total} />
+          <div className="ci-group-head">
+            <span>镜像</span>
+            <strong className="ci-group-total">{formatCount(images.total)}<small> 个</small></strong>
+          </div>
+          <div className="ci-metrics ci-metrics-2">
+            <ReportMetric label="使用中" value={images.used} tone="accent" />
+            <ReportMetric label="未占用" value={images.unused} />
           </div>
         </div>
         <div className="ci-group ci-group-compose" aria-label="Compose 汇总">
-          <div className="ci-group-head"><span>Compose</span></div>
+          <div className="ci-group-head">
+            <span>Compose 栈</span>
+            {compose.available && (
+              <strong className="ci-group-total">{formatCount(compose.running + compose.abnormal)}<small> 栈</small></strong>
+            )}
+          </div>
           {compose.available ? (
-            <div className="ci-metrics ci-metrics-compose">
+            <div className="ci-metrics ci-metrics-2">
               <ReportMetric label="运行中" value={compose.running} tone="ok" />
               <ReportMetric label="异常" value={compose.abnormal} tone="danger" />
             </div>

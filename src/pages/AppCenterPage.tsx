@@ -38,6 +38,7 @@ import {
   Notice,
   PageHeader,
   SearchInput,
+  Segmented,
   Spinner,
   Switch,
 } from '../components/ui';
@@ -237,6 +238,7 @@ export function AppCenterPage() {
   const { data, error, loading, refreshing, refetch } = useApi<AppCenterData>('/apps', { refreshMs: 15000 });
   const catalogRef = useRef<HTMLElement>(null);
 
+  const [storeTab, setStoreTab] = useState<'installed' | 'catalog' | 'registry' | null>(null);
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState<'all' | AppCategory>('all');
   const [reloading, setReloading] = useState(false);
@@ -497,6 +499,7 @@ export function AppCenterPage() {
       setEnvValues({});
       setBindPreset(LOOPBACK_BIND);
       setBindCustom('');
+      setStoreTab('installed');
     } catch (err) {
       const message = errorMessage(err);
       setFormError(message);
@@ -522,6 +525,19 @@ export function AppCenterPage() {
       toast.error(job.error ?? '拉取失败。', '拉取镜像失败');
     }
   };
+
+  const hasRegistry = meta?.features?.registry === true;
+  const activeStoreTab: 'installed' | 'catalog' | 'registry' = (() => {
+    if (storeTab === 'registry' && !hasRegistry) return 'catalog';
+    if (storeTab) return storeTab;
+    return installed.length > 0 ? 'installed' : 'catalog';
+  })();
+
+  const storeTabOptions = [
+    { value: 'installed' as const, label: '已安装', count: installed.length },
+    { value: 'catalog' as const, label: '模板商店', count: catalog.length },
+    ...(hasRegistry ? [{ value: 'registry' as const, label: '镜像搜索' }] : []),
+  ];
 
   return (
     <div className="page apps-page">
@@ -611,18 +627,28 @@ export function AppCenterPage() {
             </Notice>
           )}
 
+          <div className="store-tabs-row">
+            <Segmented
+              ariaLabel="Docker 商店分栏"
+              value={activeStoreTab}
+              onChange={setStoreTab}
+              options={storeTabOptions}
+            />
+            {activeStoreTab === 'installed' && installed.length > 0 && (
+              <div className="store-health-summary" aria-label="应用健康概览">
+                {healthyCount > 0 && <span className="store-health-chip is-healthy"><i aria-hidden="true" />健康 {healthyCount}</span>}
+                {unhealthyCount > 0 && <span className="store-health-chip is-unhealthy"><i aria-hidden="true" />异常 {unhealthyCount}</span>}
+                {startingCount > 0 && <span className="store-health-chip is-starting"><i aria-hidden="true" />检查中 {startingCount}</span>}
+                {onlineUncheckedCount > 0 && <span className="store-health-chip is-online" title="运行中，未配置健康检查或无健康数据"><i aria-hidden="true" />在线 {onlineUncheckedCount}</span>}
+                {offlineCount > 0 && <span className="store-health-chip is-offline"><i aria-hidden="true" />离线 {offlineCount}</span>}
+              </div>
+            )}
+          </div>
+
+          {activeStoreTab === 'installed' && (
           <section className="apps-installed store-installed" aria-labelledby="apps-installed-title">
             <header className="store-section-head">
               <h2 className="store-section-title" id="apps-installed-title">已安装应用 ({installed.length})</h2>
-              {installed.length > 0 && (
-                <div className="store-health-summary" aria-label="应用健康概览">
-                  {healthyCount > 0 && <span className="store-health-chip is-healthy"><i aria-hidden="true" />健康 {healthyCount}</span>}
-                  {unhealthyCount > 0 && <span className="store-health-chip is-unhealthy"><i aria-hidden="true" />异常 {unhealthyCount}</span>}
-                  {startingCount > 0 && <span className="store-health-chip is-starting"><i aria-hidden="true" />检查中 {startingCount}</span>}
-                  {onlineUncheckedCount > 0 && <span className="store-health-chip is-online" title="运行中，未配置健康检查或无健康数据"><i aria-hidden="true" />在线 {onlineUncheckedCount}</span>}
-                  {offlineCount > 0 && <span className="store-health-chip is-offline"><i aria-hidden="true" />离线 {offlineCount}</span>}
-                </div>
-              )}
             </header>
 
             {installed.length === 0 ? (
@@ -639,7 +665,7 @@ export function AppCenterPage() {
                         : '暂无已安装应用，请联系管理员安装。'
                 }
                 action={admin && engineReady ? (
-                  <button type="button" className="btn btn-primary" onClick={() => catalogRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>
+                  <button type="button" className="btn btn-primary" onClick={() => setStoreTab('catalog')}>
                     <Download size={15} /> 浏览可安装模板
                   </button>
                 ) : undefined}
@@ -795,16 +821,21 @@ export function AppCenterPage() {
               </div>
             )}
           </section>
+          )}
 
-          {meta?.features?.registry === true && (
+          {activeStoreTab === 'registry' && hasRegistry && (
             <RegistryBrowser
               engineReady={engineReady}
               installedIds={installed.map((app) => app.id)}
               defaultBindIp={data.defaultBindIp?.trim() || '127.0.0.1'}
-              onInstalled={() => refetch()}
+              onInstalled={() => {
+                setStoreTab('installed');
+                refetch();
+              }}
             />
           )}
 
+          {activeStoreTab === 'catalog' && (
           <section className="store-catalog" ref={catalogRef} aria-labelledby="apps-catalog-title">
             <header className="store-section-head">
               <h2 className="store-section-title" id="apps-catalog-title">模板商店 ({catalog.length})</h2>
@@ -986,6 +1017,7 @@ export function AppCenterPage() {
               </div>
             )}
           </section>
+          )}
 
           <Modal
             open={Boolean(installTemplate)}

@@ -669,36 +669,31 @@ export function FirewallPage() {
             )}
           </section>
 
-          {hasIPv6Model && (
-            <div className="fw-family-bar">
-              <Segmented
-                ariaLabel="防火墙地址族视图"
-                value={activeFamily}
-                onChange={setRawFamily}
-                className="segmented-sm"
-                options={[
-                  { value: 'ipv4', label: 'IPv4', count: totals.ipv4.rules },
-                  { value: 'ipv6', label: 'IPv6', count: totals.ipv6.rules },
-                ]}
-              />
-              {activeTotals.locked > 0 && (
-                <span className="fw-family-note">{formatCount(activeTotals.locked)} 条规则含不支持条件，已锁定。</span>
-              )}
-            </div>
-          )}
-
           <section className="card firewall-card">
             <div className="fw-toolbar">
-              <Segmented
-                ariaLabel="防火墙规则链"
-                value={activeChain}
-                onChange={setChain}
-                options={CHAINS.map((item) => ({
-                  value: item,
-                  label: CHAIN_META[item].label,
-                  count: activeFamily === 'ipv6' ? (data.chains[item].ipv6?.rules?.length ?? 0) : data.chains[item].rules.length,
-                }))}
-              />
+              <div className="fw-toolbar-switchers">
+                <Segmented
+                  ariaLabel="防火墙规则链"
+                  value={activeChain}
+                  onChange={setChain}
+                  options={CHAINS.map((item) => ({
+                    value: item,
+                    label: CHAIN_META[item].label,
+                    count: activeFamily === 'ipv6' ? (data.chains[item].ipv6?.rules?.length ?? 0) : data.chains[item].rules.length,
+                  }))}
+                />
+                {hasIPv6Model && (
+                  <Segmented
+                    ariaLabel="防火墙地址族视图"
+                    value={activeFamily}
+                    onChange={setRawFamily}
+                    options={[
+                      { value: 'ipv4', label: 'IPv4', count: totals.ipv4.rules },
+                      { value: 'ipv6', label: 'IPv6', count: totals.ipv6.rules },
+                    ]}
+                  />
+                )}
+              </div>
               <div className="fw-default">
                 <span>当前链默认动作</span>
                 <Badge tone={defaultActionTone(currentDefaultAction)} dot>{defaultActionLabel(currentDefaultAction)}</Badge>
@@ -717,6 +712,12 @@ export function FirewallPage() {
                 )}
               </div>
             </div>
+            {hasIPv6Model && activeTotals.locked > 0 && (
+              <div className="fw-locked-hint">
+                <Lock size={12} aria-hidden="true" />
+                <span>{formatCount(activeTotals.locked)} 条规则含不支持条件，已锁定。</span>
+              </div>
+            )}
 
             {data.stateful && (
               <div className="fw-chain-info">

@@ -670,42 +670,42 @@ export function ClientsPage() {
         <>
           {liveInventory ? (
             <section className="sec-strip" aria-label="终端汇总">
-              <span className="sec-stat metric-tile">
+              <span className="sec-stat">
                 <span>活动终端</span>
                 <strong>{online}<small> / {clients.length} 台</small></strong>
                 <em>有租约或邻居项</em>
               </span>
-              <span className="sec-stat metric-tile">
+              <span className="sec-stat">
                 <span>来自 DHCP 租约</span>
                 <strong>{leaseCount}<small> 台</small></strong>
                 {data.leaseDataAvailable === false && <em>租约数据不可用</em>}
               </span>
-              <span className="sec-stat metric-tile">
+              <span className="sec-stat">
                 <span>来自 ARP / 邻居表</span>
                 <strong>{neighborCount}<small> 台</small></strong>
                 {data.neighborDataAvailable === false && <em>邻居表未读取</em>}
               </span>
-              <span className="sec-stat metric-tile">
+              <span className="sec-stat">
                 <span>已拉黑终端</span>
                 <strong>{quarantinedIds.length}<small> 台</small></strong>
               </span>
             </section>
           ) : (
             <section className="sec-strip" aria-label="终端汇总">
-              <span className="sec-stat metric-tile">
+              <span className="sec-stat">
                 <span>在线终端</span>
                 <strong>{online}<small> / {clients.length} 台</small></strong>
                 <em>{offline} 台离线</em>
               </span>
-              <span className="sec-stat metric-tile">
+              <span className="sec-stat">
                 <span>无线接入</span>
                 <strong>{wireless}<small> 台</small></strong>
               </span>
-              <span className="sec-stat metric-tile">
+              <span className="sec-stat">
                 <span>有线接入</span>
                 <strong>{clients.filter((client) => client.connection === 'wired' && client.online).length}<small> 台</small></strong>
               </span>
-              <span className="sec-stat metric-tile">
+              <span className="sec-stat">
                 <span>已拉黑终端</span>
                 <strong>{quarantinedIds.length}<small> 台</small></strong>
               </span>

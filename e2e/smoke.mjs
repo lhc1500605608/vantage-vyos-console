@@ -542,6 +542,7 @@ const step = async (name, fn) => {
     assert.match(await page.locator('.apps-page').innerText(), /Docker 商店/);
     assert.match(await page.locator('.apps-installed-card[data-app="adguard"]').innerText(), /健康/);
     assert.match(await page.locator('.apps-installed-card[data-app="nginx-proxy"]').innerText(), /离线/);
+    await page.locator('.store-tabs-row').getByRole('tab', { name: /模板商店/ }).click();
     assert.match(await page.locator('[data-template="adguard-home"]').innerText(), /镜像已就绪/);
     const fileTemplate = page.locator('[data-template="filebrowser"]');
     await fileTemplate.waitFor();

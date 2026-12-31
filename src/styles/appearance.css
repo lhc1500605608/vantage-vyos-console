@@ -822,6 +822,11 @@ html[data-surface-style='flat'] .health-bar-card,
 html[data-surface-style='flat'] .live-quick-card,
 html[data-surface-style='flat'] .change-card,
 html[data-surface-style='flat'] .history-card,
+html[data-surface-style='flat'] .fw-summary,
+html[data-surface-style='flat'] .ctr-engine-strip,
+html[data-surface-style='flat'] .apps-installed-card,
+html[data-surface-style='flat'] .store-template-card,
+html[data-surface-style='flat'] .reg-panel,
 html[data-surface-style='flat'] .notify-popover,
 html[data-surface-style='flat'] .appearance-dialog,
 html[data-surface-style='flat'] .drawer.is-sheet,
@@ -852,7 +857,12 @@ html[data-surface-style='crisp'] .host-visual-block,
 html[data-surface-style='crisp'] .health-bar-card,
 html[data-surface-style='crisp'] .live-quick-card,
 html[data-surface-style='crisp'] .change-card,
-html[data-surface-style='crisp'] .history-card {
+html[data-surface-style='crisp'] .history-card,
+html[data-surface-style='crisp'] .fw-summary,
+html[data-surface-style='crisp'] .ctr-engine-strip,
+html[data-surface-style='crisp'] .apps-installed-card,
+html[data-surface-style='crisp'] .store-template-card,
+html[data-surface-style='crisp'] .reg-panel {
   border-color: var(--line-strong) !important;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55), 0 2px 6px rgba(15, 22, 18, 0.07) !important;
 }
@@ -882,7 +892,12 @@ html[data-surface-style='crisp'][data-theme='dark'] .host-visual-block,
 html[data-surface-style='crisp'][data-theme='dark'] .health-bar-card,
 html[data-surface-style='crisp'][data-theme='dark'] .live-quick-card,
 html[data-surface-style='crisp'][data-theme='dark'] .change-card,
-html[data-surface-style='crisp'][data-theme='dark'] .history-card {
+html[data-surface-style='crisp'][data-theme='dark'] .history-card,
+html[data-surface-style='crisp'][data-theme='dark'] .fw-summary,
+html[data-surface-style='crisp'][data-theme='dark'] .ctr-engine-strip,
+html[data-surface-style='crisp'][data-theme='dark'] .apps-installed-card,
+html[data-surface-style='crisp'][data-theme='dark'] .store-template-card,
+html[data-surface-style='crisp'][data-theme='dark'] .reg-panel {
   border-color: var(--line-strong) !important;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 3px 10px rgba(0, 0, 0, 0.36) !important;
 }
@@ -908,7 +923,12 @@ html[data-surface-style='elevated'] .host-visual-block,
 html[data-surface-style='elevated'] .health-bar-card,
 html[data-surface-style='elevated'] .live-quick-card,
 html[data-surface-style='elevated'] .change-card,
-html[data-surface-style='elevated'] .history-card {
+html[data-surface-style='elevated'] .history-card,
+html[data-surface-style='elevated'] .fw-summary,
+html[data-surface-style='elevated'] .ctr-engine-strip,
+html[data-surface-style='elevated'] .apps-installed-card,
+html[data-surface-style='elevated'] .store-template-card,
+html[data-surface-style='elevated'] .reg-panel {
   border-color: color-mix(in srgb, var(--ink) 14%, var(--line-strong)) !important;
   box-shadow: inset 0 1.5px 0 rgba(255, 255, 255, 0.85), 0 14px 32px -8px rgba(15, 22, 18, 0.18), 0 4px 10px -2px rgba(15, 22, 18, 0.09) !important;
 }
@@ -939,7 +959,12 @@ html[data-surface-style='elevated'][data-theme='dark'] .host-visual-block,
 html[data-surface-style='elevated'][data-theme='dark'] .health-bar-card,
 html[data-surface-style='elevated'][data-theme='dark'] .live-quick-card,
 html[data-surface-style='elevated'][data-theme='dark'] .change-card,
-html[data-surface-style='elevated'][data-theme='dark'] .history-card {
+html[data-surface-style='elevated'][data-theme='dark'] .history-card,
+html[data-surface-style='elevated'][data-theme='dark'] .fw-summary,
+html[data-surface-style='elevated'][data-theme='dark'] .ctr-engine-strip,
+html[data-surface-style='elevated'][data-theme='dark'] .apps-installed-card,
+html[data-surface-style='elevated'][data-theme='dark'] .store-template-card,
+html[data-surface-style='elevated'][data-theme='dark'] .reg-panel {
   border-color: color-mix(in srgb, #ffffff 16%, var(--line-strong)) !important;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 18px 40px -8px rgba(0, 0, 0, 0.68), 0 6px 14px -2px rgba(0, 0, 0, 0.42) !important;
 }
@@ -1004,11 +1029,87 @@ html[data-panel-glass='true'] .notify-popover,
 html[data-panel-glass='true'] .palette,
 html[data-panel-glass='true'] .modal,
 html[data-panel-glass='true'] .drawer,
-html[data-panel-glass='true'] .toast {
+html[data-panel-glass='true'] .toast,
+html[data-panel-glass='true'] .fw-summary,
+html[data-panel-glass='true'] .ctr-engine-strip,
+html[data-panel-glass='true'] .apps-installed-card,
+html[data-panel-glass='true'] .store-template-card,
+html[data-panel-glass='true'] .reg-panel,
+html[data-panel-glass='true'] .reg-card {
   background: color-mix(in srgb, var(--surface) var(--appearance-panel-opacity, 88%), transparent);
   -webkit-backdrop-filter: blur(var(--appearance-panel-blur, 12px)) saturate(1.12);
   backdrop-filter: blur(var(--appearance-panel-blur, 12px)) saturate(1.12);
   border-color: color-mix(in srgb, var(--line-strong) 72%, transparent);
+}
+
+/* Inline secondary summary strip adapts cleanly over wallpapers & glass panels */
+html[data-panel-glass='true'] .sec-strip,
+html[data-app-bg='true'] .sec-strip {
+  padding: 8px 14px;
+  border: 1px solid color-mix(in srgb, var(--line-strong) 68%, transparent);
+  border-radius: var(--radius-card);
+  background: color-mix(in srgb, var(--surface) var(--appearance-panel-soft-opacity, 80%), transparent);
+  -webkit-backdrop-filter: blur(var(--appearance-panel-blur, 12px)) saturate(1.1);
+  backdrop-filter: blur(var(--appearance-panel-blur, 12px)) saturate(1.1);
+}
+
+/* Harmonize inner panels, fact grids, forms, segmented controls & tables under panel glass */
+html[data-panel-glass='true'] .ci-group,
+html[data-panel-glass='true'] .ci-chart,
+html[data-panel-glass='true'] .ctr-usage-item,
+html[data-panel-glass='true'] .host-visual-block,
+html[data-panel-glass='true'] .health-bar-card,
+html[data-panel-glass='true'] .live-quick-card,
+html[data-panel-glass='true'] .device-facts,
+html[data-panel-glass='true'] .device-facts > div,
+html[data-panel-glass='true'] .alerts-fact,
+html[data-panel-glass='true'] .alerts-config,
+html[data-panel-glass='true'] .alerts-channel-item,
+html[data-panel-glass='true'] .alerts-form,
+html[data-panel-glass='true'] .alerts-signal-card,
+html[data-panel-glass='true'] .alerts-delivery-wrap,
+html[data-panel-glass='true'] .alerts-guardd-card,
+html[data-panel-glass='true'] .alerts-guardd-grid > div,
+html[data-panel-glass='true'] .backup-facts > div,
+html[data-panel-glass='true'] .backup-last-op,
+html[data-panel-glass='true'] .backup-verify-result,
+html[data-panel-glass='true'] .backup-table-wrap,
+html[data-panel-glass='true'] .backup-cli-card,
+html[data-panel-glass='true'] .backup-cli-block,
+html[data-panel-glass='true'] .config-toolbar,
+html[data-panel-glass='true'] .change-card,
+html[data-panel-glass='true'] .history-card,
+html[data-panel-glass='true'] .store-cat,
+html[data-panel-glass='true'] .store-stat-chip,
+html[data-panel-glass='true'] .store-health-chip {
+  background: color-mix(in srgb, var(--surface-soft) 58%, transparent);
+  border-color: color-mix(in srgb, var(--line-strong) 62%, transparent);
+}
+
+html[data-panel-glass='true'] .segmented {
+  background: color-mix(in srgb, var(--surface-tint) 64%, transparent);
+  border-color: color-mix(in srgb, var(--line-strong) 62%, transparent);
+}
+
+html[data-panel-glass='true'] .segmented-item.is-active {
+  background: color-mix(in srgb, var(--surface) 84%, transparent);
+}
+
+html[data-panel-glass='true'] .input,
+html[data-panel-glass='true'] .select,
+html[data-panel-glass='true'] .textarea,
+html[data-panel-glass='true'] .search-field {
+  background: color-mix(in srgb, var(--surface) 66%, transparent);
+  border-color: color-mix(in srgb, var(--line-strong) 68%, transparent);
+}
+
+html[data-panel-glass='true'] .data-table thead th,
+html[data-panel-glass='true'] .table-wrap {
+  background: color-mix(in srgb, var(--surface-soft) 45%, transparent);
+}
+
+html[data-panel-glass='true'] .data-table tbody tr:hover td {
+  background: color-mix(in srgb, var(--surface-hover) 52%, transparent);
 }
 
 html[data-panel-glass='true'] .port-bay-card {

@@ -8,6 +8,14 @@
   margin-bottom: 0;
 }
 
+.store-tabs-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+}
+
 .apps-page > .notice {
   margin-bottom: 0;
   border-radius: var(--radius-card);

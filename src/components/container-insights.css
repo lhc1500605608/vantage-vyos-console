@@ -58,16 +58,16 @@
 
 .ci-report {
   display: grid;
-  grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr) minmax(0, 0.9fr);
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr) minmax(0, 1fr);
   gap: 10px;
 }
 
 .ci-group {
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 10px;
   min-width: 0;
-  padding: 9px 12px 10px;
+  padding: 12px 14px;
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
   background: var(--surface-soft);
@@ -75,57 +75,70 @@
 
 .ci-group-head {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   justify-content: space-between;
   gap: 8px;
   min-width: 0;
+  padding-bottom: 7px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.03em;
-  line-height: 1.45;
+  line-height: 1.4;
+}
+
+.ci-group-total {
+  font-size: 17px;
+  font-weight: 780;
+  letter-spacing: -0.025em;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.ci-group-total small {
+  margin-left: 2px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--muted);
 }
 
 .ci-metrics {
   display: grid;
   align-items: start;
-  gap: 5px 12px;
+  gap: 6px 10px;
   min-width: 0;
 }
 
-.ci-metrics-containers {
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+.ci-metrics-4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
-.ci-metrics-images {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-
-.ci-metrics-compose {
+.ci-metrics-2 {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
 .ci-metric {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
   min-width: 0;
 }
 
 .ci-metric span {
   overflow: hidden;
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
-  line-height: 1.45;
+  line-height: 1.4;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .ci-metric strong {
   color: var(--ink);
-  font-size: 19px;
-  font-weight: 780;
+  font-size: 18px;
+  font-weight: 760;
   letter-spacing: -0.03em;
   line-height: 1.25;
   font-variant-numeric: tabular-nums;
@@ -161,9 +174,9 @@
 .ci-chart {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 6px;
   min-width: 0;
-  padding: 9px 11px 7px;
+  padding: 12px 14px 10px;
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
   background: var(--surface-soft);
@@ -183,9 +196,9 @@
   gap: 5px;
   min-width: 0;
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 680;
-  line-height: 1.5;
+  line-height: 1.45;
   white-space: nowrap;
 }
 
@@ -201,10 +214,10 @@
 .ci-chart-value {
   overflow: hidden;
   color: var(--ink);
-  font-size: 12.5px;
+  font-size: 15px;
   font-weight: 760;
-  letter-spacing: -0.02em;
-  line-height: 1.4;
+  letter-spacing: -0.025em;
+  line-height: 1.35;
   font-variant-numeric: tabular-nums;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -212,14 +225,14 @@
 
 .ci-chart-value.is-compact {
   color: var(--ink-soft);
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 680;
   letter-spacing: 0;
 }
 
 .ci-chart-plot {
   position: relative;
-  height: 88px;
+  height: 94px;
   min-width: 0;
 }
 

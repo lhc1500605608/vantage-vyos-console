@@ -49,8 +49,24 @@
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 14px;
-  padding: 18px 22px 14px;
+  gap: 12px 14px;
+  padding: 16px 20px 14px;
+}
+
+.fw-toolbar-switchers {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.fw-locked-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 20px 12px;
+  font-size: 11.5px;
+  color: var(--muted);
 }
 
 .fw-default {
