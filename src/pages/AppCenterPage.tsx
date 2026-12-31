@@ -1119,31 +1119,51 @@ export function AppCenterPage() {
                   <div className="store-form-block">
                     <div className="form-section-label"><Network size={14} aria-hidden="true" /> 端口映射 <span>仅宿主机端口可修改</span></div>
                     <div className="store-port-list">
-                      {installTemplate.ports.map((port) => (
-                        <div className="store-port-row" key={port.name}>
-                          <div className="store-port-info">
-                            <strong>{port.label}</strong>
-                            <span className="mono">{port.name}</span>
+                      {installTemplate.ports.map((port) => {
+                        const entered = Number(portValues[port.name]);
+                        const conflictApp = Number.isInteger(entered) && entered > 0
+                          ? installed.find((app) =>
+                              app.ports.some((p) => p.hostPort === entered && p.protocol === port.protocol),
+                            )
+                          : undefined;
+                        const duplicateInForm = Number.isInteger(entered) && entered > 0 && installTemplate.ports.some(
+                          (other) => other.name !== port.name && other.protocol === port.protocol && Number(portValues[other.name]) === entered,
+                        );
+                        const conflictReason = conflictApp
+                          ? `端口 ${entered}/${port.protocol} 已被「${conflictApp.name}」占用`
+                          : duplicateInForm
+                            ? `端口 ${entered}/${port.protocol} 在当前表单中重复`
+                            : null;
+                        return (
+                          <div className="store-port-row" key={port.name}>
+                            <div className="store-port-info">
+                              <strong>{port.label}</strong>
+                              <span className="mono">{port.name}</span>
+                              {conflictReason && (
+                                <span className="field-error" role="alert">{conflictReason}</span>
+                              )}
+                            </div>
+                            <input
+                              className="input mono store-port-input"
+                              type="number"
+                              min={1}
+                              max={65535}
+                              step={1}
+                              inputMode="numeric"
+                              value={portValues[port.name] ?? ''}
+                              onChange={(event) => updatePort(port.name, event.target.value)}
+                              disabled={installing}
+                              aria-label={`${port.label}的主机端口`}
+                              aria-invalid={Boolean(conflictReason)}
+                            />
+                            <div className="store-port-target" title={`映射到容器端口 ${port.containerPort}/${port.protocol}`}>
+                              <span className="store-port-arrow" aria-hidden="true">→</span>
+                              <span>容器</span>
+                              <code className="mono">{port.containerPort}/{port.protocol}</code>
+                            </div>
                           </div>
-                          <input
-                            className="input mono store-port-input"
-                            type="number"
-                            min={1}
-                            max={65535}
-                            step={1}
-                            inputMode="numeric"
-                            value={portValues[port.name] ?? ''}
-                            onChange={(event) => updatePort(port.name, event.target.value)}
-                            disabled={installing}
-                            aria-label={`${port.label}的主机端口`}
-                          />
-                          <div className="store-port-target" title={`映射到容器端口 ${port.containerPort}/${port.protocol}`}>
-                            <span className="store-port-arrow" aria-hidden="true">→</span>
-                            <span>容器</span>
-                            <code className="mono">{port.containerPort}/{port.protocol}</code>
-                          </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   </div>
                 )}

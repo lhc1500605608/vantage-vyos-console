@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "id": "cloudflared",
+  "name": "Cloudflared Tunnel",
+  "version": "1.0.0",
+  "description": "Cloudflare Zero Trust 安全内网穿透客户端。无需公网 IP 或开放路由器入站端口，即可发布内网服务。",
+  "category": "network",
+  "icon": "network",
+  "image": "cloudflare/cloudflared:latest",
+  "command": ["tunnel", "--no-autoupdate", "run"],
+  "website": "https://github.com/cloudflare/cloudflared",
+  "tags": ["内网穿透", "Zero Trust", "隧道"],
+  "ports": [],
+  "volumes": [],
+  "env": [
+    {
+      "key": "TUNNEL_TOKEN",
+      "label": "Tunnel Token",
+      "type": "password",
+      "required": true,
+      "description": "在 Cloudflare Zero Trust 控制台创建 Tunnel 后获取；建议通过密钥库管理，Vantage 不会明文回显"
+    },
+    { "key": "TZ", "label": "时区", "type": "text", "default": "Asia/Shanghai" }
+  ],
+  "minMemoryMB": 32,
+  "notes": [
+    "纯出站加密隧道，无需特权模式或宿主机入站端口转发。",
+    "请在 Cloudflare 控制台为暴露的管理服务启用 Access 身份校验。"
+  ]
+}

@@ -34,12 +34,18 @@ type CatalogLoadResult struct {
 
 var builtinIDs = map[string]bool{
 	"adguard-home":        true,
-	"nginx-proxy-manager": true,
-	"uptime-kuma":         true,
-	"home-assistant":      true,
+	"beszel":              true,
+	"cloudflared":         true,
+	"ddns-go":             true,
 	"filebrowser":         true,
+	"home-assistant":      true,
+	"lucky":               true,
+	"nginx-proxy-manager": true,
+	"openspeedtest":       true,
 	"syncthing":           true,
 	"tailscale":           true,
+	"uptime-kuma":         true,
+	"vaultwarden":         true,
 }
 
 const maxManifestBytes = 256 * 1024

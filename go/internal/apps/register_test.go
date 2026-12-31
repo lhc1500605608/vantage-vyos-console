@@ -185,7 +185,7 @@ func TestRegisterDemoAPIFullFlow(t *testing.T) {
 		DefaultBindIP string  `json:"defaultBindIp"`
 	}
 	decodeBody(t, raw, &center)
-	if center.Mode != "demo" || center.Engine.Endpoint != "demo://simulated-podman" || len(center.Catalog) != 7 || len(center.Installed) != 3 || center.PluginErrors == nil || center.PublicHost != nil || center.DefaultBindIP != "127.0.0.1" {
+	if center.Mode != "demo" || center.Engine.Endpoint != "demo://simulated-podman" || len(center.Catalog) != 13 || len(center.Installed) != 3 || center.PluginErrors == nil || center.PublicHost != nil || center.DefaultBindIP != "127.0.0.1" {
 		t.Fatalf("unexpected /api/apps payload: %s", raw)
 	}
 	if center.Installed[0].ID != "adguard" || center.Installed[0].Health != "healthy" || center.Installed[1].ID != "nginx-proxy" || center.Installed[1].Status != "exited" {
@@ -221,7 +221,7 @@ func TestRegisterDemoAPIFullFlow(t *testing.T) {
 		} `json:"usage"`
 	}
 	decodeBody(t, raw, &docker)
-	if docker.Mode != "demo" || len(docker.Containers) != 3 || len(docker.Images) != 7 || len(docker.Networks) != 4 || len(docker.Volumes) != 6 || docker.Usage.TotalBytes <= 0 || !docker.Usage.VolumesKnown {
+	if docker.Mode != "demo" || len(docker.Containers) != 3 || len(docker.Images) != 13 || len(docker.Networks) != 4 || len(docker.Volumes) != 6 || docker.Usage.TotalBytes <= 0 || !docker.Usage.VolumesKnown {
 		t.Fatalf("unexpected /api/containers payload: %s", raw)
 	}
 	if docker.Containers[0].Name != "vantage-adguard" || docker.Containers[0].Health != "healthy" {
@@ -331,7 +331,7 @@ func TestRegisterDemoAPIFullFlow(t *testing.T) {
 		t.Fatalf("expected strict body rejection, got %d %s", status, raw)
 	}
 	status, raw = callAPI(t, admin, http.MethodPost, base+"/api/apps/reload", nil, true)
-	if status != 200 || !strings.Contains(string(raw), `"loaded":7`) || !strings.Contains(string(raw), `"errors":[]`) {
+	if status != 200 || !strings.Contains(string(raw), `"loaded":13`) || !strings.Contains(string(raw), `"errors":[]`) {
 		t.Fatalf("reload catalog: %d %s", status, raw)
 	}
 

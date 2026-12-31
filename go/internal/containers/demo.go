@@ -93,6 +93,12 @@ func seedDemoState(now int64) *demoState {
 		{"filebrowser/filebrowser:latest", 96 * float64(mib)},
 		{"syncthing/syncthing:latest", 88 * float64(mib)},
 		{"ghcr.io/tailscale/tailscale:stable", 92 * float64(mib)},
+		{"henrygd/beszel:latest", 48 * float64(mib)},
+		{"cloudflare/cloudflared:latest", 64 * float64(mib)},
+		{"jeessy/ddns-go:latest", 36 * float64(mib)},
+		{"gdy666/lucky:latest", 42 * float64(mib)},
+		{"openspeedtest/latest:latest", 58 * float64(mib)},
+		{"vaultwarden/server:latest", 240 * float64(mib)},
 	}
 	images := make([]DockerImage, 0, len(baseImages))
 	for index, item := range baseImages {

@@ -13,6 +13,7 @@ import {
   APPEARANCE_PANEL_OPACITY_MAX,
   APPEARANCE_PANEL_OPACITY_MIN,
   APPEARANCE_PRESETS,
+  APPEARANCE_THEMES,
   DEFAULT_APPEARANCE,
   MAX_APPEARANCE_IMAGE_BYTES,
   appearanceUpdate,
@@ -318,6 +319,40 @@ export function AppearanceDialog({ theme, onThemeChange, onClose }: AppearanceDi
                 { value: 'dark', label: '深色', icon: Moon },
               ]}
             />
+          </section>
+
+          <section className="appearance-section" aria-labelledby={`${uid}-theme-style`}>
+            <div className="appearance-section-title" id={`${uid}-theme-style`}>主题风格</div>
+            <p className="appearance-hint">切换整套底色、侧边栏、卡片与默认强调色体系；若同时设置了自定义主题色，会叠加在所选主题之上。</p>
+            <div className="appearance-theme-grid" role="radiogroup" aria-label="主题风格">
+              {APPEARANCE_THEMES.map((item) => {
+                const active = draft.themeStyle === item.id;
+                const preview = theme === 'dark' ? item.dark : item.light;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    className={cx('appearance-theme-card', active && 'is-active')}
+                    onClick={() => updateDraft({ themeStyle: item.id })}
+                    disabled={!canEdit}
+                  >
+                    <span className="appearance-theme-preview" style={{ background: preview.bg }}>
+                      <i className="atp-side" style={{ background: preview.sidebar }} />
+                      <span className="atp-main">
+                        <i className="atp-bar" style={{ background: preview.accent }} />
+                        <i className="atp-card" style={{ background: preview.surface }} />
+                      </span>
+                    </span>
+                    <span className="appearance-theme-meta">
+                      <strong>{item.name}</strong>
+                      <em>{item.tagline}</em>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           </section>
 
           <section className="appearance-section" aria-labelledby={`${uid}-color`}>

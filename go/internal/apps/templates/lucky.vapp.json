@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "id": "lucky",
+  "name": "Lucky",
+  "version": "1.0.0",
+  "description": "面向软路由与家庭网络的一体化工具箱：集成反向代理、ACME 自动签发与续期 TLS 证书、DDNS、端口转发与网络唤醒。",
+  "category": "proxy",
+  "icon": "route",
+  "image": "gdy666/lucky:latest",
+  "website": "https://github.com/gdy666/lucky",
+  "tags": ["反代", "ACME 证书", "DDNS"],
+  "ports": [
+    { "name": "web", "label": "Web 管理面板", "containerPort": 16601, "protocol": "tcp", "hostPort": 16601 }
+  ],
+  "volumes": [
+    { "name": "conf", "label": "配置与证书目录", "containerPath": "/goodluck" }
+  ],
+  "env": [
+    { "key": "TZ", "label": "时区", "type": "text", "default": "Asia/Shanghai" }
+  ],
+  "web": { "port": "web" },
+  "minMemoryMB": 48,
+  "notes": [
+    "首次启动后可在容器日志中查看初始管理路径与随机凭据，登录后务必修改密码。",
+    "如需额外暴露反代监听端口，可在 Podman 管理或 Compose 中自定义映射。"
+  ]
+}

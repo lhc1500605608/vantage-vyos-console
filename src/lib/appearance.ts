@@ -3,6 +3,7 @@ import type {
   AppearanceDensity,
   AppearanceRadiusStyle,
   AppearanceSurfaceStyle,
+  AppearanceThemeStyle,
   AppearanceUpdate,
 } from '../../shared/types';
 
@@ -30,7 +31,54 @@ export const DEFAULT_APPEARANCE: AppearanceUpdate = {
   radiusStyle: 'default',
   density: 'comfortable',
   surfaceStyle: 'crisp',
+  themeStyle: 'vantage',
 };
+
+export interface AppearanceThemeOption {
+  id: AppearanceThemeStyle;
+  name: string;
+  tagline: string;
+  light: { bg: string; surface: string; sidebar: string; accent: string };
+  dark: { bg: string; surface: string; sidebar: string; accent: string };
+}
+
+export const APPEARANCE_THEMES: AppearanceThemeOption[] = [
+  {
+    id: 'vantage',
+    name: '雅致苔绿',
+    tagline: '温润纸感与松绿',
+    light: { bg: '#f7f7f4', surface: '#ffffff', sidebar: '#ffffff', accent: '#3f6b5b' },
+    dark: { bg: '#161715', surface: '#1e201d', sidebar: '#181a17', accent: '#8fb3a3' },
+  },
+  {
+    id: 'nordic',
+    name: '北欧冷灰',
+    tagline: '冷白板岩与钢蓝',
+    light: { bg: '#f1f5f9', surface: '#ffffff', sidebar: '#f8fafc', accent: '#25638f' },
+    dark: { bg: '#0f141b', surface: '#171f2a', sidebar: '#121922', accent: '#68a6d8' },
+  },
+  {
+    id: 'obsidian',
+    name: '曜石暗金',
+    tagline: '深曜石与拉丝铜',
+    light: { bg: '#f4f4f2', surface: '#ffffff', sidebar: '#faf9f7', accent: '#996228' },
+    dark: { bg: '#0c0d0f', surface: '#15171b', sidebar: '#101215', accent: '#d19d62' },
+  },
+  {
+    id: 'terminal',
+    name: '极客终端',
+    tagline: '高对比冷墨与翠绿',
+    light: { bg: '#f3f4f3', surface: '#ffffff', sidebar: '#f7f8f7', accent: '#1d7a52' },
+    dark: { bg: '#0c0f0d', surface: '#141916', sidebar: '#0f1310', accent: '#48bf84' },
+  },
+  {
+    id: 'porcelain',
+    name: '温润青瓷',
+    tagline: '暖象牙与青瓷绿',
+    light: { bg: '#f6f2ec', surface: '#fffdf9', sidebar: '#faf6f0', accent: '#2b6f6c' },
+    dark: { bg: '#191614', surface: '#231f1c', sidebar: '#1d1917', accent: '#6fb5b0' },
+  },
+];
 
 export const APPEARANCE_PRESETS: { name: string; color: string }[] = [
   { name: '松绿', color: '#3f6b5b' },
@@ -99,6 +147,12 @@ function surfaceValue(value: unknown): AppearanceSurfaceStyle {
   return value === 'flat' || value === 'crisp' || value === 'elevated' ? value : DEFAULT_APPEARANCE.surfaceStyle;
 }
 
+function themeStyleValue(value: unknown): AppearanceThemeStyle {
+  return value === 'vantage' || value === 'nordic' || value === 'obsidian' || value === 'terminal' || value === 'porcelain'
+    ? value
+    : DEFAULT_APPEARANCE.themeStyle;
+}
+
 /** Defensive normalization for values coming from the API or localStorage. */
 export function sanitizeAppearance(input: unknown): AppearanceUpdate {
   const source = input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
@@ -114,6 +168,7 @@ export function sanitizeAppearance(input: unknown): AppearanceUpdate {
     radiusStyle: radiusValue(source.radiusStyle),
     density: densityValue(source.density),
     surfaceStyle: surfaceValue(source.surfaceStyle),
+    themeStyle: themeStyleValue(source.themeStyle),
   };
 }
 
@@ -130,6 +185,7 @@ export function appearanceUpdate(config: AppearanceUpdate): AppearanceUpdate {
     radiusStyle: config.radiusStyle,
     density: config.density,
     surfaceStyle: config.surfaceStyle,
+    themeStyle: config.themeStyle,
   };
 }
 
@@ -301,6 +357,8 @@ export function applyAppearanceToDocument(config: AppearanceUpdate): void {
   root.style.setProperty('--appearance-panel-opacity', `${panelOpacity}%`);
   root.style.setProperty('--appearance-panel-soft-opacity', `${Math.max(35, panelOpacity - 6)}%`);
   root.style.setProperty('--appearance-panel-blur', `${panelBlur}px`);
+  root.style.setProperty('--appearance-overlay-opacity', `${Math.max(84, panelOpacity)}%`);
+  root.style.setProperty('--appearance-overlay-blur', `${Math.max(12, panelBlur)}px`);
   root.dataset.appBg = config.pageBackground ? 'true' : 'false';
   root.dataset.loginBg = config.loginWallpaper ? 'true' : 'false';
   root.dataset.mouseFollow = config.mouseFollow ? 'true' : 'false';
@@ -308,6 +366,7 @@ export function applyAppearanceToDocument(config: AppearanceUpdate): void {
   root.dataset.radiusStyle = config.radiusStyle ?? DEFAULT_APPEARANCE.radiusStyle;
   root.dataset.density = config.density ?? DEFAULT_APPEARANCE.density;
   root.dataset.surfaceStyle = config.surfaceStyle ?? DEFAULT_APPEARANCE.surfaceStyle;
+  root.dataset.themeStyle = config.themeStyle ?? DEFAULT_APPEARANCE.themeStyle;
 }
 
 /** Applies the cached config before React renders to avoid a wallpaper/palette flash. */

@@ -240,16 +240,18 @@ function Topbar({
   onOpenMenu,
   onOpenSearch,
   onOpenAppearance,
+  appearanceOpen,
   theme,
   onToggleTheme,
 }: {
   onOpenMenu: () => void;
   onOpenSearch: () => void;
   onOpenAppearance: () => void;
+  appearanceOpen: boolean;
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
 }) {
-  const { state, setDrawerOpen } = useChanges();
+  const { state, drawerOpen, setDrawerOpen } = useChanges();
   const security = useApi<SecurityData>('/security');
   const [notifyOpen, setNotifyOpen] = useState(false);
   const notifyRef = useRef<HTMLDivElement>(null);
@@ -303,15 +305,29 @@ function Topbar({
       </button>
 
       <div className="topbar-right">
-        <button type="button" className="icon-button topbar-history" title="变更中心" aria-label="打开变更中心" onClick={() => setDrawerOpen(true)}>
+        <button
+          type="button"
+          className={cx('icon-button topbar-history', drawerOpen && 'is-active')}
+          title="变更中心"
+          aria-label="打开变更中心"
+          aria-expanded={drawerOpen}
+          onClick={() => setDrawerOpen(true)}
+        >
           <History size={18} />
           {changeCount > 0 && <span className="topbar-count">{changeCount}</span>}
         </button>
         <button type="button" className="icon-button topbar-help" title="系统与帮助" aria-label="系统与帮助" onClick={() => navigate('/system')}>
           <CircleHelp size={18} />
         </button>
-        <button type="button" className="icon-button" onClick={onOpenAppearance} title="外观与透明度设置" aria-label="外观与透明度设置">
-          <Palette size={17} />
+        <button
+          type="button"
+          className={cx('icon-button', appearanceOpen && 'is-active')}
+          onClick={onOpenAppearance}
+          title="外观与主题设置"
+          aria-label="外观与主题设置"
+          aria-expanded={appearanceOpen}
+        >
+          <Palette size={18} />
         </button>
         <button type="button" className="icon-button" onClick={onToggleTheme} title={theme === 'dark' ? '切换到浅色外观' : '切换到深色外观'} aria-label="切换外观主题">
           {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
@@ -331,8 +347,11 @@ function Topbar({
           {notifyOpen && (
             <div className="notify-popover" role="dialog" aria-label="通知中心">
               <div className="notify-head">
-                <strong>通知</strong>
-                <span>{events.length + (pending ? 1 : 0)} 条未处理</span>
+                <span className="notify-head-title">
+                  <span className="notify-head-icon" aria-hidden="true"><Bell size={15} /></span>
+                  <strong>通知中心</strong>
+                </span>
+                <span className="notify-head-count">{events.length + (pending ? 1 : 0)} 条未处理</span>
               </div>
               <div className="notify-list">
                 {pending && (
@@ -768,6 +787,7 @@ export function AppShell() {
           onOpenMenu={() => setMobileOpen(true)}
           onOpenSearch={() => setSearchOpen(true)}
           onOpenAppearance={() => setAppearanceOpen(true)}
+          appearanceOpen={appearanceOpen}
           theme={theme}
           onToggleTheme={toggleTheme}
         />

@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "id": "openspeedtest",
+  "name": "OpenSpeedTest",
+  "version": "1.0.0",
+  "description": "纯 HTML5 局域网带宽测速服务，打开浏览器即可测试千兆/2.5G/万兆内网吞吐、延迟与抖动，无需安装客户端。",
+  "category": "utility",
+  "icon": "activity",
+  "image": "openspeedtest/latest:latest",
+  "website": "https://github.com/openspeedtest/Speed-Test",
+  "tags": ["测速", "内网带宽", "诊断"],
+  "ports": [
+    { "name": "web", "label": "测速页面（HTTP）", "containerPort": 3000, "protocol": "tcp", "hostPort": 8086 }
+  ],
+  "volumes": [],
+  "env": [
+    { "key": "TZ", "label": "时区", "type": "text", "default": "Asia/Shanghai" }
+  ],
+  "web": { "port": "web" },
+  "minMemoryMB": 32,
+  "notes": [
+    "适合排查 Wi-Fi、网线协商速率与多线路由器转发性能，无持久化状态。",
+    "供局域网终端访问测速时，安装阶段请将绑定地址调整为 LAN 口 IP。"
+  ]
+}

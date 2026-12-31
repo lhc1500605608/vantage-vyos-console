@@ -52,10 +52,10 @@ func TestDemoSeedMatchesNodeShowcase(t *testing.T) {
 	if snap.Engine.Endpoint != "demo://simulated-podman" || derefString(snap.Engine.Version) != "5.4.2-simulated" || derefString(snap.Engine.APIVersion) != "1.41" {
 		t.Fatalf("unexpected engine metadata: %+v", snap.Engine)
 	}
-	if *snap.Engine.ContainersRunning != 2 || *snap.Engine.ContainersStopped != 1 || *snap.Engine.Images != 7 {
+	if *snap.Engine.ContainersRunning != 2 || *snap.Engine.ContainersStopped != 1 || *snap.Engine.Images != 13 {
 		t.Fatalf("unexpected counts: %+v", snap.Engine)
 	}
-	if len(snap.Containers) != 3 || len(snap.Images) != 7 || len(snap.Networks) != 4 || len(snap.Volumes) != 6 {
+	if len(snap.Containers) != 3 || len(snap.Images) != 13 || len(snap.Networks) != 4 || len(snap.Volumes) != 6 {
 		t.Fatalf("unexpected seed sizes: c=%d i=%d n=%d v=%d", len(snap.Containers), len(snap.Images), len(snap.Networks), len(snap.Volumes))
 	}
 	adguard := snapshotByName(t, snap, "vantage-adguard")

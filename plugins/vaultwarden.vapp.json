@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "id": "vaultwarden",
+  "name": "Vaultwarden",
+  "version": "1.0.0",
+  "description": "使用 Rust 编写的轻量级自托管密码库，完全兼容官方 Bitwarden 桌面/移动端与浏览器插件。",
+  "category": "security",
+  "icon": "shield-check",
+  "image": "vaultwarden/server:latest",
+  "website": "https://github.com/dani-garcia/vaultwarden",
+  "tags": ["密码库", "Bitwarden", "安全"],
+  "ports": [
+    { "name": "web", "label": "Web Vault 界面", "containerPort": 80, "protocol": "tcp", "hostPort": 8087 }
+  ],
+  "volumes": [
+    { "name": "data", "label": "加密密码库数据", "containerPath": "/data" }
+  ],
+  "env": [
+    { "key": "DOMAIN", "label": "对外访问地址", "type": "text", "default": "https://vault.example.com", "description": "请配置反向代理后的 HTTPS 域名（Bitwarden 客户端要求 HTTPS）" },
+    { "key": "SIGNUPS_ALLOWED", "label": "允许公开注册", "type": "boolean", "default": "false", "description": "建议完成初始账号创建后保持关闭" },
+    { "key": "ADMIN_TOKEN", "label": "管理员令牌（可选）", "type": "password", "description": "留空则禁用 /admin 面板；如启用请使用高强度随机令牌或 Argon2 PHC 哈希" },
+    { "key": "TZ", "label": "时区", "type": "text", "default": "Asia/Shanghai" }
+  ],
+  "web": { "port": "web" },
+  "minMemoryMB": 64,
+  "notes": [
+    "浏览器密码加密 API（WebCrypto）要求通过 HTTPS 访问，建议配合 Nginx Proxy Manager 或 Lucky 反代使用。",
+    "请定期备份数据卷，并妥善保管主密码。"
+  ]
+}

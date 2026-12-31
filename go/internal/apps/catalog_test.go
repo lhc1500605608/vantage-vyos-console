@@ -26,10 +26,10 @@ func TestEmbeddedCatalogLoadsSevenTemplates(t *testing.T) {
 	if len(result.Errors) != 0 {
 		t.Fatalf("unexpected embedded catalog errors: %+v", result.Errors)
 	}
-	if len(result.Manifests) != 7 {
-		t.Fatalf("expected 7 embedded templates, got %d", len(result.Manifests))
+	if len(result.Manifests) != 13 {
+		t.Fatalf("expected 13 embedded templates, got %d", len(result.Manifests))
 	}
-	wantOrder := []string{"adguard-home", "filebrowser", "home-assistant", "nginx-proxy-manager", "syncthing", "tailscale", "uptime-kuma"}
+	wantOrder := []string{"adguard-home", "beszel", "cloudflared", "ddns-go", "filebrowser", "home-assistant", "lucky", "nginx-proxy-manager", "openspeedtest", "syncthing", "tailscale", "uptime-kuma", "vaultwarden"}
 	for i, want := range wantOrder {
 		if result.Manifests[i].Manifest.ID != want || result.Manifests[i].Source != "builtin" {
 			t.Fatalf("manifest[%d] = %s/%s, want %s/builtin", i, result.Manifests[i].Manifest.ID, result.Manifests[i].Source, want)
@@ -128,8 +128,8 @@ func TestLocalCatalogScanOverridesAndErrors(t *testing.T) {
 	writePlugin(t, dir, "ignored.txt", "not a manifest")
 
 	result := LoadCatalog(dir)
-	if len(result.Manifests) != 8 {
-		t.Fatalf("expected 8 manifests (7 embedded + 1 local), got %d", len(result.Manifests))
+	if len(result.Manifests) != 14 {
+		t.Fatalf("expected 14 manifests (13 embedded + 1 local), got %d", len(result.Manifests))
 	}
 	demo := findManifest(t, result.Manifests, "demo-app")
 	if demo.Source != "local" || demo.File != "demo-app.vapp.json" {
@@ -145,8 +145,8 @@ func TestLocalCatalogScanOverridesAndErrors(t *testing.T) {
 	if overrideManifest.Manifest.Name != "Uptime Kuma Custom" || overrideManifest.Source != "builtin" || overrideManifest.File != "uptime-kuma.vapp.json" {
 		t.Fatalf("disk copy should override embedded builtin: %+v", overrideManifest)
 	}
-	if result.Manifests[1].Manifest.ID != "filebrowser" || len(result.Manifests[1].Manifest.Volumes) != 2 {
-		t.Fatalf("embedded catalog order should be preserved on override: %s", result.Manifests[1].Manifest.ID)
+	if result.Manifests[4].Manifest.ID != "filebrowser" || len(result.Manifests[4].Manifest.Volumes) != 2 {
+		t.Fatalf("embedded catalog order should be preserved on override: %s", result.Manifests[4].Manifest.ID)
 	}
 	errorFiles := map[string]string{}
 	for _, item := range result.Errors {

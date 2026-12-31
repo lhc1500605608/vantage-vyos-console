@@ -77,7 +77,7 @@ func TestAppCenterSeedDerivation(t *testing.T) {
 	if data.Mode != "demo" || !data.Engine.Simulated || data.DefaultBindIP != "127.0.0.1" || data.PublicHost != nil {
 		t.Fatalf("unexpected center metadata: mode=%s engine=%+v bind=%s host=%v", data.Mode, data.Engine, data.DefaultBindIP, data.PublicHost)
 	}
-	if len(data.Catalog) != 7 || len(data.PluginErrors) != 0 || len(data.Installed) != 3 {
+	if len(data.Catalog) != 13 || len(data.PluginErrors) != 0 || len(data.Installed) != 3 {
 		t.Fatalf("unexpected counts catalog=%d errors=%d installed=%d", len(data.Catalog), len(data.PluginErrors), len(data.Installed))
 	}
 	ids := []string{data.Installed[0].ID, data.Installed[1].ID, data.Installed[2].ID}

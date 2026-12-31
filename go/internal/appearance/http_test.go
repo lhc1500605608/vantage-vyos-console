@@ -249,8 +249,9 @@ func TestHTTPPublicReadAndAdminUpdate(t *testing.T) {
 	requireField(t, cfg, "radiusStyle", "default")
 	requireField(t, cfg, "density", "comfortable")
 	requireField(t, cfg, "surfaceStyle", "crisp")
+	requireField(t, cfg, "themeStyle", "vantage")
 	requireField(t, cfg, "updatedAt", nil)
-	if len(cfg) != 12 {
+	if len(cfg) != 13 {
 		t.Fatalf("public config exposes unexpected fields: %v", cfg)
 	}
 	if got := headers.Get("Cache-Control"); got != "no-store" {

@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "id": "beszel",
+  "name": "Beszel",
+  "version": "1.0.0",
+  "description": "轻量级多节点服务器与容器监控中心，支持 CPU、内存、磁盘、网络与容器资源趋势告警。",
+  "category": "monitoring",
+  "icon": "server",
+  "image": "henrygd/beszel:latest",
+  "website": "https://github.com/henrygd/beszel",
+  "tags": ["监控", "指标", "轻量"],
+  "ports": [
+    { "name": "web", "label": "Web 控制台", "containerPort": 8090, "protocol": "tcp", "hostPort": 8090 }
+  ],
+  "volumes": [
+    { "name": "data", "label": "监控历史与配置", "containerPath": "/beszel_data" }
+  ],
+  "env": [
+    { "key": "TZ", "label": "时区", "type": "text", "default": "Asia/Shanghai" }
+  ],
+  "web": { "port": "web" },
+  "minMemoryMB": 48,
+  "notes": [
+    "首次访问创建管理员账户后，可添加本机或局域网其他主机节点。",
+    "内存占用极低，适合长期运行在 2–4 GB 内存的 VyOS 软路由上。"
+  ]
+}

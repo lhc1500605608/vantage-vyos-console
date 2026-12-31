@@ -48,6 +48,7 @@ const (
 	DefaultRadiusStyle = "default"
 	DefaultDensity     = "comfortable"
 	DefaultSurface     = "crisp"
+	DefaultThemeStyle  = "vantage"
 
 	assetPathPrefix = "/api/appearance/assets/"
 	assetIDLength   = 32
@@ -73,6 +74,7 @@ type Config struct {
 	RadiusStyle    string  `json:"radiusStyle"`
 	Density        string  `json:"density"`
 	SurfaceStyle   string  `json:"surfaceStyle"`
+	ThemeStyle     string  `json:"themeStyle"`
 	UpdatedAt      *int64  `json:"updatedAt"`
 }
 
@@ -90,6 +92,7 @@ type Update struct {
 	RadiusStyle    *string `json:"radiusStyle"`
 	Density        *string `json:"density"`
 	SurfaceStyle   *string `json:"surfaceStyle"`
+	ThemeStyle     *string `json:"themeStyle"`
 	UpdatedAt      *int64  `json:"updatedAt"`
 }
 
@@ -122,6 +125,9 @@ func (u Update) config() Config {
 	if u.SurfaceStyle != nil {
 		cfg.SurfaceStyle = strings.TrimSpace(*u.SurfaceStyle)
 	}
+	if u.ThemeStyle != nil {
+		cfg.ThemeStyle = strings.TrimSpace(*u.ThemeStyle)
+	}
 	return cfg
 }
 
@@ -144,6 +150,7 @@ func DefaultConfig() Config {
 		RadiusStyle:  DefaultRadiusStyle,
 		Density:      DefaultDensity,
 		SurfaceStyle: DefaultSurface,
+		ThemeStyle:   DefaultThemeStyle,
 	}
 }
 
@@ -233,6 +240,7 @@ func validateConfig(cfg Config) (Config, error) {
 		RadiusStyle:  strings.TrimSpace(cfg.RadiusStyle),
 		Density:      strings.TrimSpace(cfg.Density),
 		SurfaceStyle: strings.TrimSpace(cfg.SurfaceStyle),
+		ThemeStyle:   strings.TrimSpace(cfg.ThemeStyle),
 	}
 	if out.PanelOpacity == 0 {
 		out.PanelOpacity = DefaultPanelOpacity
@@ -245,6 +253,9 @@ func validateConfig(cfg Config) (Config, error) {
 	}
 	if out.SurfaceStyle == "" {
 		out.SurfaceStyle = DefaultSurface
+	}
+	if out.ThemeStyle == "" {
+		out.ThemeStyle = DefaultThemeStyle
 	}
 	if out.Overlay < 0 || out.Overlay > MaxOverlay {
 		return Config{}, validationError("背景遮罩需在 0–%d 之间。", MaxOverlay)
@@ -272,6 +283,11 @@ func validateConfig(cfg Config) (Config, error) {
 	case "flat", "crisp", "elevated":
 	default:
 		return Config{}, validationError("面板质感仅支持 flat、crisp 或 elevated。")
+	}
+	switch out.ThemeStyle {
+	case "vantage", "nordic", "obsidian", "terminal", "porcelain":
+	default:
+		return Config{}, validationError("主题风格不受支持。")
 	}
 	var err error
 	if out.PrimaryColor, err = normalizeColor(cfg.PrimaryColor); err != nil {

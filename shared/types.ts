@@ -2167,6 +2167,7 @@ export interface ApiErrorShape {
 export type AppearanceRadiusStyle = 'sharp' | 'default' | 'soft';
 export type AppearanceDensity = 'compact' | 'comfortable';
 export type AppearanceSurfaceStyle = 'flat' | 'crisp' | 'elevated';
+export type AppearanceThemeStyle = 'vantage' | 'nordic' | 'obsidian' | 'terminal' | 'porcelain';
 
 export interface AppearanceConfig {
   /** Custom primary color as `#rrggbb`; `null` keeps the built-in palette. */
@@ -2191,6 +2192,8 @@ export interface AppearanceConfig {
   density: AppearanceDensity;
   /** Surface border and elevation style. */
   surfaceStyle: AppearanceSurfaceStyle;
+  /** Built-in theme style preset. */
+  themeStyle: AppearanceThemeStyle;
   /** Server update time in epoch milliseconds; `null` until first saved. */
   updatedAt: number | null;
 }

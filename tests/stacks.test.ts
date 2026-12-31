@@ -100,7 +100,7 @@ test('Docker store: catalog image readiness, direct image pull jobs, progress, u
     const operator = await app.login('operator', 'ops-demo');
     const viewer = await app.login('viewer', 'view-demo');
     const center = (await admin.get<AppCenterData>('/apps')).body;
-    assert.equal(center.catalog.length, 7);
+    assert.equal(center.catalog.length, 13);
     assert.ok(center.catalog.every((template) => template.imagePresent && (template.imageSizeBytes ?? 0) > 0));
     assert.equal(center.installed.find((item) => item.id === 'adguard')!.health, 'healthy');
     assert.equal(center.installed.find((item) => item.id === 'nginx-proxy')!.health, 'none');

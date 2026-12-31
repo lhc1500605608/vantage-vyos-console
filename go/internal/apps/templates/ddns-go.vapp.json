@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "id": "ddns-go",
+  "name": "DDNS-Go",
+  "version": "1.0.0",
+  "description": "自动获取公网 IPv4/IPv6 并更新至 Cloudflare、阿里云、腾讯云 DNSPod 等主流 DNS 服务商，自带简洁 Web 配置页。",
+  "category": "network",
+  "icon": "globe",
+  "image": "jeessy/ddns-go:latest",
+  "website": "https://github.com/jeessy2/ddns-go",
+  "tags": ["DDNS", "动态域名", "IPv6"],
+  "ports": [
+    { "name": "web", "label": "管理后台", "containerPort": 9876, "protocol": "tcp", "hostPort": 9876 }
+  ],
+  "volumes": [
+    { "name": "config", "label": "DDNS 配置文件", "containerPath": "/root" }
+  ],
+  "env": [
+    { "key": "TZ", "label": "时区", "type": "text", "default": "Asia/Shanghai" }
+  ],
+  "web": { "port": "web" },
+  "minMemoryMB": 32,
+  "notes": [
+    "首次打开后请立即设置后台登录账号与密码，并保持仅绑定局域网或回环地址。",
+    "若需要获取宿主机网卡 IPv6，建议在 DDNS-Go 中选择通过公网接口查询方式。"
+  ]
+}

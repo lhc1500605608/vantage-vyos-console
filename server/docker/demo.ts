@@ -52,6 +52,12 @@ function seedState(now = Date.now()): StoredState {
     ['filebrowser/filebrowser:latest', 96 * MIB],
     ['syncthing/syncthing:latest', 88 * MIB],
     ['ghcr.io/tailscale/tailscale:stable', 92 * MIB],
+    ['henrygd/beszel:latest', 48 * MIB],
+    ['cloudflare/cloudflared:latest', 64 * MIB],
+    ['jeessy/ddns-go:latest', 36 * MIB],
+    ['gdy666/lucky:latest', 42 * MIB],
+    ['openspeedtest/latest:latest', 58 * MIB],
+    ['vaultwarden/server:latest', 240 * MIB],
   ];
   const images: DockerImage[] = baseImages.map(([tag, size], index) => ({
     id: `sha256:${idFor(`image:${tag}`)}`,
