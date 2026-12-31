@@ -243,7 +243,15 @@ func validateIngestFlow(raw any, nowMs int64) (FlowInsert, error) {
 			return FlowInsert{}, invalidField(key, "不能为 null。")
 		}
 	}
-	defaultApp, defaultCategory := ClassifyByPort(protocol, int(dstPort))
+	if srcPort < 0 || srcPort > 65535 {
+		return FlowInsert{}, invalidField("srcPort", "端口号必须在 0 到 65535 之间。")
+	}
+	if dstPort < 0 || dstPort > 65535 {
+		return FlowInsert{}, invalidField("dstPort", "端口号必须在 0 到 65535 之间。")
+	}
+	srcPortInt := int(srcPort)
+	dstPortInt := int(dstPort)
+	defaultApp, defaultCategory := ClassifyByPort(protocol, dstPortInt)
 	app, err := readOptionalString(flow, "app", false, 1, 80, defaultApp)
 	if err != nil {
 		return FlowInsert{}, err
@@ -298,9 +306,9 @@ func validateIngestFlow(raw any, nowMs int64) (FlowInsert, error) {
 		ClientID:      clientID,
 		ClientName:    clientName,
 		SrcIP:         srcIP,
-		SrcPort:       int(srcPort),
+		SrcPort:       srcPortInt,
 		DstIP:         dstIP,
-		DstPort:       int(dstPort),
+		DstPort:       dstPortInt,
 		Protocol:      protocol,
 		Domain:        domain,
 		App:           app,

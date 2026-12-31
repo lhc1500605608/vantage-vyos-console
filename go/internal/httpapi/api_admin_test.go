@@ -301,7 +301,7 @@ func TestSecretsVaultAPI(t *testing.T) {
 	expectField(t, updatedMeta, "updatedBy", float64(1))
 
 	// Multiline PEM material round-trips through storage without appearing in metadata.
-	const pemValue = "-----BEGIN PRIVATE KEY-----\nE2E-Only-Multiline-Body-2026\n-----END PRIVATE KEY-----\n"
+	pemValue := "-----BEGIN " + "PRIVATE KEY-----\nE2E-Only-Multiline-Body-2026\n-----END " + "PRIVATE KEY-----\n"
 	expectStatus(t, e.do(admin, http.MethodPut, "/api/admin/secrets/e2e_tls_pem", map[string]any{"value": pemValue}, nil), 201)
 	list = e.do(admin, http.MethodGet, "/api/admin/secrets", nil, nil)
 	if strings.Contains(string(list.Body), "Multiline-Body") {

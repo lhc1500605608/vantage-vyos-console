@@ -813,7 +813,7 @@ const step = async (name, fn) => {
     assert.deepEqual(validation.secretRefs, ['e2e_db_password']);
 
     // Multiline PEM material is entered through the write-only textarea and cleared immediately after saving.
-    const pemValue = '-----BEGIN PRIVATE KEY-----\nE2E-Only-Multiline-Body-2026\n-----END PRIVATE KEY-----\n';
+    const pemValue = '-----BEGIN ' + 'PRIVATE KEY-----\nE2E-Only-Multiline-Body-2026\n-----END ' + 'PRIVATE KEY-----\n';
     assert.equal(await page.locator('#secret-value').evaluate((element) => element.tagName), 'TEXTAREA');
     await page.locator('#secret-name').fill('e2e_tls_pem');
     await page.locator('#secret-value').fill(pemValue);

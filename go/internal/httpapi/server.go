@@ -295,7 +295,7 @@ func WriteError(w http.ResponseWriter, err error) {
 		WriteJSON(w, appErr.Status, model.ErrorEnvelope{Error: model.ErrorBody{Code: appErr.Code, Message: appErr.Message, Details: appErr.Details}})
 		return
 	}
-	log.Printf("[vantage] unexpected error: %v", err)
+	log.Printf("[vantage] unexpected internal error (%T)", err)
 	WriteJSON(w, http.StatusInternalServerError, model.ErrorEnvelope{Error: model.ErrorBody{Code: "INTERNAL_ERROR", Message: "服务器处理请求时发生错误。"}})
 }
 
@@ -537,10 +537,18 @@ func (s *Server) setSecurityHeaders(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func sanitizeLogField(value string) string {
+	cleaned := strings.NewReplacer("\r", "", "\n", "").Replace(value)
+	if len(cleaned) > 256 {
+		cleaned = cleaned[:256] + "..."
+	}
+	return cleaned
+}
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		if p := recover(); p != nil {
-			log.Printf("[vantage] panic serving %s %s: %v\n%s", r.Method, r.URL.Path, p, debug.Stack())
+			log.Printf("[vantage] panic serving %q %q: %v\n%s", sanitizeLogField(r.Method), sanitizeLogField(r.URL.Path), p, debug.Stack())
 			if !headerWritten(w) {
 				WriteError(w, errors.New("panic"))
 			}

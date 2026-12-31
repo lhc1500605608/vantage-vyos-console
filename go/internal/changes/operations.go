@@ -156,7 +156,7 @@ func firewallRuleOps(chain string, rule FirewallRule) ([]VyosOp, error) {
 		icmpNode = "icmpv6"
 	}
 	appendPath := func(prefix []string, suffix ...string) []string {
-		out := make([]string, 0, len(prefix)+len(suffix))
+		var out []string
 		out = append(out, prefix...)
 		out = append(out, suffix...)
 		return out
@@ -356,7 +356,7 @@ func wireGuardEndpointDeletes(base []string, oldEndpoint string, newEndpoint *st
 }
 
 func appendCopy(base []string, suffix ...string) []string {
-	out := make([]string, 0, len(base)+len(suffix))
+	var out []string
 	out = append(out, base...)
 	out = append(out, suffix...)
 	return out
@@ -707,7 +707,7 @@ func OperationsForAction(action Action, dialect OperationDialect) ([]VyosOp, err
 		if len(p.Reservations) == 0 {
 			return nil, fmt.Errorf("reservation import action has no reservations")
 		}
-		ops := make([]VyosOp, 0, len(p.Reservations)*2)
+		var ops []VyosOp
 		for _, r := range p.Reservations {
 			base := dhcpReservationBase(r)
 			ops = append(ops,

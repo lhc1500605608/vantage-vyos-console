@@ -82,4 +82,11 @@ type Backend interface {
 	LoadCommit(ctx context.Context, snapshotPath string) error
 }
 
+// FingerprintCapturer is an optional fast path implemented by backends that can
+// compute the running configuration fingerprint without capturing the full
+// command list or native rollback snapshot.
+type FingerprintCapturer interface {
+	CaptureFingerprint(ctx context.Context) (string, error)
+}
+
 var ErrUnsupported = errors.New("vyos backend is not supported on this platform")

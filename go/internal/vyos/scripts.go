@@ -115,6 +115,43 @@ func BuildCaptureScript(marker string) string {
 	return b.String()
 }
 
+// BuildCaptureAllScript captures JSON, commands and native config.boot text in
+// a single vbash configure session, halving process spawn overhead and peak
+// cgroup memory pressure compared to running two sequential vbash invocations.
+func BuildCaptureAllScript(marker string) string {
+	j0, j1 := marker+"JSON_BEGIN", marker+"JSON_END"
+	c0, c1 := marker+"CMDS_BEGIN", marker+"CMDS_END"
+	n0, n1 := marker+"NATIVE_BEGIN", marker+"NATIVE_END"
+	var b strings.Builder
+	b.WriteString(scriptPrelude)
+	b.WriteString("configure || exit 10\n")
+	fmt.Fprintf(&b, "printf '%%s\\n' %s\n", shellQuote(j0))
+	b.WriteString("run show configuration json\n")
+	fmt.Fprintf(&b, "printf '\\n%%s\\n' %s\n", shellQuote(j1))
+	fmt.Fprintf(&b, "printf '%%s\\n' %s\n", shellQuote(c0))
+	b.WriteString("run show configuration commands\n")
+	fmt.Fprintf(&b, "printf '\\n%%s\\n' %s\n", shellQuote(c1))
+	fmt.Fprintf(&b, "printf '%%s\\n' %s\n", shellQuote(n0))
+	b.WriteString("save /dev/stdout || { printf 'vantage-guardd: native snapshot save failed\\n' >&2; exit 70; }\n")
+	fmt.Fprintf(&b, "printf '\\n%%s\\n' %s\n", shellQuote(n1))
+	b.WriteString("exit\n")
+	return b.String()
+}
+
+// BuildCaptureFingerprintScript captures only the running configuration JSON
+// needed to compute the canonical fingerprint.
+func BuildCaptureFingerprintScript(marker string) string {
+	j0, j1 := marker+"JSON_BEGIN", marker+"JSON_END"
+	var b strings.Builder
+	b.WriteString(scriptPrelude)
+	b.WriteString("configure || exit 10\n")
+	fmt.Fprintf(&b, "printf '%%s\\n' %s\n", shellQuote(j0))
+	b.WriteString("run show configuration json\n")
+	fmt.Fprintf(&b, "printf '\\n%%s\\n' %s\n", shellQuote(j1))
+	b.WriteString("exit\n")
+	return b.String()
+}
+
 func ExtractMarker(data []byte, begin, end string) ([]byte, error) {
 	startMarker := []byte(begin + "\n")
 	endMarker := []byte("\n" + end)

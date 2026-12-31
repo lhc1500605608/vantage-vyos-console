@@ -531,7 +531,11 @@ export class OidcService {
           path: STATE_COOKIE_PATH,
           maxAge: TRANSACTION_TTL_MS,
         });
-        res.redirect(302, location);
+        const parsedRedirect = new URL(location);
+        if (parsedRedirect.protocol !== 'https:' && parsedRedirect.protocol !== 'http:') {
+          throw new OidcFlowError('provider_unavailable', 'OIDC authorization URL has an unsupported protocol');
+        }
+        res.redirect(302, parsedRedirect.toString());
       } catch (error) {
         const reason = this.safeReason(error);
         this.auditFailure(req.ip ?? null, reason);

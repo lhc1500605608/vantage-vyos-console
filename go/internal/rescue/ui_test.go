@@ -202,3 +202,28 @@ func TestRenderHandlesEmptyOfflineStateAndDiagnosticScroll(t *testing.T) {
 		t.Fatalf("diagnostic scroll window wrong:\n%s", all)
 	}
 }
+
+func TestRenderDynamicHeightDiffScrollAndBusyState(t *testing.T) {
+	st := baseScreen(1)
+	st.Height = 36
+	st.DiffLines = nil
+	for i := 0; i < 30; i++ {
+		st.DiffLines = append(st.DiffLines, fmt.Sprintf("+ set firewall rule %02d", i))
+	}
+	st.DiffScroll = 4
+	st.BusyLabel = "Loading diff..."
+	text := RenderScreen(st)
+	lines := strings.Split(text, "\n")
+	if len(lines) != 36 {
+		t.Fatalf("expected 36 lines for tall terminal, got %d", len(lines))
+	}
+	if !strings.Contains(text, "+ set firewall rule 04") || strings.Contains(text, "+ set firewall rule 00") {
+		t.Fatalf("diff scroll not applied:\n%s", text)
+	}
+	if !strings.Contains(text, "+ set firewall rule 18") {
+		t.Fatalf("tall terminal did not use extra body rows for diff:\n%s", text)
+	}
+	if !strings.Contains(text, "j/k scroll") || !strings.Contains(text, "WORKING: Loading diff...") {
+		t.Fatalf("expected diff scroll footer and busy indicator:\n%s", text)
+	}
+}

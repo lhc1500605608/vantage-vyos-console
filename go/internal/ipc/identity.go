@@ -24,8 +24,8 @@ func LookupGID(groupName string) (int, bool) {
 	if err != nil {
 		return -1, false
 	}
-	n, err := strconv.ParseUint(entry.Gid, 10, 32)
-	if err != nil {
+	n, err := strconv.ParseInt(entry.Gid, 10, 32)
+	if err != nil || n < 0 {
 		return -1, false
 	}
 	return int(n), true
@@ -38,8 +38,8 @@ func LookupUserPrimaryGID(name string) (int, bool) {
 	if err != nil {
 		return -1, false
 	}
-	n, err := strconv.ParseUint(entry.Gid, 10, 32)
-	if err != nil {
+	n, err := strconv.ParseInt(entry.Gid, 10, 32)
+	if err != nil || n < 0 {
 		return -1, false
 	}
 	return int(n), true
@@ -53,8 +53,8 @@ func LookupPrimaryGIDByUID(uid uint32) (int, bool) {
 	if err != nil {
 		return -1, false
 	}
-	n, err := strconv.ParseUint(entry.Gid, 10, 32)
-	if err != nil {
+	n, err := strconv.ParseInt(entry.Gid, 10, 32)
+	if err != nil || n < 0 {
 		return -1, false
 	}
 	return int(n), true

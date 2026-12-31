@@ -1,12 +1,15 @@
 package httpapi
 
 import (
+	"compress/gzip"
+	"io"
 	"mime"
 	"net/http"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"vantage/internal/model"
 )
@@ -56,35 +59,37 @@ func acceptsHTML(r *http.Request) bool {
 // serveStatic hosts the built React SPA from Config.WebDir. Existing files are served with a
 // one-hour cache; extensionless HTML navigations fall back to index.html with no-cache.
 func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request) {
-	root := s.Config.WebDir
-	indexFile := filepath.Join(root, "index.html")
-	clean := path.Clean("/" + r.URL.Path)
 	if strings.Contains(r.URL.Path, "\x00") {
 		WriteError(w, errNotFoundResource())
 		return
 	}
-	rel := strings.TrimPrefix(clean, "/")
-	var candidate string
-	if rel == "" {
-		candidate = root
-	} else {
-		candidate = filepath.Join(root, filepath.FromSlash(rel))
-	}
-	absRoot, _ := filepath.Abs(root)
-	absCandidate, _ := filepath.Abs(candidate)
-	if absCandidate != absRoot && !strings.HasPrefix(absCandidate, absRoot+string(filepath.Separator)) {
+	dirRoot, err := os.OpenRoot(s.Config.WebDir)
+	if err != nil {
 		WriteError(w, errNotFoundResource())
 		return
 	}
-	if info, err := os.Stat(absCandidate); err == nil && info.Mode().IsRegular() {
-		serveStaticFile(w, r, absCandidate, info, "public, max-age=3600")
-		return
+	defer dirRoot.Close()
+
+	clean := path.Clean("/" + r.URL.Path)
+	rel := strings.TrimPrefix(clean, "/")
+	if rel != "" && !strings.HasPrefix(rel, "..") && !strings.Contains(rel, "\\") {
+		if f, err := dirRoot.Open(rel); err == nil {
+			info, statErr := f.Stat()
+			if statErr == nil && info.Mode().IsRegular() {
+				serveOpenStaticFile(w, r, f, rel, info, "public, max-age=3600")
+				return
+			}
+			_ = f.Close()
+		}
 	}
 	if path.Ext(r.URL.Path) == "" && acceptsHTML(r) {
-		if info, err := os.Stat(indexFile); err == nil && info.Mode().IsRegular() {
-			w.Header().Set("Cache-Control", "no-cache")
-			serveStaticFile(w, r, indexFile, info, "no-cache")
-			return
+		if f, err := dirRoot.Open("index.html"); err == nil {
+			info, statErr := f.Stat()
+			if statErr == nil && info.Mode().IsRegular() {
+				serveOpenStaticFile(w, r, f, "index.html", info, "no-cache")
+				return
+			}
+			_ = f.Close()
 		}
 	}
 	WriteError(w, errNotFoundResource())
@@ -94,16 +99,45 @@ func errNotFoundResource() error {
 	return model.NewAppError(404, "NOT_FOUND", "资源不存在。")
 }
 
-func serveStaticFile(w http.ResponseWriter, r *http.Request, file string, info os.FileInfo, cacheControl string) {
-	f, err := os.Open(file)
-	if err != nil {
-		WriteError(w, errNotFoundResource())
-		return
+var gzipWriterPool = sync.Pool{
+	New: func() any {
+		w, _ := gzip.NewWriterLevel(io.Discard, gzip.DefaultCompression)
+		return w
+	},
+}
+
+func isCompressibleStatic(file string) bool {
+	switch strings.ToLower(filepath.Ext(file)) {
+	case ".js", ".mjs", ".css", ".html", ".htm", ".svg", ".json", ".map", ".webmanifest":
+		return true
+	default:
+		return false
 	}
+}
+
+func acceptsGzip(r *http.Request) bool {
+	return strings.Contains(strings.ToLower(r.Header.Get("Accept-Encoding")), "gzip")
+}
+
+func serveOpenStaticFile(w http.ResponseWriter, r *http.Request, f *os.File, name string, info os.FileInfo, cacheControl string) {
 	defer f.Close()
-	w.Header().Set("Content-Type", mimeForFile(file))
+	w.Header().Set("Content-Type", mimeForFile(name))
 	if cacheControl != "" {
 		w.Header().Set("Cache-Control", cacheControl)
+	}
+	if r.Method == http.MethodGet && r.Header.Get("Range") == "" && info.Size() >= 1024 && isCompressibleStatic(name) && acceptsGzip(r) {
+		w.Header().Add("Vary", "Accept-Encoding")
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("Last-Modified", info.ModTime().UTC().Format(http.TimeFormat))
+		gz := gzipWriterPool.Get().(*gzip.Writer)
+		gz.Reset(w)
+		defer func() {
+			_ = gz.Close()
+			gz.Reset(io.Discard)
+			gzipWriterPool.Put(gz)
+		}()
+		_, _ = io.Copy(gz, f)
+		return
 	}
 	http.ServeContent(w, r, info.Name(), info.ModTime().UTC(), f)
 }

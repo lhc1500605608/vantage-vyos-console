@@ -19,6 +19,8 @@ import {
   LogOut,
   Menu,
   Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
   RadioTower,
   Route,
   Search,
@@ -36,7 +38,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { useAppearance } from '../context/AppearanceContext';
 import { useChanges } from '../context/ChangesContext';
-import { useApi } from '../hooks/useApi';
+import { clearApiCache, useApi } from '../hooks/useApi';
 import { api, errorMessage } from '../api';
 import { SEVERITY_META, cx, initials, roleLabel, timeAgo } from '../lib/format';
 import type { SearchResults, SecurityData } from '../../shared/types';
@@ -137,9 +139,13 @@ function BrandMark() {
 
 function Sidebar({
   mobileOpen,
+  collapsed,
+  onToggleCollapse,
   onClose,
 }: {
   mobileOpen: boolean;
+  collapsed: boolean;
+  onToggleCollapse: () => void;
   onClose: () => void;
 }) {
   const { user, mode, meta, logout } = useAuth();
@@ -147,14 +153,15 @@ function Sidebar({
   const navigate = useNavigate();
 
   const handleLogout = async () => {
+    clearApiCache();
     await logout();
     navigate('/login', { replace: true });
   };
 
   return (
-    <aside className={cx('sidebar', mobileOpen && 'is-open')} aria-label="主导航">
+    <aside className={cx('sidebar', mobileOpen && 'is-open', collapsed && 'is-collapsed')} aria-label="主导航">
       <div className="sidebar-brand">
-        <NavLink to="/" className="brand-link" onClick={onClose} aria-label="Vantage 概览">
+        <NavLink to="/" className="brand-link" onClick={onClose} aria-label="Vantage 概览" title="Vantage 概览">
           <BrandMark />
           <span className="brand-copy">
             <strong>Vantage</strong>
@@ -166,6 +173,16 @@ function Sidebar({
             role="status"
           />
         </NavLink>
+        <button
+          type="button"
+          className="sidebar-collapse-btn"
+          onClick={onToggleCollapse}
+          title={collapsed ? '展开侧边栏' : '收起侧边栏'}
+          aria-label={collapsed ? '展开侧边栏' : '收起侧边栏'}
+          aria-expanded={!collapsed}
+        >
+          {collapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
+        </button>
         <button type="button" className="sidebar-mobile-close" onClick={onClose} aria-label="关闭导航">
           <X size={19} />
         </button>
@@ -186,10 +203,11 @@ function Sidebar({
                     to={item.to}
                     end={item.end}
                     onClick={onClose}
+                    title={collapsed ? item.label : undefined}
                     className={({ isActive }) => cx('nav-link', isActive && 'is-active')}
                   >
                     <Icon size={17} strokeWidth={1.9} className="nav-icon" />
-                    <span>{item.label}</span>
+                    <span className="nav-link-label">{item.label}</span>
                   </NavLink>
                 );
               })}
@@ -201,7 +219,7 @@ function Sidebar({
       <div className="sidebar-spacer" />
 
       <div className="profile-row">
-        <span className={`avatar${user?.avatarUrl ? ' has-image' : ''}`}>
+        <span className={`avatar${user?.avatarUrl ? ' has-image' : ''}`} title={collapsed ? `${user?.displayName ?? ''} (${user ? roleLabel(user.role) : ''})` : undefined}>
           {user?.avatarUrl ? <img src={user.avatarUrl} alt="" /> : initials(user?.displayName ?? 'U')}
         </span>
         <div className="profile-copy">
@@ -232,6 +250,11 @@ function Topbar({
   const [notifyOpen, setNotifyOpen] = useState(false);
   const notifyRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
+  const location = useLocation();
+  const currentPage = useMemo(
+    () => SEARCH_PAGES.find((page) => page.path === location.pathname) ?? null,
+    [location.pathname],
+  );
   const pending = state?.pendingConfirm ?? null;
   const events = (security.data?.events ?? []).filter((event) => !event.resolved).slice(0, 4);
   const hasUnread = Boolean(pending) || (security.data?.stats.unresolved ?? 0) > 0;
@@ -259,6 +282,13 @@ function Topbar({
       <button type="button" className="icon-button topbar-menu" onClick={onOpenMenu} aria-label="打开导航">
         <Menu size={19} />
       </button>
+      {currentPage && (
+        <div className="topbar-crumb" aria-label="当前位置">
+          <span>{currentPage.group}</span>
+          <ChevronRight size={13} aria-hidden="true" />
+          <strong>{currentPage.title}</strong>
+        </div>
+      )}
       <button type="button" className="topbar-search" onClick={onOpenSearch} aria-label="打开全局搜索">
         <Search size={16} />
         <span className="topbar-search-label">搜索终端、IP、域名或规则…</span>
@@ -357,13 +387,16 @@ function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void 
   const [results, setResults] = useState<SearchResults | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!open) return;
     setQuery('');
     setResults(null);
     setError(null);
+    setActiveIndex(0);
     const timer = window.setTimeout(() => inputRef.current?.focus(), 40);
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onClose();
@@ -427,7 +460,48 @@ function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void 
     return allowedPages.filter((page) => `${page.title} ${page.group} ${page.keywords}`.toLowerCase().includes(term));
   }, [term, allowedPages]);
 
+  const flatTargets = useMemo(() => {
+    const items: string[] = pages.map((page) => page.path);
+    if (term && results) {
+      for (const client of results.clients) items.push(`/clients?client=${encodeURIComponent(client.id)}`);
+      for (const rule of results.rules) items.push(`/firewall?chain=${rule.chain}&highlight=${rule.id}`);
+      for (const route of results.routes) items.push(`/routing?highlight=${encodeURIComponent(route.destination)}`);
+      for (const flow of results.flows) items.push(`/traffic?flow=${flow.id}`);
+    }
+    return items;
+  }, [pages, term, results]);
+
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [term, results]);
+
+  useEffect(() => {
+    if (!open) return;
+    const container = listRef.current;
+    if (!container) return;
+    const el = container.querySelector<HTMLElement>(`[data-palette-index="${activeIndex}"]`);
+    el?.scrollIntoView({ block: 'nearest' });
+  }, [activeIndex, open]);
+
+  const handleInputKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (flatTargets.length === 0) return;
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      setActiveIndex((idx) => (idx + 1) % flatTargets.length);
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      setActiveIndex((idx) => (idx - 1 + flatTargets.length) % flatTargets.length);
+    } else if (event.key === 'Enter') {
+      const target = flatTargets[activeIndex];
+      if (target) {
+        event.preventDefault();
+        go(target);
+      }
+    }
+  };
+
   const dynamicCount = results ? results.clients.length + results.rules.length + results.routes.length + results.flows.length : 0;
+  let itemCursor = 0;
 
   if (!open) return null;
 
@@ -441,6 +515,7 @@ function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void 
             type="text"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
+            onKeyDown={handleInputKeyDown}
             placeholder="搜索终端、IP、域名、应用、规则或页面…"
             aria-label="全局搜索"
             spellCheck={false}
@@ -451,15 +526,23 @@ function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void 
             Esc
           </button>
         </div>
-        <div className="palette-results">
+        <div className="palette-results" ref={listRef}>
           {!term && (
             <div className="palette-section">
               <div className="palette-section-title">快速跳转</div>
               <div className="palette-grid">
                 {pages.map((page) => {
                   const Icon = page.icon;
+                  const idx = itemCursor++;
                   return (
-                    <button key={page.path} type="button" className="palette-page" onClick={() => go(page.path)}>
+                    <button
+                      key={page.path}
+                      type="button"
+                      data-palette-index={idx}
+                      className={cx('palette-page', activeIndex === idx && 'is-selected')}
+                      onMouseEnter={() => setActiveIndex(idx)}
+                      onClick={() => go(page.path)}
+                    >
                       <span className="palette-page-icon"><Icon size={16} /></span>
                       <span><strong>{page.title}</strong><em>{page.group}</em></span>
                     </button>
@@ -474,8 +557,16 @@ function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void 
               <div className="palette-section-title">页面</div>
               {pages.map((page) => {
                 const Icon = page.icon;
+                const idx = itemCursor++;
                 return (
-                  <button key={page.path} type="button" className="palette-row" onClick={() => go(page.path)}>
+                  <button
+                    key={page.path}
+                    type="button"
+                    data-palette-index={idx}
+                    className={cx('palette-row', activeIndex === idx && 'is-selected')}
+                    onMouseEnter={() => setActiveIndex(idx)}
+                    onClick={() => go(page.path)}
+                  >
                     <span className="palette-row-icon"><Icon size={16} /></span>
                     <span className="palette-row-copy"><strong>{page.title}</strong><em>{page.group}</em></span>
                     <CornerDownLeft size={14} className="palette-row-arrow" />
@@ -488,52 +579,92 @@ function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void 
           {term && results && results.clients.length > 0 && (
             <div className="palette-section">
               <div className="palette-section-title">终端设备</div>
-              {results.clients.map((client) => (
-                <button key={client.id} type="button" className="palette-row" onClick={() => go(`/clients?client=${encodeURIComponent(client.id)}`)}>
-                  <span className="palette-row-icon"><Users size={16} /></span>
-                  <span className="palette-row-copy"><strong>{client.name}</strong><em>{client.ip}</em></span>
-                  <span className={`badge badge-${client.online ? 'success' : 'neutral'}`}>{client.online ? '在线' : '离线'}</span>
-                </button>
-              ))}
+              {results.clients.map((client) => {
+                const idx = itemCursor++;
+                return (
+                  <button
+                    key={client.id}
+                    type="button"
+                    data-palette-index={idx}
+                    className={cx('palette-row', activeIndex === idx && 'is-selected')}
+                    onMouseEnter={() => setActiveIndex(idx)}
+                    onClick={() => go(`/clients?client=${encodeURIComponent(client.id)}`)}
+                  >
+                    <span className="palette-row-icon"><Users size={16} /></span>
+                    <span className="palette-row-copy"><strong>{client.name}</strong><em>{client.ip}</em></span>
+                    <span className={`badge badge-${client.online ? 'success' : 'neutral'}`}>{client.online ? '在线' : '离线'}</span>
+                  </button>
+                );
+              })}
             </div>
           )}
 
           {term && results && results.rules.length > 0 && (
             <div className="palette-section">
               <div className="palette-section-title">防火墙规则</div>
-              {results.rules.map((rule) => (
-                <button key={`${rule.chain}-${rule.id}`} type="button" className="palette-row" onClick={() => go(`/firewall?chain=${rule.chain}&highlight=${rule.id}`)}>
-                  <span className="palette-row-icon"><ShieldCheck size={16} /></span>
-                  <span className="palette-row-copy"><strong>#{rule.id} · {rule.description}</strong><em>{rule.chain} · {rule.action}</em></span>
-                  <ChevronRight size={14} className="palette-row-arrow" />
-                </button>
-              ))}
+              {results.rules.map((rule) => {
+                const idx = itemCursor++;
+                return (
+                  <button
+                    key={`${rule.chain}-${rule.id}`}
+                    type="button"
+                    data-palette-index={idx}
+                    className={cx('palette-row', activeIndex === idx && 'is-selected')}
+                    onMouseEnter={() => setActiveIndex(idx)}
+                    onClick={() => go(`/firewall?chain=${rule.chain}&highlight=${rule.id}`)}
+                  >
+                    <span className="palette-row-icon"><ShieldCheck size={16} /></span>
+                    <span className="palette-row-copy"><strong>#{rule.id} · {rule.description}</strong><em>{rule.chain} · {rule.action}</em></span>
+                    <ChevronRight size={14} className="palette-row-arrow" />
+                  </button>
+                );
+              })}
             </div>
           )}
 
           {term && results && results.routes.length > 0 && (
             <div className="palette-section">
               <div className="palette-section-title">静态路由</div>
-              {results.routes.map((route) => (
-                <button key={route.destination} type="button" className="palette-row" onClick={() => go(`/routing?highlight=${encodeURIComponent(route.destination)}`)}>
-                  <span className="palette-row-icon"><Route size={16} /></span>
-                  <span className="palette-row-copy"><strong>{route.destination}</strong><em>下一跳 {route.nextHop}</em></span>
-                  <ChevronRight size={14} className="palette-row-arrow" />
-                </button>
-              ))}
+              {results.routes.map((route) => {
+                const idx = itemCursor++;
+                return (
+                  <button
+                    key={route.destination}
+                    type="button"
+                    data-palette-index={idx}
+                    className={cx('palette-row', activeIndex === idx && 'is-selected')}
+                    onMouseEnter={() => setActiveIndex(idx)}
+                    onClick={() => go(`/routing?highlight=${encodeURIComponent(route.destination)}`)}
+                  >
+                    <span className="palette-row-icon"><Route size={16} /></span>
+                    <span className="palette-row-copy"><strong>{route.destination}</strong><em>下一跳 {route.nextHop}</em></span>
+                    <ChevronRight size={14} className="palette-row-arrow" />
+                  </button>
+                );
+              })}
             </div>
           )}
 
           {term && results && results.flows.length > 0 && (
             <div className="palette-section">
               <div className="palette-section-title">流量会话</div>
-              {results.flows.map((flow) => (
-                <button key={flow.id} type="button" className="palette-row" onClick={() => go(`/traffic?flow=${flow.id}`)}>
-                  <span className="palette-row-icon"><Activity size={16} /></span>
-                  <span className="palette-row-copy"><strong>{flow.label}</strong><em>会话 #{flow.id} · {timeAgo(flow.ts)}</em></span>
-                  <ChevronRight size={14} className="palette-row-arrow" />
-                </button>
-              ))}
+              {results.flows.map((flow) => {
+                const idx = itemCursor++;
+                return (
+                  <button
+                    key={flow.id}
+                    type="button"
+                    data-palette-index={idx}
+                    className={cx('palette-row', activeIndex === idx && 'is-selected')}
+                    onMouseEnter={() => setActiveIndex(idx)}
+                    onClick={() => go(`/traffic?flow=${flow.id}`)}
+                  >
+                    <span className="palette-row-icon"><Activity size={16} /></span>
+                    <span className="palette-row-copy"><strong>{flow.label}</strong><em>会话 #{flow.id} · {timeAgo(flow.ts)}</em></span>
+                    <ChevronRight size={14} className="palette-row-arrow" />
+                  </button>
+                );
+              })}
             </div>
           )}
 
@@ -547,7 +678,7 @@ function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void 
           )}
         </div>
         <div className="palette-footer">
-          <span><kbd>Esc</kbd> 关闭</span>
+          <span><kbd>↑</kbd><kbd>↓</kbd> 选择 · <kbd>Enter</kbd> 打开 · <kbd>Esc</kbd> 关闭</span>
           <span><Command size={13} /> 页面、终端、规则、路由与流量会话</span>
         </div>
       </div>
@@ -558,10 +689,29 @@ function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void 
 
 export function AppShell() {
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem('vantage-sidebar-collapsed') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [searchOpen, setSearchOpen] = useState(false);
   const [theme, setTheme] = useState<'light' | 'dark'>(() => (document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'));
   const location = useLocation();
   const { config: appearance } = useAppearance();
+
+  const toggleCollapsed = useCallback(() => {
+    setCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('vantage-sidebar-collapsed', next ? '1' : '0');
+      } catch {
+        // Storage persistence is optional.
+      }
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -600,9 +750,9 @@ export function AppShell() {
   const toggleTheme = useCallback(() => setTheme((value) => (value === 'dark' ? 'light' : 'dark')), []);
 
   return (
-    <div className="app-shell">
+    <div className={cx('app-shell', collapsed && 'is-collapsed')}>
       <AppearanceBackdrop image={appearance.pageBackground} layer="app" />
-      <Sidebar mobileOpen={mobileOpen} onClose={() => setMobileOpen(false)} />
+      <Sidebar mobileOpen={mobileOpen} collapsed={collapsed} onToggleCollapse={toggleCollapsed} onClose={() => setMobileOpen(false)} />
       {mobileOpen && <div className="mobile-scrim" onClick={() => setMobileOpen(false)} aria-hidden="true" />}
       <div className="main">
         <Topbar onOpenMenu={() => setMobileOpen(true)} onOpenSearch={() => setSearchOpen(true)} theme={theme} onToggleTheme={toggleTheme} />

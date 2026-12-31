@@ -49,12 +49,21 @@ export function ChangesProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     void refresh();
-    const timer = window.setInterval(() => {
+    const poll = () => {
+      if (document.visibilityState === 'hidden') return;
       void api<ChangesState>('/changes')
         .then((next) => setState(next))
         .catch(() => undefined);
-    }, 15000);
-    return () => window.clearInterval(timer);
+    };
+    const timer = window.setInterval(poll, 15000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') poll();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [refresh]);
 
   const stage = useCallback(

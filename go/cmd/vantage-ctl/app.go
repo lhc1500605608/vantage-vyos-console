@@ -32,7 +32,12 @@ type tuiApp struct {
 	// importRestore is the restore pipeline used by the Snapshots > Import
 	// action. It defaults to defaultImportRestore and is replaceable in tests.
 	importRestore func(ctx context.Context, file string, passphrase []byte) (backup.RestoreResult, error)
-	quit          bool
+	// asyncCh is non-nil during interactive runTUI so background refreshes and
+	// long-running operations never block the terminal event loop.
+	asyncCh     chan func()
+	refreshBusy bool
+	busyCancel  context.CancelFunc
+	quit        bool
 }
 
 func newTUI(ctx context.Context, cfg guard.Config, opts cliOptions) *tuiApp {
@@ -41,8 +46,9 @@ func newTUI(ctx context.Context, cfg guard.Config, opts cliOptions) *tuiApp {
 		client: &rescue.Client{Socket: cfg.AdminSocket, Timeout: 5 * time.Second},
 		ui: rescue.ScreenState{
 			Width: 80, Height: 24, View: 0, Online: !opts.direct, Direct: opts.direct,
-			Clock: time.Now().UTC().Format("2006-01-02 15:04:05"),
-			Host:  rescue.ReadHostInfo(),
+			Clock:    time.Now().UTC().Format("2006-01-02 15:04:05"),
+			Host:     rescue.ReadHostInfo(),
+			Overview: rescue.ManagementOverview(cfg),
 		},
 	}
 	app.importRestore = app.defaultImportRestore
@@ -53,6 +59,10 @@ func newTUI(ctx context.Context, cfg guard.Config, opts cliOptions) *tuiApp {
 			app.ui.Online = true
 			app.ui.Status = resp.Status
 			app.ui.Daemon = resp.Daemon
+			if snapResp, snapErr := app.client.Call(ctx, ipc.Request{Op: "snapshots"}, 3*time.Second); snapErr == nil && snapResp.OK {
+				app.ui.Snapshots = snapResp.Snapshots
+				app.clampSelection()
+			}
 		} else {
 			if err != nil {
 				app.ui.ErrorMessage = "guardd admin socket unavailable: " + err.Error()
@@ -146,6 +156,21 @@ func (a *tuiApp) refresh(ctx context.Context) {
 		}
 		return
 	}
+	if !a.opts.direct && a.client != nil {
+		if resp, err := a.client.Call(ctx, ipc.Request{Op: "status"}, time.Second); err == nil && resp.OK && resp.Status != nil {
+			a.online = true
+			a.ui.Online = true
+			a.ui.Direct = false
+			a.ui.Status = resp.Status
+			a.ui.Daemon = resp.Daemon
+			a.reportMessage("Reconnected to guardd (ONLINE).")
+			if snapResp, snapErr := a.client.Call(ctx, ipc.Request{Op: "snapshots"}, 2*time.Second); snapErr == nil && snapResp.OK {
+				a.ui.Snapshots = snapResp.Snapshots
+				a.clampSelection()
+			}
+			return
+		}
+	}
 	if a.direct != nil {
 		status, err := rescue.OfflineStatus(a.direct.Store, time.Now())
 		if err == nil {
@@ -235,9 +260,165 @@ func (a *tuiApp) moveSelection(delta int) {
 		a.ui.Selected = next
 		a.ui.DiffFor = ""
 		a.ui.DiffLines = nil
+		a.ui.DiffScroll = 0
 		a.ui.Message = "Selected snapshot: " + a.ui.Snapshots[next].Name
 		a.ui.ErrorMessage = ""
 	}
+}
+
+func (a *tuiApp) scrollDiff(delta int) {
+	if len(a.ui.DiffLines) == 0 {
+		return
+	}
+	a.ui.DiffScroll += delta
+	if a.ui.DiffScroll < 0 {
+		a.ui.DiffScroll = 0
+	}
+	maxScroll := len(a.ui.DiffLines) - 1
+	if a.ui.DiffScroll > maxScroll {
+		a.ui.DiffScroll = maxScroll
+	}
+}
+
+func (a *tuiApp) postAsync(fn func()) {
+	if a.asyncCh == nil {
+		fn()
+		return
+	}
+	a.asyncCh <- fn
+}
+
+func (a *tuiApp) startAsyncTask(ctx context.Context, label string, work func(taskCtx context.Context) func()) {
+	if a.asyncCh == nil {
+		apply := work(ctx)
+		if apply != nil {
+			apply()
+		}
+		return
+	}
+	if a.busyCancel != nil {
+		a.reportError(fmt.Errorf("another operation is already running; press Esc to cancel it first"))
+		return
+	}
+	taskCtx, cancel := context.WithCancel(ctx)
+	a.busyCancel = cancel
+	a.ui.BusyLabel = label
+	a.ui.Message = ""
+	a.ui.ErrorMessage = ""
+	go func() {
+		apply := work(taskCtx)
+		a.postAsync(func() {
+			cancel()
+			a.busyCancel = nil
+			a.ui.BusyLabel = ""
+			if apply != nil {
+				apply()
+			}
+		})
+	}()
+}
+
+func (a *tuiApp) triggerRefreshAsync(ctx context.Context) {
+	if a.asyncCh == nil {
+		a.refresh(ctx)
+		return
+	}
+	if a.refreshBusy || a.busyCancel != nil || a.ui.Prompt != rescue.PromptNone {
+		a.ui.Clock = time.Now().UTC().Format("2006-01-02 15:04:05")
+		return
+	}
+	a.refreshBusy = true
+	wasOnline := a.online
+	directOpt := a.opts.direct
+	direct := a.direct
+	cfg := a.cfg
+	client := a.client
+	go func() {
+		clock := time.Now().UTC().Format("2006-01-02 15:04:05")
+		host := rescue.ReadHostInfo()
+		overview := rescue.ManagementOverview(cfg)
+		if wasOnline {
+			resp, err := client.Call(ctx, ipc.Request{Op: "status"}, 3*time.Second)
+			var snapResp ipc.Response
+			var snapErr error
+			if err == nil {
+				snapResp, snapErr = client.Call(ctx, ipc.Request{Op: "snapshots"}, 3*time.Second)
+			}
+			a.postAsync(func() {
+				a.refreshBusy = false
+				a.ui.Clock = clock
+				a.ui.Host = host
+				a.ui.Overview = overview
+				if err != nil {
+					a.online = false
+					a.ui.Online = false
+					a.ui.Direct = true
+					a.ui.Daemon = nil
+					if a.ui.ErrorMessage == "" {
+						a.ui.ErrorMessage = "guardd connection lost (" + err.Error() + "); switched to OFFLINE RESCUE"
+					}
+					a.enterOffline()
+					return
+				}
+				if resp.OK && resp.Status != nil {
+					a.ui.Status = resp.Status
+					a.ui.Daemon = resp.Daemon
+				} else {
+					a.ui.ErrorMessage = "status rejected: [" + resp.Code + "] " + resp.Error
+				}
+				if snapErr == nil && snapResp.OK {
+					a.ui.Snapshots = snapResp.Snapshots
+					a.clampSelection()
+				}
+			})
+			return
+		}
+		if !directOpt && client != nil {
+			if resp, err := client.Call(ctx, ipc.Request{Op: "status"}, time.Second); err == nil && resp.OK && resp.Status != nil {
+				snapResp, snapErr := client.Call(ctx, ipc.Request{Op: "snapshots"}, 2*time.Second)
+				a.postAsync(func() {
+					a.refreshBusy = false
+					a.ui.Clock = clock
+					a.ui.Host = host
+					a.ui.Overview = overview
+					a.online = true
+					a.ui.Online = true
+					a.ui.Direct = false
+					a.ui.Status = resp.Status
+					a.ui.Daemon = resp.Daemon
+					a.reportMessage("Reconnected to guardd (ONLINE).")
+					if snapErr == nil && snapResp.OK {
+						a.ui.Snapshots = snapResp.Snapshots
+						a.clampSelection()
+					}
+				})
+				return
+			}
+		}
+		var offStatus *guard.Status
+		var offSnaps []guard.SnapshotInfo
+		if direct != nil {
+			if st, err := rescue.OfflineStatus(direct.Store, time.Now()); err == nil {
+				offStatus = st
+			}
+			if sn, err := direct.Snapshots(); err == nil {
+				offSnaps = sn
+			}
+		}
+		a.postAsync(func() {
+			a.refreshBusy = false
+			a.ui.Clock = clock
+			a.ui.Host = host
+			a.ui.Overview = overview
+			if offStatus != nil {
+				a.ui.Status = offStatus
+			}
+			if offSnaps != nil {
+				a.ui.Snapshots = offSnaps
+				a.clampSelection()
+			}
+		})
+	}()
 }
 
 func splitResultLines(text string) []string {
@@ -255,33 +436,42 @@ func (a *tuiApp) loadDiff(ctx context.Context) {
 		return
 	}
 	name := a.ui.Snapshots[a.ui.Selected].Name
-	if a.online {
-		resp, err := a.client.Call(ctx, ipc.Request{Op: "diff", Snapshot: name}, 20*time.Second)
-		if err != nil {
-			a.reportError(err)
-			return
+	online := a.online
+	direct := a.direct
+	client := a.client
+	a.startAsyncTask(ctx, "Loading diff for "+name+"...", func(taskCtx context.Context) func() {
+		if online {
+			resp, err := client.Call(taskCtx, ipc.Request{Op: "diff", Snapshot: name}, 20*time.Second)
+			return func() {
+				if err != nil {
+					a.reportError(err)
+					return
+				}
+				if !resp.OK || resp.Diff == nil {
+					a.reportError(fmt.Errorf("[%s] %s", resp.Code, resp.Error))
+					return
+				}
+				a.ui.DiffFor = resp.Diff.SnapshotName
+				a.ui.DiffLines = splitResultLines(resp.Diff.Text)
+				a.ui.DiffScroll = 0
+				a.reportMessage("Diff loaded for " + resp.Diff.SnapshotName + " (target snapshot vs current; secrets redacted).")
+			}
 		}
-		if !resp.OK || resp.Diff == nil {
-			a.reportError(fmt.Errorf("[%s] %s", resp.Code, resp.Error))
-			return
+		if direct == nil {
+			return func() { a.reportError(fmt.Errorf("offline state is unavailable")) }
 		}
-		a.ui.DiffFor = resp.Diff.SnapshotName
-		a.ui.DiffLines = splitResultLines(resp.Diff.Text)
-		a.reportMessage("Diff loaded for " + resp.Diff.SnapshotName + " (target snapshot vs current; secrets redacted).")
-		return
-	}
-	if a.direct == nil {
-		a.reportError(fmt.Errorf("offline state is unavailable"))
-		return
-	}
-	diff, err := a.direct.Diff(ctx, name)
-	if err != nil {
-		a.reportError(err)
-		return
-	}
-	a.ui.DiffFor = diff.SnapshotName
-	a.ui.DiffLines = splitResultLines(diff.Text)
-	a.reportMessage("Diff loaded for " + diff.SnapshotName + " (target snapshot vs current; secrets redacted).")
+		diff, err := direct.Diff(taskCtx, name)
+		return func() {
+			if err != nil {
+				a.reportError(err)
+				return
+			}
+			a.ui.DiffFor = diff.SnapshotName
+			a.ui.DiffLines = splitResultLines(diff.Text)
+			a.ui.DiffScroll = 0
+			a.reportMessage("Diff loaded for " + diff.SnapshotName + " (target snapshot vs current; secrets redacted).")
+		}
+	})
 }
 
 // defaultImportRestore runs the same offline restore pipeline as
@@ -448,94 +638,101 @@ func (a *tuiApp) executePending(ctx context.Context, action, snapshot string) {
 			request.Service = strings.TrimPrefix(action, "restart-service:")
 			timeout = 30 * time.Second
 		}
-		resp, err := a.client.Call(ctx, request, timeout)
-		if err != nil {
-			a.reportError(err)
-			return
-		}
-		if !resp.OK {
-			a.reportError(fmt.Errorf("[%s] %s", resp.Code, resp.Error))
-			a.refresh(ctx)
-			return
-		}
-		if resp.Message != "" {
-			a.reportMessage(resp.Message)
-		} else {
-			a.reportMessage("Operation completed.")
-		}
-		if action == "restore-lkg" || action == "adopt-baseline" || action == "confirm" || action == "rollback" {
-			a.ui.DiffFor = ""
-			a.ui.DiffLines = nil
-		}
-		a.refresh(ctx)
+		client := a.client
+		a.startAsyncTask(ctx, "Executing "+action+"...", func(taskCtx context.Context) func() {
+			resp, err := client.Call(taskCtx, request, timeout)
+			return func() {
+				if err != nil {
+					a.reportError(err)
+					return
+				}
+				if !resp.OK {
+					a.reportError(fmt.Errorf("[%s] %s", resp.Code, resp.Error))
+					a.triggerRefreshAsync(ctx)
+					return
+				}
+				if resp.Message != "" {
+					a.reportMessage(resp.Message)
+				} else {
+					a.reportMessage("Operation completed.")
+				}
+				if action == "restore-lkg" || action == "adopt-baseline" || action == "confirm" || action == "rollback" {
+					a.ui.DiffFor = ""
+					a.ui.DiffLines = nil
+					a.ui.DiffScroll = 0
+				}
+				a.triggerRefreshAsync(ctx)
+			}
+		})
 		return
 	}
 	if a.direct == nil {
 		a.reportError(fmt.Errorf("offline state is unavailable; no changes were made"))
 		return
 	}
-	var err error
-	message := "Operation completed."
-	switch action {
-	case "adopt-baseline":
-		var info guard.SnapshotInfo
-		info, err = a.direct.AdoptBaseline(ctx)
-		if err == nil {
-			message = "Adopted current running configuration as LKG baseline " + info.Name
-		}
-	case "restore-lkg":
-		var result guard.RestoreResult
-		result, err = a.direct.RestoreLKG(ctx, snapshot)
-		if err == nil {
-			message = "Restored and verified LKG snapshot " + result.SnapshotName + "; startup config saved."
-		}
-	case "rescue-allow-mgmt":
-		var result guard.RescueResult
-		result, err = a.direct.RescueAllowManagement(ctx)
-		if err == nil {
-			message = fmt.Sprintf("Emergency management rule #%d active for TCP ports %v via %s", result.RuleID, result.AllowedPorts, result.InboundInterface)
-		}
-	case "rescue-close":
-		var result guard.RescueResult
-		result, err = a.direct.RescueCloseManagement(ctx)
-		if err == nil {
-			if result.RuleID > 0 {
-				message = fmt.Sprintf("Emergency management rule #%d removed.", result.RuleID)
-			} else {
-				message = "No Vantage emergency management rule was active."
+	direct := a.direct
+	a.startAsyncTask(ctx, "Executing "+action+" (offline)...", func(taskCtx context.Context) func() {
+		var err error
+		message := "Operation completed."
+		switch action {
+		case "adopt-baseline":
+			var info guard.SnapshotInfo
+			info, err = direct.AdoptBaseline(taskCtx)
+			if err == nil {
+				message = "Adopted current running configuration as LKG baseline " + info.Name
 			}
+		case "restore-lkg":
+			var result guard.RestoreResult
+			result, err = direct.RestoreLKG(taskCtx, snapshot)
+			if err == nil {
+				message = "Restored and verified LKG snapshot " + result.SnapshotName + "; startup config saved."
+			}
+		case "rescue-allow-mgmt":
+			var result guard.RescueResult
+			result, err = direct.RescueAllowManagement(taskCtx)
+			if err == nil {
+				message = fmt.Sprintf("Emergency management rule #%d active for TCP ports %v via %s", result.RuleID, result.AllowedPorts, result.InboundInterface)
+			}
+		case "rescue-close":
+			var result guard.RescueResult
+			result, err = direct.RescueCloseManagement(taskCtx)
+			if err == nil {
+				if result.RuleID > 0 {
+					message = fmt.Sprintf("Emergency management rule #%d removed.", result.RuleID)
+				} else {
+					message = "No Vantage emergency management rule was active."
+				}
+			}
+		case "restart-service:vantage-guardd", "restart-service:vantage-api", "restart-service:vyos-http-api":
+			service := strings.TrimPrefix(action, "restart-service:")
+			var unit string
+			unit, err = rescue.RestartServiceNow(taskCtx, service)
+			if err == nil {
+				message = "Restart requested for " + unit + "."
+			}
+		default:
+			err = fmt.Errorf("offline mode cannot perform %q; use Restore LKG or run guardd", action)
 		}
-	case "restart-service:vantage-guardd", "restart-service:vantage-api", "restart-service:vyos-http-api":
-		service := strings.TrimPrefix(action, "restart-service:")
-		var unit string
-		unit, err = rescue.RestartServiceNow(ctx, service)
-		if err == nil {
-			message = "Restart requested for " + unit + "."
+		return func() {
+			if err != nil {
+				a.reportError(err)
+			} else {
+				a.reportMessage(message)
+			}
+			a.triggerRefreshAsync(ctx)
 		}
-	default:
-		err = fmt.Errorf("offline mode cannot perform %q; use Restore LKG or run guardd", action)
-	}
-	if err != nil {
-		a.reportError(err)
-	} else {
-		a.reportMessage(message)
-	}
-	a.refresh(ctx)
+	})
 }
 
 func (a *tuiApp) runDiagAction(ctx context.Context, action, input string) {
-	var result rescue.DiagResult
 	var title string
 	switch action {
 	case "ping":
 		title = "Ping " + strings.TrimSpace(input)
-		result = rescue.Ping(ctx, input, 4, time.Second)
 	case "traceroute":
 		title = "Traceroute " + strings.TrimSpace(input)
-		result = rescue.Traceroute(ctx, input, 12)
 	case "dns":
 		title = "DNS " + strings.TrimSpace(input)
-		result = rescue.DNSLookup(ctx, input, 4*time.Second)
 	case "tcp":
 		fields := strings.Fields(input)
 		if len(fields) != 2 {
@@ -543,19 +740,38 @@ func (a *tuiApp) runDiagAction(ctx context.Context, action, input string) {
 			return
 		}
 		title = "TCP " + fields[0] + ":" + fields[1]
-		result = rescue.TCPProbe(ctx, fields[0], fields[1], 3*time.Second)
 	default:
 		a.reportError(fmt.Errorf("unknown diagnostic action"))
 		return
 	}
-	a.ui.DiagTitle = title
-	a.ui.DiagLines = result.Lines
-	a.ui.DiagScroll = 0
-	if result.OK {
-		a.reportMessage("Diagnostic completed: " + title)
-	} else {
-		a.reportMessage("Diagnostic finished without a positive result: " + title)
-	}
+	a.startAsyncTask(ctx, "Running "+title+"...", func(taskCtx context.Context) func() {
+		var result rescue.DiagResult
+		switch action {
+		case "ping":
+			result = rescue.Ping(taskCtx, input, 4, time.Second)
+		case "traceroute":
+			result = rescue.Traceroute(taskCtx, input, 12)
+		case "dns":
+			result = rescue.DNSLookup(taskCtx, input, 4*time.Second)
+		case "tcp":
+			fields := strings.Fields(input)
+			result = rescue.TCPProbe(taskCtx, fields[0], fields[1], 3*time.Second)
+		}
+		return func() {
+			if taskCtx.Err() != nil {
+				a.reportMessage("Diagnostic cancelled: " + title)
+				return
+			}
+			a.ui.DiagTitle = title
+			a.ui.DiagLines = result.Lines
+			a.ui.DiagScroll = 0
+			if result.OK {
+				a.reportMessage("Diagnostic completed: " + title)
+			} else {
+				a.reportMessage("Diagnostic finished without a positive result: " + title)
+			}
+		}
+	})
 }
 
 func (a *tuiApp) runDiagLocal(kind string) {
@@ -655,10 +871,6 @@ func (a *tuiApp) handlePromptKey(ctx context.Context, key keyEvent) {
 		a.ui.ErrorMessage = ""
 		if action == "import-path" {
 			a.beginImport(input)
-		} else if action == "input:routes" {
-			a.runDiagLocal("routes")
-		} else if action == "input:listen" {
-			a.runDiagLocal("listen")
 		} else {
 			a.runDiagAction(ctx, action, input)
 		}
@@ -678,6 +890,18 @@ func (a *tuiApp) handlePromptKey(ctx context.Context, key keyEvent) {
 }
 
 func (a *tuiApp) handleKey(ctx context.Context, key keyEvent) {
+	if a.busyCancel != nil {
+		if key.kind == keyCtrlC {
+			a.busyCancel()
+			a.quit = true
+			return
+		}
+		if key.kind == keyEsc {
+			a.busyCancel()
+			a.reportMessage("Cancellation requested...")
+		}
+		return
+	}
 	if a.ui.Prompt != rescue.PromptNone {
 		a.handlePromptKey(ctx, key)
 		return
@@ -751,6 +975,10 @@ func (a *tuiApp) handleKey(ctx context.Context, key keyEvent) {
 		switch ch {
 		case 'd':
 			a.loadDiff(ctx)
+		case 'j':
+			a.scrollDiff(1)
+		case 'k':
+			a.scrollDiff(-1)
 		case 'i':
 			a.startImportPath()
 		case 'r':
@@ -805,7 +1033,7 @@ func (a *tuiApp) draw(out io.Writer) {
 	}
 	a.ui.PromptHint = ""
 	text := rescue.RenderScreen(a.ui)
-	_, _ = io.WriteString(out, "\x1b[H"+strings.ReplaceAll(text, "\n", "\r\n"))
+	_, _ = io.WriteString(out, "\x1b[H"+strings.ReplaceAll(text, "\n", "\r\n")+"\x1b[J")
 }
 
 func runTUI(ctx context.Context, cfg guard.Config, opts cliOptions, stdout, stderr io.Writer) int {
@@ -826,6 +1054,7 @@ func runTUI(ctx context.Context, cfg guard.Config, opts cliOptions, stdout, stde
 	defer func() { _, _ = io.WriteString(stdout, "\x1b[?25h\x1b[?1049l") }()
 
 	app := newTUI(ctx, cfg, opts)
+	app.asyncCh = make(chan func(), 16)
 	keys := readKeyEvents(ctx)
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
@@ -833,9 +1062,17 @@ func runTUI(ctx context.Context, cfg guard.Config, opts cliOptions, stdout, stde
 	for {
 		select {
 		case <-ctx.Done():
+			if app.busyCancel != nil {
+				app.busyCancel()
+			}
 			return 0
+		case fn := <-app.asyncCh:
+			if fn != nil {
+				fn()
+			}
+			app.draw(stdout)
 		case <-ticker.C:
-			app.refresh(ctx)
+			app.triggerRefreshAsync(ctx)
 			if ctx.Err() != nil {
 				return 0
 			}
@@ -846,6 +1083,9 @@ func runTUI(ctx context.Context, cfg guard.Config, opts cliOptions, stdout, stde
 			}
 			app.handleKey(ctx, key)
 			if app.quit {
+				if app.busyCancel != nil {
+					app.busyCancel()
+				}
 				return 0
 			}
 			app.draw(stdout)

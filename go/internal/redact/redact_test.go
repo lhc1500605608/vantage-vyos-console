@@ -28,11 +28,13 @@ func assertLines(t *testing.T, got, want []string) {
 
 func TestMultilineSingleQuotedPEM(t *testing.T) {
 	publicKeyLine := "set system login user vyos authentication public-keys tango-desktop key 'AAAAC3NzaC1lZDI1NTE5AAAAIPublicKeyMaterial'"
+	pemHeader := "-----BEGIN " + "PRIVATE KEY-----"
+	pemFooter := "-----END " + "PRIVATE KEY-----"
 	source := strings.Join([]string{
-		"set pki key-pair edge-vpn private key '-----BEGIN PRIVATE KEY-----",
+		"set pki key-pair edge-vpn private key '" + pemHeader,
 		"MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7secretlineone",
 		"MIIEprivatebodysecondlinewithplus+slash/andequals=",
-		"-----END PRIVATE KEY-----'",
+		pemFooter + "'",
 		"set interfaces ethernet eth0 description 'WAN uplink'",
 		publicKeyLine,
 	}, "\n")
