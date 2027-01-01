@@ -12,7 +12,7 @@ import {
 import { api, ApiRequestError, downloadBackupCiphertext, errorMessage } from '../api';
 import { useToast } from '../context/ToastContext';
 import { formatBytes, formatCount } from '../lib/format';
-import { Badge, EmptyState, LoadingState, Notice, Spinner, Switch } from './ui';
+import { Badge, EmptyState, LoadingState, Modal, Notice, Spinner, Switch } from './ui';
 import { BackupWebDAVDialog } from './BackupWebDAVDialog';
 import type {
   BackupEntry,
@@ -252,6 +252,7 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
   const [webdavDialogOpen, setWebdavDialogOpen] = useState(false);
   const [schedule, setSchedule] = useState<{ enabled: boolean; intervalHours: number; lastRunAt?: number; lastStatus?: string; lastDetail?: string; nextRunAt?: number } | null>(null);
   const [schedDraft, setSchedDraft] = useState<{ enabled: boolean; intervalHours: number }>({ enabled: false, intervalHours: 24 });
+  const [schedDialogOpen, setSchedDialogOpen] = useState(false);
   const [savingSched, setSavingSched] = useState(false);
   // Synchronous guard so a double click cannot submit two backup, verify or download requests before React re-renders.
   const actionInFlight = useRef(false);
@@ -307,6 +308,7 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
       });
       setSchedule(updated);
       setSchedDraft({ enabled: updated.enabled, intervalHours: updated.intervalHours });
+      setSchedDialogOpen(false);
       toast.success(updated.enabled ? `已开启定时自动备份（每 ${updated.intervalHours} 小时）。` : '已关闭定时自动备份。', '备份计划已更新');
     } catch (err) {
       toast.error(errorMessage(err), '保存备份计划失败');
@@ -466,6 +468,18 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
           <button
             type="button"
             className="btn btn-secondary btn-sm"
+            onClick={() => {
+              if (schedule) setSchedDraft({ enabled: schedule.enabled, intervalHours: schedule.intervalHours || 24 });
+              setSchedDialogOpen(true);
+            }}
+            title="配置定时自动备份周期"
+          >
+            <Clock3 size={14} aria-hidden="true" />
+            定时计划
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
             onClick={() => setWebdavDialogOpen(true)}
             title="配置 WebDAV 上传目的地"
           >
@@ -599,6 +613,19 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
                     : '尚无上传记录'}
                 </dd>
               </div>
+              {schedule && (
+                <div>
+                  <dt>定时自动备份</dt>
+                  <dd>
+                    {schedule.enabled ? `已开启 · 每 ${schedule.intervalHours} 小时` : '未开启（手动触发）'}
+                    <em className="backup-fact-note">
+                      {schedule.enabled && schedule.nextRunAt
+                        ? `下次：${formatLocalTime(schedule.nextRunAt)}`
+                        : schedule.lastDetail || '点击右上角“定时计划”配置'}
+                    </em>
+                  </dd>
+                </div>
+              )}
             </dl>
 
             <div className="backup-last-op" data-backup-last-op={status.lastOperation ? (status.lastOperation.code || (status.lastOperation.ok ? 'OK' : 'FAILED')) : 'none'}>
@@ -626,53 +653,6 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
                 <p className="backup-last-op-detail">尚无备份或校验记录。</p>
               )}
             </div>
-
-            {schedule && (
-              <div className="backup-last-op" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <h4 style={{ margin: 0, display: 'inline-flex', alignItems: 'center', gap: 6 }}><Clock3 size={13} aria-hidden="true" />定时自动备份</h4>
-                    <Badge tone={schedule.enabled ? 'success' : 'neutral'} dot>{schedule.enabled ? `每 ${schedule.intervalHours} 小时` : '已关闭'}</Badge>
-                  </div>
-                  <p className="backup-last-op-detail" style={{ margin: 0 }}>
-                    {schedule.enabled && schedule.nextRunAt
-                      ? `下次自动归档：${formatLocalTime(schedule.nextRunAt)}${schedule.lastDetail ? ` · 上次：${schedule.lastDetail}` : ''}`
-                      : schedule.lastDetail || '开启后将按周期自动触发加密归档，并按 WebDAV 配置自动上传。'}
-                  </p>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                  <Switch
-                    checked={schedDraft.enabled}
-                    onChange={(enabled) => setSchedDraft((prev) => ({ ...prev, enabled }))}
-                    disabled={savingSched}
-                    label="启用定时自动备份"
-                  />
-                  <select
-                    className="select"
-                    style={{ width: 'auto', minWidth: 110 }}
-                    value={schedDraft.intervalHours}
-                    onChange={(e) => setSchedDraft((prev) => ({ ...prev, intervalHours: Number(e.target.value) }))}
-                    disabled={savingSched || !schedDraft.enabled}
-                    aria-label="定时备份周期"
-                  >
-                    <option value={6}>每 6 小时</option>
-                    <option value={12}>每 12 小时</option>
-                    <option value={24}>每天（24h）</option>
-                    <option value={72}>每 3 天</option>
-                    <option value={168}>每周（7天）</option>
-                  </select>
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => void handleSaveSchedule()}
-                    disabled={savingSched || (schedDraft.enabled === schedule.enabled && schedDraft.intervalHours === schedule.intervalHours)}
-                  >
-                    {savingSched ? <Spinner size={13} /> : null}
-                    保存计划
-                  </button>
-                </div>
-              </div>
-            )}
 
             <div className="backup-actions">
               <button
@@ -827,6 +807,62 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
         initialConfig={webdavConfig}
         onChanged={handleWebDAVChanged}
       />
+
+      <Modal
+        open={schedDialogOpen}
+        onClose={() => { if (!savingSched) setSchedDialogOpen(false); }}
+        title="定时自动备份计划"
+        subtitle="按周期自动触发加密归档，并在启用 WebDAV 时自动上传。"
+        icon={<Clock3 size={20} />}
+        closeDisabled={savingSched}
+        footer={
+          <>
+            <button type="button" className="btn btn-secondary" onClick={() => setSchedDialogOpen(false)} disabled={savingSched}>取消</button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => void handleSaveSchedule()}
+              disabled={savingSched}
+            >
+              {savingSched ? <Spinner size={14} /> : null}
+              保存计划
+            </button>
+          </>
+        }
+      >
+        <div className="form-stack">
+          <div className="field" style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: '10px 12px', borderRadius: 10, border: '1px solid var(--line)' }}>
+            <div>
+              <span className="field-label" style={{ marginBottom: 2 }}>启用定时自动备份</span>
+              <span className="field-hint">后台按设定周期自动创建受管加密归档</span>
+            </div>
+            <Switch
+              checked={schedDraft.enabled}
+              onChange={(enabled) => setSchedDraft((prev) => ({ ...prev, enabled }))}
+              disabled={savingSched}
+              label="启用定时自动备份"
+            />
+          </div>
+          <label className="field">
+            <span className="field-label">备份周期</span>
+            <select
+              className="select"
+              value={schedDraft.intervalHours}
+              onChange={(e) => setSchedDraft((prev) => ({ ...prev, intervalHours: Number(e.target.value) }))}
+              disabled={savingSched || !schedDraft.enabled}
+            >
+              <option value={6}>每 6 小时</option>
+              <option value={12}>每 12 小时</option>
+              <option value={24}>每天（24 小时）</option>
+              <option value={72}>每 3 天（72 小时）</option>
+              <option value={168}>每周（7 天）</option>
+            </select>
+            {schedule?.lastDetail && (
+              <span className="field-hint">最近一次执行：{schedule.lastDetail}</span>
+            )}
+          </label>
+        </div>
+      </Modal>
     </section>
   );
 }

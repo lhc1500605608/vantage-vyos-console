@@ -377,9 +377,16 @@ func (s *Service) ListUserSessions(userID int64, currentToken string) ([]ActiveS
 }
 
 // RevokeSessionByID revokes one session belonging to userID by its 16-hex ID prefix.
-func (s *Service) RevokeSessionByID(userID int64, sessionID string) (bool, error) {
+// It refuses to revoke currentToken so interactive users use /api/auth/logout instead.
+func (s *Service) RevokeSessionByID(userID int64, sessionID, currentToken string) (bool, error) {
 	if !isHex16(sessionID) {
 		return false, model.NewAppError(400, "VALIDATION_ERROR", "会话标识无效。")
+	}
+	if len(currentToken) >= 20 {
+		curHash := HashToken(currentToken)
+		if len(curHash) >= 16 && curHash[:16] == sessionID {
+			return false, model.NewAppError(400, "CURRENT_SESSION", "当前设备会话请通过退出登录结束。")
+		}
 	}
 	res, err := s.DB.Exec("DELETE FROM sessions WHERE user_id = ? AND substr(token_hash, 1, 16) = ?", userID, sessionID)
 	if err != nil {

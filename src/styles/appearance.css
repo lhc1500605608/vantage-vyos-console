@@ -1042,11 +1042,20 @@ html[data-panel-glass='true'] .reg-card,
 html[data-panel-glass='true'] .diag-tool-card,
 html[data-panel-glass='true'] .events-unavailable,
 html[data-panel-glass='true'] .account-security-page.identity-account .identity-panel,
-html[data-panel-glass='true'] .account-security-page.identity-account .identity-section {
+html[data-panel-glass='true'] .account-security-page.identity-account .identity-section,
+html[data-panel-glass='true'] .api-keys-panel {
   background: color-mix(in srgb, var(--surface) var(--appearance-panel-opacity, 88%), transparent) !important;
   -webkit-backdrop-filter: blur(var(--appearance-panel-blur, 12px)) saturate(1.12);
   backdrop-filter: blur(var(--appearance-panel-blur, 12px)) saturate(1.12);
   border-color: color-mix(in srgb, var(--line-strong) 72%, transparent) !important;
+}
+
+html[data-panel-glass='true'] .api-keys-panel .ak-usage,
+html[data-panel-glass='true'] .api-keys-panel .ak-empty,
+html[data-panel-glass='true'] .api-keys-panel .ak-create,
+html[data-panel-glass='true'] .api-keys-panel .ak-table-wrap,
+html[data-panel-glass='true'] .api-keys-panel .ak-btn.secondary {
+  background: color-mix(in srgb, var(--surface-soft) var(--appearance-panel-soft-opacity, 72%), transparent) !important;
 }
 
 html[data-panel-glass='true'] .diag-tool-card.is-active {

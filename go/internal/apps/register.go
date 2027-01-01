@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"vantage/internal/auth"
@@ -32,8 +33,11 @@ type Module struct {
 	// Registry is nil when optional container management is disabled.
 	Registry *registry.Client
 
-	srv *httpapi.Server
+	srv              *httpapi.Server
+	activeLogStreams atomic.Int32
 }
+
+const maxConcurrentLogStreams = 8
 
 func (m *Module) audit(r *http.Request, action, target, detail string) {
 	if m.srv != nil {
@@ -390,6 +394,11 @@ func (m *Module) handleContainerLogsStream(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return model.NewAppError(500, "STREAM_UNSUPPORTED", "当前响应通道不支持流式推送。")
 	}
+	if m.activeLogStreams.Add(1) > maxConcurrentLogStreams {
+		m.activeLogStreams.Add(-1)
+		return model.NewAppError(429, "TOO_MANY_STREAMS", "实时日志并发连接数已达上限，请先关闭其他日志窗口。")
+	}
+	defer m.activeLogStreams.Add(-1)
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")

@@ -37,7 +37,7 @@ func (s *Server) sessionList(w http.ResponseWriter, r *http.Request) error {
 func (s *Server) sessionRevoke(w http.ResponseWriter, r *http.Request) error {
 	user := UserFromRequest(r)
 	id := r.PathValue("id")
-	removed, err := s.Auth.RevokeSessionByID(user.ID, id)
+	removed, err := s.Auth.RevokeSessionByID(user.ID, id, sessionTokenFromRequest(r))
 	if err != nil {
 		return err
 	}
