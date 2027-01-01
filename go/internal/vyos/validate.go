@@ -132,7 +132,7 @@ func allowedPath(path []string) bool {
 			if len(path) == 5 && pppoeWriteName(path[2]) && path[3] == "authentication" {
 				return path[4] == "username" || path[4] == "password"
 			}
-			return len(path) == 4 && pppoeWriteName(path[2]) && (path[3] == "description" || path[3] == "mtu" || path[3] == "mru" || path[3] == "disable" || path[3] == "source-interface")
+			return len(path) == 4 && pppoeWriteName(path[2]) && (path[3] == "description" || path[3] == "mtu" || path[3] == "mru" || path[3] == "disable" || path[3] == "source-interface" || path[3] == "default-route-distance")
 		}
 		if len(path) == 4 && path[3] == "description" && interfaceTypes[path[1]] {
 			return true
@@ -145,6 +145,8 @@ func allowedPath(path []string) bool {
 		return allowedDHCPServerPath(path)
 	case "qos":
 		return allowedQoSPath(path)
+	case "load-balancing":
+		return allowedWanLoadBalancingPath(path)
 	}
 	return false
 }
@@ -304,7 +306,15 @@ func validateInterfaceWrite(change Change) error {
 	}
 	if len(path) == 4 {
 		switch path[3] {
-		case "disable":
+		case "default-route-distance":
+		if change.Action != ActionSet {
+			return errors.New("pppoe default-route-distance only permits set")
+		}
+		value, err := strconv.Atoi(change.Value)
+		if err != nil || value < 1 || value > 255 {
+			return errors.New("pppoe default-route-distance must be an integer between 1 and 255")
+		}
+	case "disable":
 			if change.Action == ActionSet && change.Value != "" {
 				return errors.New("interface disable must be a valueless set flag")
 			}
@@ -410,6 +420,14 @@ func validatePPPoeWrite(change Change) error {
 				return errors.New("pppoe mru must be an integer between 576 and 9000")
 			}
 		}
+	case "default-route-distance":
+		if change.Action != ActionSet {
+			return errors.New("pppoe default-route-distance only permits set")
+		}
+		value, err := strconv.Atoi(change.Value)
+		if err != nil || value < 1 || value > 255 {
+			return errors.New("pppoe default-route-distance must be an integer between 1 and 255")
+		}
 	case "disable":
 		if change.Action == ActionSet && change.Value != "" {
 			return errors.New("pppoe disable must be a valueless set flag")
@@ -499,6 +517,11 @@ func ValidateChanges(changes []Change) error {
 		}
 		if change.Path[0] == "nat" && len(change.Path) > 1 && change.Path[1] == "source" {
 			if err := validateHairpinSourceNatWrite(change); err != nil {
+				return fmt.Errorf("change %d: %w", i+1, err)
+			}
+		}
+		if change.Path[0] == "load-balancing" {
+			if err := validateWanLoadBalancingWrite(change); err != nil {
 				return fmt.Errorf("change %d: %w", i+1, err)
 			}
 		}

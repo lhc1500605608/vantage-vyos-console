@@ -1361,7 +1361,26 @@ export type ChangeInput =
   | { type: 'pppoe.session.create'; payload: WanSessionCreateDraft }
   | { type: 'pppoe.session.delete'; payload: { name: string } }
   | { type: 'pppoe.authentication.set'; payload: { name: string; usernameSecret: string; passwordSecret: string } }
-  | { type: 'pppoe.mtu.set'; payload: { name: string; mtu: number; mru: number } };
+  | { type: 'pppoe.mtu.set'; payload: { name: string; mtu: number; mru: number } }
+  | { type: 'pppoe.distance.set'; payload: { name: string; distance: number } }
+  | {
+      type: 'wan.load_balancing.upsert';
+      payload: {
+        mode: 'weighted' | 'failover';
+        inboundInterface: string;
+        stickyInbound: boolean;
+        disableSourceNat: boolean;
+        interfaces: Array<{
+          interface: string;
+          weight: number;
+          nexthop?: string;
+          pingTarget?: string;
+          failureCount?: number;
+          successCount?: number;
+        }>;
+      };
+    }
+  | { type: 'wan.load_balancing.delete'; payload: Record<string, never> };
 
 // ── System / audit trail ────────────────────────────────────────────────────
 

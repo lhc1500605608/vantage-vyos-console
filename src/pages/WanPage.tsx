@@ -636,7 +636,7 @@ function WanSessionEditModal({ session, onClose }: { session: WanSession | null;
   );
 }
 
-function WanSessionCard({ session, onEdit, onDelete, onReplaceAuth, onMtuMru }: { session: WanSession; onEdit?: (session: WanSession) => void; onDelete?: (session: WanSession) => void; onReplaceAuth?: (session: WanSession) => void; onMtuMru?: (session: WanSession) => void }) {
+function WanSessionCard({ session, onEdit, onDistance, onDelete, onReplaceAuth, onMtuMru }: { session: WanSession; onEdit?: (session: WanSession) => void; onDistance?: (session: WanSession) => void; onDelete?: (session: WanSession) => void; onReplaceAuth?: (session: WanSession) => void; onMtuMru?: (session: WanSession) => void }) {
   const health = HEALTH_META[session.health] ?? UNKNOWN_HEALTH;
   const reasons = session.reasons ?? [];
   const configured = [...(session.configuredIPv4 ?? []), ...(session.configuredIPv6 ?? [])];
@@ -673,6 +673,17 @@ function WanSessionCard({ session, onEdit, onDelete, onReplaceAuth, onMtuMru }: 
               title="编辑说明、MTU 与启用状态"
             >
               <Pencil size={13} aria-hidden="true" />编辑
+            </button>
+          )}
+          {onDistance && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm wan-edit-btn"
+              onClick={() => onDistance(session)}
+              aria-label={`调整 ${session.name} 主备优先级`}
+              title="调整默认路由优先级（distance）"
+            >
+              <RadioTower size={13} aria-hidden="true" />优先级
             </button>
           )}
           {onMtuMru && !session.enabled && (
@@ -810,14 +821,295 @@ function WanBalanceRuleCard({ rule }: { rule: WanBalanceRule }) {
   );
 }
 
-function WanLoadBalancingPanel({ lb }: { lb: WanLoadBalancing }) {
+function WanLoadBalancingModal({
+  open,
+  onClose,
+  sessions,
+  existing,
+}: {
+  open: boolean;
+  onClose: () => void;
+  sessions: WanSession[];
+  existing?: WanLoadBalancing | null;
+}) {
+  const changes = useChanges();
+  const toast = useToast();
+  const interfaces = useApi<InterfaceInfo[]>(open ? '/interfaces' : null);
+  const [mode, setMode] = useState<'weighted' | 'failover'>('weighted');
+  const [inboundInterface, setInboundInterface] = useState('br0');
+  const [stickyInbound, setStickyInbound] = useState(true);
+  const [disableSourceNat, setDisableSourceNat] = useState(false);
+  const [rows, setRows] = useState<Array<{ iface: string; enabled: boolean; weight: string; pingTarget: string }>>([]);
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const existingRule = existing?.rules?.[0];
+    setMode(existingRule?.failover ? 'failover' : 'weighted');
+    setInboundInterface(existingRule?.inboundInterface || 'br0');
+    setStickyInbound(existing?.configured ? Boolean(existing.stickyConnectionsInbound) : true);
+    setDisableSourceNat(Boolean(existing?.disableSourceNat));
+    const defaults = ['223.5.5.5', '119.29.29.29', '1.1.1.1', '8.8.8.8'];
+    setRows(
+      sessions.map((s, idx) => {
+        const ruleIface = existingRule?.interfaces?.find((i) => i.interface === s.name);
+        const health = existing?.interfaceHealth?.find((h) => h.interface === s.name);
+        const pingTest = health?.tests?.find((t) => t.type === 'ping');
+        return {
+          iface: s.name,
+          enabled: existingRule ? Boolean(ruleIface) : true,
+          weight: String(ruleIface?.weight ?? 1),
+          pingTarget: pingTest?.target || defaults[idx % defaults.length],
+        };
+      }),
+    );
+    setFormError(null);
+  }, [open, sessions, existing]);
+
+  const lanOptions = (interfaces.data ?? []).filter(
+    (item) => item.name && !item.name.startsWith('pppoe') && item.name !== 'lo' && !item.name.startsWith('dum'),
+  );
+
+  const handleSubmit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (saving) return;
+    const selected = rows.filter((r) => r.enabled);
+    if (selected.length < 2) {
+      setFormError('双拨策略至少需要勾选 2 条出口线路。');
+      return;
+    }
+    if (!inboundInterface.trim()) {
+      setFormError('请选择内网入站接口（例如 br0）。');
+      return;
+    }
+    const payloadIfaces = selected.map((r) => ({
+      interface: r.iface,
+      weight: Math.max(1, Math.min(255, Number(r.weight) || 1)),
+      nexthop: 'dhcp',
+      pingTarget: r.pingTarget.trim() || '223.5.5.5',
+      failureCount: 3,
+      successCount: 2,
+    }));
+    setSaving(true);
+    setFormError(null);
+    try {
+      const change = await changes.stage({
+        type: 'wan.load_balancing.upsert',
+        payload: {
+          mode,
+          inboundInterface: inboundInterface.trim(),
+          stickyInbound,
+          disableSourceNat,
+          interfaces: payloadIfaces,
+        },
+      });
+      toast.info(`“${change.title}”已暂存，请在变更中心核对 Diff 后应用并确认。`, '已加入变更队列');
+      onClose();
+    } catch (err) {
+      setFormError(errorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      onClose={() => { if (!saving) onClose(); }}
+      title="配置双拨负载均衡 / 主备切换"
+      subtitle="基于 VyOS load-balancing wan 生成策略，变更经 commit-confirm 保护。"
+      icon={<Activity size={20} />}
+      closeDisabled={saving}
+      footer={(
+        <>
+          <button type="button" className="btn btn-secondary" onClick={onClose} disabled={saving}>取消</button>
+          <button type="submit" form="wan-lb-form" className="btn btn-primary" disabled={saving}>
+            {saving ? <Spinner size={15} /> : <Activity size={15} />}
+            {saving ? '正在暂存…' : '暂存双拨策略'}
+          </button>
+        </>
+      )}
+    >
+      <form id="wan-lb-form" className="form-stack" noValidate onSubmit={(e) => void handleSubmit(e)}>
+        <div className="form-grid">
+          <label className="field">
+            <span className="field-label">分流模式 <em>*</em></span>
+            <select className="select" value={mode} onChange={(e) => setMode(e.target.value as 'weighted' | 'failover')} disabled={saving}>
+              <option value="weighted">按权重负载均衡（双拨叠加）</option>
+              <option value="failover">主备故障切换（Failover）</option>
+            </select>
+          </label>
+          <label className="field">
+            <span className="field-label">内网入站接口 <em>*</em></span>
+            <select className="select mono" value={inboundInterface} onChange={(e) => setInboundInterface(e.target.value)} disabled={saving}>
+              {lanOptions.length === 0 && <option value="br0">br0</option>}
+              {lanOptions.map((item) => (
+                <option key={item.name} value={item.name}>{item.name}{item.description ? ` · ${item.description}` : ''}</option>
+              ))}
+            </select>
+          </label>
+        </div>
+
+        <div className="field">
+          <span className="field-label">参与双拨的线路与健康探测</span>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {rows.map((row, idx) => (
+              <div
+                key={row.iface}
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'auto 96px 84px 1fr',
+                  alignItems: 'center',
+                  gap: 8,
+                  padding: '8px 10px',
+                  borderRadius: 'var(--radius-control)',
+                  border: '1px solid var(--line)',
+                  background: 'color-mix(in srgb, var(--surface-soft) 55%, transparent)',
+                }}
+              >
+                <Switch
+                  checked={row.enabled}
+                  onChange={(checked) => setRows((prev) => prev.map((r, i) => (i === idx ? { ...r, enabled: checked } : r)))}
+                  disabled={saving}
+                  label={`启用 ${row.iface}`}
+                />
+                <strong className="mono">{row.iface}</strong>
+                <input
+                  className="input mono"
+                  type="number"
+                  min={1}
+                  max={255}
+                  value={row.weight}
+                  onChange={(e) => setRows((prev) => prev.map((r, i) => (i === idx ? { ...r, weight: e.target.value } : r)))}
+                  placeholder="权重"
+                  title="流量权重（1–255）"
+                  disabled={saving || !row.enabled}
+                />
+                <input
+                  className="input mono"
+                  value={row.pingTarget}
+                  onChange={(e) => setRows((prev) => prev.map((r, i) => (i === idx ? { ...r, pingTarget: e.target.value } : r)))}
+                  placeholder="探测 IP，如 223.5.5.5"
+                  title="Ping 健康探测目标 IPv4"
+                  disabled={saving || !row.enabled}
+                />
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 16 }}>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 12.5 }}>
+            <Switch checked={stickyInbound} onChange={setStickyInbound} disabled={saving} label="粘滞会话" />
+            启用粘滞会话（sticky-connections，推荐防掉线）
+          </label>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 12.5 }}>
+            <Switch checked={disableSourceNat} onChange={setDisableSourceNat} disabled={saving} label="禁用自动 SNAT" />
+            禁用自动 SNAT（已有手工 NAT 规则时勾选）
+          </label>
+        </div>
+
+        {formError && <Notice tone="danger" compact>{formError}</Notice>}
+      </form>
+    </Modal>
+  );
+}
+
+function WanDistanceModal({ session, onClose }: { session: WanSession | null; onClose: () => void }) {
+  const changes = useChanges();
+  const toast = useToast();
+  const [distance, setDistance] = useState('10');
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!session) return;
+    setDistance(String(session.defaultRouteDistance ?? 10));
+    setFormError(null);
+  }, [session]);
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!session || saving) return;
+    const val = Number(distance.trim());
+    if (!Number.isInteger(val) || val < 1 || val > 255) {
+      setFormError('默认路由优先级须在 1–255 之间（数值越小越优先）。');
+      return;
+    }
+    setSaving(true);
+    setFormError(null);
+    try {
+      const change = await changes.stage({ type: 'pppoe.distance.set', payload: { name: session.name, distance: val } });
+      toast.info(`“${change.title}”已暂存，请在变更中心应用并确认。`, '已加入变更队列');
+      onClose();
+    } catch (err) {
+      setFormError(errorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={Boolean(session)}
+      onClose={() => { if (!saving) onClose(); }}
+      title={session ? `调整 ${session.name} 主备优先级` : '调整主备优先级'}
+      subtitle="修改 default-route-distance，数值越小越优先作为默认出口。"
+      icon={<RadioTower size={20} />}
+      closeDisabled={saving}
+      footer={(
+        <>
+          <button type="button" className="btn btn-secondary" onClick={onClose} disabled={saving}>取消</button>
+          <button type="submit" form="wan-distance-form" className="btn btn-primary" disabled={saving}>
+            {saving ? <Spinner size={15} /> : <RadioTower size={15} />}
+            暂存优先级
+          </button>
+        </>
+      )}
+    >
+      <form id="wan-distance-form" className="form-stack" onSubmit={(e) => void handleSubmit(e)}>
+        <label className="field">
+          <span className="field-label">默认路由优先级（Distance） <em>*</em></span>
+          <input className="input mono" type="number" min={1} max={255} value={distance} onChange={(e) => setDistance(e.target.value)} disabled={saving} />
+          <span className="field-hint">常用约定：主线路设 10，备用线路设 200。</span>
+        </label>
+        {formError && <Notice tone="danger" compact>{formError}</Notice>}
+      </form>
+    </Modal>
+  );
+}
+
+function WanLoadBalancingPanel({
+  lb,
+  editable,
+  onEdit,
+  onDelete,
+}: {
+  lb: WanLoadBalancing;
+  editable?: boolean;
+  onEdit?: () => void;
+  onDelete?: () => void;
+}) {
   return (
     <section className="card wan-lb" aria-label="WAN 负载均衡">
       <div className="card-head">
         <div>
-          <div className="card-title"><Activity size={16} aria-hidden="true" />WAN 负载均衡与健康策略</div>
+          <div className="card-title"><Activity size={16} aria-hidden="true" />WAN 双拨负载均衡与健康策略</div>
         </div>
-        <Badge tone="info">已配置</Badge>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <Badge tone="info">已配置</Badge>
+          {editable && onEdit && (
+            <button type="button" className="btn btn-secondary btn-sm" onClick={onEdit}>
+              <Pencil size={13} />编辑策略
+            </button>
+          )}
+          {editable && onDelete && (
+            <button type="button" className="btn btn-secondary btn-sm danger-hover" onClick={onDelete}>
+              <Trash2 size={13} />清除策略
+            </button>
+          )}
+        </div>
       </div>
       <div className="card-body wan-lb-body">
         <div className="wan-lb-chips">
@@ -852,11 +1144,15 @@ function WanLoadBalancingPanel({ lb }: { lb: WanLoadBalancing }) {
 export function WanPage() {
   useDocumentTitle('多线接入');
   const { meta, user } = useAuth();
+  const changes = useChanges();
+  const toast = useToast();
   const [editSession, setEditSession] = useState<WanSession | null>(null);
   const [deleteSession, setDeleteSession] = useState<WanSession | null>(null);
   const [authSession, setAuthSession] = useState<WanSession | null>(null);
   const [mtuSession, setMtuSession] = useState<WanSession | null>(null);
+  const [distanceSession, setDistanceSession] = useState<WanSession | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
+  const [lbOpen, setLbOpen] = useState(false);
   // The Go API advertises meta.features and serves /api/wan; the legacy Node server has neither.
   // Gating on the capability avoids issuing a guaranteed 404 on every visit to this page.
   const backendSupportsWan = Boolean(meta?.features);
@@ -881,6 +1177,11 @@ export function WanPage() {
         title="多线接入 · WAN 与 PPPoE"
         actions={backendSupportsWan ? (
           <>
+            {sessions.length >= 2 && data?.mode === 'live' && canWrite(user?.role) && (
+              <button type="button" className="btn btn-secondary" onClick={() => setLbOpen(true)}>
+                <Activity size={15} />{data.loadBalancing?.configured ? '编辑双拨策略' : '配置双拨均衡'}
+              </button>
+            )}
             {sessions.length > 0 && canCreate && (
               <button type="button" className="btn btn-primary" onClick={() => setCreateOpen(true)} disabled={!canWrite(user?.role)}>
                 <Plus size={15} />新建会话
@@ -934,6 +1235,7 @@ export function WanPage() {
                         key={session.name}
                         session={session}
                         onEdit={Boolean(data.capabilities?.sessionSettings) && data.mode === 'live' && canWrite(user?.role) ? setEditSession : undefined}
+                        onDistance={data.mode === 'live' && canWrite(user?.role) ? setDistanceSession : undefined}
                         onDelete={Boolean(data.capabilities?.sessionDelete) && data.mode === 'live' && canWrite(user?.role) ? setDeleteSession : undefined}
                         onReplaceAuth={Boolean(data.capabilities?.sessionSettings) && data.mode === 'live' && user?.role === 'admin' ? setAuthSession : undefined}
                         onMtuMru={Boolean(data.capabilities?.sessionSettings) && data.mode === 'live' && canWrite(user?.role) ? setMtuSession : undefined}
@@ -941,7 +1243,21 @@ export function WanPage() {
                     ))}
                   </section>
                   {versionNeedsAttention && data.versionProfile && <WanVersionPanel profile={data.versionProfile} />}
-                  {data.loadBalancing?.configured && <WanLoadBalancingPanel lb={data.loadBalancing} />}
+                  {data.loadBalancing?.configured && (
+                    <WanLoadBalancingPanel
+                      lb={data.loadBalancing}
+                      editable={data.mode === 'live' && canWrite(user?.role)}
+                      onEdit={() => setLbOpen(true)}
+                      onDelete={async () => {
+                        try {
+                          const change = await changes.stage({ type: 'wan.load_balancing.delete', payload: {} });
+                          toast.info(`“${change.title}”已暂存，请在变更中心应用并确认。`, '已加入变更队列');
+                        } catch (err) {
+                          toast.error(errorMessage(err));
+                        }
+                      }}
+                    />
+                  )}
                 </>
               )}
             </>
@@ -949,6 +1265,8 @@ export function WanPage() {
         </>
       )}
       <WanSessionCreateModal open={createOpen} onClose={() => setCreateOpen(false)} />
+      <WanLoadBalancingModal open={lbOpen} onClose={() => setLbOpen(false)} sessions={sessions} existing={data?.loadBalancing} />
+      <WanDistanceModal session={distanceSession} onClose={() => setDistanceSession(null)} />
       <WanMtuMruModal session={mtuSession} onClose={() => setMtuSession(null)} />
       <WanAuthReplaceModal session={authSession} onClose={() => setAuthSession(null)} />
       <WanSessionDeleteModal session={deleteSession} onClose={() => setDeleteSession(null)} />

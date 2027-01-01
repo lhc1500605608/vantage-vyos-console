@@ -831,6 +831,20 @@ func OperationsForAction(action Action, dialect OperationDialect) ([]VyosOp, err
 			return nil, err
 		}
 		return dnsHostMappingDeleteOps(p), nil
+	case ActPPPoeDistanceSet:
+		var p PPPoeDistanceSetPayload
+		if err := action.Decode(&p); err != nil {
+			return nil, err
+		}
+		return pppoeDistanceSetOps(p), nil
+	case ActWanLoadBalancingUpsert:
+		var p WanLBUpsertPayload
+		if err := action.Decode(&p); err != nil {
+			return nil, err
+		}
+		return wanLoadBalancingUpsertOps(p), nil
+	case ActWanLoadBalancingDelete:
+		return wanLoadBalancingDeleteOps(), nil
 	case ActFirewallRuleSwap:
 		var p FirewallRuleSwapPayload
 		if err := action.Decode(&p); err != nil {
@@ -1261,7 +1275,7 @@ func DiffForAction(action Action, dialect OperationDialect) (string, error) {
 			return "", err
 		}
 		lines = append(lines, "- delete interfaces wireguard "+p.Interface+" peer "+p.Peer.Name)
-	case ActDhcpPoolUpsert, ActDhcpPoolDelete, ActDnsHostMappingUpsert, ActDnsHostMappingDelete, ActFirewallRuleSwap, ActNatPortForwardWizard:
+	case ActDhcpPoolUpsert, ActDhcpPoolDelete, ActDnsHostMappingUpsert, ActDnsHostMappingDelete, ActFirewallRuleSwap, ActNatPortForwardWizard, ActPPPoeDistanceSet, ActWanLoadBalancingUpsert, ActWanLoadBalancingDelete:
 		ops, err := OperationsForAction(action, dialect)
 		if err != nil {
 			return "", err

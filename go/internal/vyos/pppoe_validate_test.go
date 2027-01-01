@@ -41,7 +41,7 @@ func TestValidateChangesRejectsPPPoeSecretsArbitraryPathsAndValues(t *testing.T)
 		{Action: ActionSet, Path: []string{"interfaces", "pppoe", "pppoe1", "authentication"}, Value: "secret"},
 		{Action: ActionSet, Path: []string{"interfaces", "pppoe", "pppoe1", "source-interface"}, Value: "bad interface"},
 		{Action: ActionSet, Path: []string{"interfaces", "pppoe", "pppoe1", "mru"}, Value: "9001"},
-		{Action: ActionSet, Path: []string{"interfaces", "pppoe", "pppoe1", "default-route-distance"}, Value: "10"},
+		{Action: ActionSet, Path: []string{"interfaces", "pppoe", "pppoe1", "default-route-distance"}, Value: "300"},
 		{Action: ActionSet, Path: []string{"interfaces", "pppoe", "pppoe1", "address", "203.0.113.5/32"}},
 
 		{Action: ActionSet, Path: []string{"interfaces", "pppoe", "pppoe1", "description", "extra"}, Value: "主用"},

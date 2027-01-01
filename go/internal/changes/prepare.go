@@ -2487,6 +2487,12 @@ func prepareTypedChange(ctx *PrepareContext, typ string, payload json.RawMessage
 		return prepareFirewallRuleSwap(ctx, payload)
 	case ActNatPortForwardWizard:
 		return prepareNatPortForwardWizard(ctx, payload, now)
+	case ActPPPoeDistanceSet:
+		return preparePPPoeDistanceSet(ctx, payload)
+	case ActWanLoadBalancingUpsert:
+		return prepareWanLoadBalancingUpsert(ctx, payload)
+	case ActWanLoadBalancingDelete:
+		return prepareWanLoadBalancingDelete(ctx, payload)
 
 	default:
 		return nil, Errorf(400, "UNSUPPORTED_CHANGE", "不支持的变更类型：%s", typ)
