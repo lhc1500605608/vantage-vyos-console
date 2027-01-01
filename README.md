@@ -5,12 +5,24 @@
 **面向 VyOS 的现代中文网络运维控制台与配置安全守卫**
 
 [![Release](https://img.shields.io/github/v/release/lhc1500605608/vantage-vyos-console?include_prereleases&style=flat-square&color=1f6feb)](https://github.com/lhc1500605608/vantage-vyos-console/releases)
+[![Stars](https://img.shields.io/github/stars/lhc1500605608/vantage-vyos-console?style=flat-square&logo=github&color=f59e0b)](https://github.com/lhc1500605608/vantage-vyos-console/stargazers)
+[![Forks](https://img.shields.io/github/forks/lhc1500605608/vantage-vyos-console?style=flat-square&logo=git&color=6366f1)](https://github.com/lhc1500605608/vantage-vyos-console/network/members)
+[![Issues](https://img.shields.io/github/issues/lhc1500605608/vantage-vyos-console?style=flat-square&color=F48D73)](https://github.com/lhc1500605608/vantage-vyos-console/issues)
+[![Last Commit](https://img.shields.io/github/last-commit/lhc1500605608/vantage-vyos-console?style=flat-square&color=2ea043)](https://github.com/lhc1500605608/vantage-vyos-console/commits/main)
+[![Visitors](https://api.visitorbadge.io/api/visitors?path=https%3A%2F%2Fgithub.com%2Flhc1500605608%2Fvantage-vyos-console&label=Visitors&countColor=%230e8a16&style=flat-square)](https://github.com/lhc1500605608/vantage-vyos-console)
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red?style=flat-square)](./LICENSE)
+
 [![Go](https://img.shields.io/badge/Go-1.26-00ADD8?style=flat-square&logo=go&logoColor=white)](https://go.dev/)
 [![React](https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=111827)](https://react.dev/)
-[![VyOS](https://img.shields.io/badge/VyOS-2026.x%20%2F%201.5%2B-FF9000?style=flat-square)](https://vyos.io/)
-[![Docker](https://img.shields.io/badge/Docker-GHCR-2496ED?style=flat-square&logo=docker&logoColor=white)](./docker-compose.yml)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![SQLite](https://img.shields.io/badge/SQLite-Embedded-003B57?style=flat-square&logo=sqlite&logoColor=white)](https://www.sqlite.org/)
+[![VyOS](https://img.shields.io/badge/VyOS-2026.x%20%2F%201.5%2B-FF9000?style=flat-square&logo=linux&logoColor=white)](https://vyos.io/)
+[![Podman / Docker](https://img.shields.io/badge/Podman%20%2F%20Docker-Ready-892CA0?style=flat-square&logo=podman&logoColor=white)](./docker-compose.yml)
 [![Memory](https://img.shields.io/badge/RSS-~55%20MiB-2ea043?style=flat-square)](./docs/GO-NATIVE.md)
-[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red?style=flat-square)](./LICENSE)
+
+[![Antigravity](https://img.shields.io/badge/Built%20with-Antigravity-4285F4?style=flat-square&logo=googlegemini&logoColor=white)](https://antigravity.google/)
+[![DeepSeek Harness](https://img.shields.io/badge/Co--built%20with-DeepSeek%20Harness-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://www.deepseek.com/)
+[![Release CI](https://github.com/lhc1500605608/vantage-vyos-console/actions/workflows/release.yml/badge.svg)](https://github.com/lhc1500605608/vantage-vyos-console/actions/workflows/release.yml)
 
 <p>
   <a href="#核心特性">核心特性</a> ·
@@ -184,6 +196,20 @@ VERSION=v0.3.0 ARCH=amd64 sh deploy/build-release.sh
 | [docs/ENCRYPTED-BACKUP.md](docs/ENCRYPTED-BACKUP.md) | 加密配置备份、SQLite 灾备归档、WebDAV 同步与离线恢复指南 |
 | [docs/PHASE2-SECURITY.md](docs/PHASE2-SECURITY.md) / [PHASE3](docs/PHASE3-SECURITY.md) | RBAC、TOTP / Passkeys、Secrets Vault、OIDC 与主密钥轮换安全设计 |
 | [docs/API.md](docs/API.md) | REST API 接口参考 |
+
+---
+
+## Star History
+
+<div align="center">
+  <a href="https://star-history.com/#lhc1500605608/vantage-vyos-console&Date">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=lhc1500605608/vantage-vyos-console&type=Date&theme=dark" />
+      <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=lhc1500605608/vantage-vyos-console&type=Date" />
+      <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=lhc1500605608/vantage-vyos-console&type=Date" width="80%" />
+    </picture>
+  </a>
+</div>
 
 ---
 
