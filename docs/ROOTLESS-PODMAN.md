@@ -79,5 +79,5 @@ Caddy / Nginx（可信反向代理，仅暴露 443）
 
 - 配置 `VANTAGE_DATA_KEY`（至少 32 字节随机值，推荐 64 位 hex）以启用 Compose 定义静态加密；独立 Secrets Vault 与 TOTP MFA 密钥同样依赖该主密钥。密钥放 `/etc/vantage/vantage.env` 并限制权限，不要提交、不要仅和数据库备份放同一位置。
 - POSIX 下 Vantage 自动将数据目录设 `0700`、SQLite/WAL/SHM 设 `0600`。容器引擎数据仍由 Podman 与系统账号权限保护，应分别备份并限制读取。
-- 启用静态加密前已存在的明文页/WAL/备份不会自动擦除；曾保存真实密码的库应轮换旧秘密或重建。详见 [AUDIT-REMEDIATION.md](AUDIT-REMEDIATION.md)。
+- 启用静态加密前已存在的明文页/WAL/备份不会自动擦除；曾保存真实密码的库应轮换旧秘密或重建。
 - 反向代理模板不包含任何真实证书、密钥或密码；systemd 示例不自动安装。部署后先验证：HTTPS/HSTS、Cookie Path/Secure、登录 MFA、写入带 `X-Vantage-Client`、只读角色无越权、容器只监听预期地址、审计无敏感信息。

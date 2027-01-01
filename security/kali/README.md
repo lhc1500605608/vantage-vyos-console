@@ -23,5 +23,3 @@ python3 security/kali/attack-mfa.py    # TOTP/recovery/replay, logout, at-rest, 
 ```
 
 `attack-mfa.py` temporarily enables TOTP for the test admin, consumes one recovery code, tests replay and then disables MFA again. Both scripts write sanitized JSON reports under `/tmp/vantage-kali-target/reports/`. Destroy the temporary data directory, generated env file and running process afterwards. Test credentials are never printed by the scripts and must never be reused in production.
-
-The separate validation summary and scope are in [KALI-SECURITY-EXERCISE.md](../../docs/KALI-SECURITY-EXERCISE.md).
