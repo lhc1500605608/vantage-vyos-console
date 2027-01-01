@@ -440,9 +440,31 @@ export function ThermalScale({
 }
 
 /**
- * Minimal geometric RJ45 / SFP / virtual tunnel port jack technical SVG.
+ * Minimal geometric RJ45 / SFP optical / virtual / tunnel port jack technical SVG.
  */
-export function PortJackSvg({ kind = 'rj45', active = false }: { kind?: 'rj45' | 'tunnel' | 'virtual'; active?: boolean }) {
+export function PortJackSvg({ kind = 'rj45', active = false }: { kind?: 'rj45' | 'sfp' | 'tunnel' | 'virtual'; active?: boolean }) {
+  if (kind === 'sfp') {
+    // Optical SFP / SFP+ transceiver cage with dual LC fiber ports
+    return (
+      <svg viewBox="0 0 28 22" width="26" height="20" className={cx('port-jack-svg', active && 'is-active')} aria-hidden="true">
+        <rect x="1.5" y="2" width="25" height="18" rx="2.5" fill="currentColor" fillOpacity={active ? '0.13' : '0.05'} stroke="currentColor" strokeWidth="1.35" />
+        <rect x="4.5" y="5.5" width="8.5" height="11" rx="1.2" fill="currentColor" fillOpacity={active ? '0.18' : '0.07'} stroke="currentColor" strokeWidth="1.1" />
+        <rect x="15" y="5.5" width="8.5" height="11" rx="1.2" fill="currentColor" fillOpacity={active ? '0.18' : '0.07'} stroke="currentColor" strokeWidth="1.1" />
+        <circle cx="8.75" cy="11" r="1.7" fill="currentColor" fillOpacity={active ? '0.95' : '0.45'} />
+        <circle cx="19.25" cy="11" r="1.7" fill="currentColor" fillOpacity={active ? '0.95' : '0.45'} />
+      </svg>
+    );
+  }
+  if (kind === 'virtual') {
+    // Logical / virtual / loopback interface badge
+    return (
+      <svg viewBox="0 0 28 22" width="26" height="20" className={cx('port-jack-svg', active && 'is-active')} aria-hidden="true">
+        <rect x="2" y="2" width="24" height="18" rx="3" fill="currentColor" fillOpacity={active ? '0.1' : '0.04'} stroke="currentColor" strokeWidth="1.3" strokeDasharray="3 2" />
+        <rect x="9.5" y="6.5" width="9" height="9" rx="2" fill="none" stroke="currentColor" strokeWidth="1.35" />
+        <circle cx="14" cy="11" r="1.8" fill="currentColor" />
+      </svg>
+    );
+  }
   if (kind === 'tunnel') {
     return (
       <svg viewBox="0 0 28 22" width="26" height="20" className={cx('port-jack-svg', active && 'is-active')} aria-hidden="true">

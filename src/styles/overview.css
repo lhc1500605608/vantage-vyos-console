@@ -1558,9 +1558,8 @@
 }
 
 .port-bay-strip {
-  display: flex;
-  align-items: stretch;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(116px, 124px));
   gap: 10px;
 }
 
@@ -1569,12 +1568,14 @@
   flex-direction: column;
   align-items: center;
   gap: 5px;
-  min-width: 82px;
-  padding: 8px 10px;
+  width: 100%;
+  min-width: 0;
+  padding: 9px 10px;
   border-radius: var(--radius-control);
   background: var(--surface);
   border: 1px solid var(--line);
   text-align: center;
+  overflow: hidden;
   transition: border-color 0.16s ease, background-color 0.16s ease, transform 0.14s ease;
 }
 

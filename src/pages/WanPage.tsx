@@ -17,7 +17,7 @@ import { useApi } from '../hooks/useApi';
 import { canWrite, useAuth } from '../context/AuthContext';
 import { useChanges } from '../context/ChangesContext';
 import { useToast } from '../context/ToastContext';
-import { errorMessage } from '../api';
+import { api, errorMessage } from '../api';
 import { useDocumentTitle } from '../components/AppShell';
 import { formatBits, formatBytes, formatCount } from '../lib/format';
 import type { InterfaceInfo, SecretListResult, WanBalanceRule, WanData, WanLoadBalancing, WanRuntime, WanSession, WanSessionCreateDraft, WanSessionEditDraft, WanSummary, WanVersionProfile } from '../../shared/types';
@@ -189,6 +189,9 @@ function WanSessionCreateModal({ open, onClose }: { open: boolean; onClose: () =
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [sourceInterface, setSourceInterface] = useState('');
+  const [credMode, setCredMode] = useState<'direct' | 'vault'>('direct');
+  const [directUsername, setDirectUsername] = useState('');
+  const [directPassword, setDirectPassword] = useState('');
   const [usernameSecret, setUsernameSecret] = useState('');
   const [passwordSecret, setPasswordSecret] = useState('');
   const [mtuText, setMtuText] = useState('');
@@ -201,6 +204,9 @@ function WanSessionCreateModal({ open, onClose }: { open: boolean; onClose: () =
     setName('');
     setDescription('');
     setSourceInterface('');
+    setCredMode('direct');
+    setDirectUsername('');
+    setDirectPassword('');
     setUsernameSecret('');
     setPasswordSecret('');
     setMtuText('');
@@ -211,6 +217,21 @@ function WanSessionCreateModal({ open, onClose }: { open: boolean; onClose: () =
   const sourceOptions = (interfaces.data ?? []).filter((item) => item.name && !item.name.startsWith('pppoe'));
   const secretOptions = secrets.data?.secrets ?? [];
   const vaultAvailable = Boolean(secrets.data?.available);
+
+  const upsertVaultSecret = async (secretName: string, secretValue: string, note: string) => {
+    const exists = secretOptions.some((s) => s.name === secretName);
+    if (exists) {
+      await api(`/admin/secrets/${encodeURIComponent(secretName)}`, {
+        method: 'PUT',
+        body: { value: secretValue, description: note },
+      });
+    } else {
+      await api('/admin/secrets', {
+        method: 'POST',
+        body: { name: secretName, value: secretValue, description: note },
+      });
+    }
+  };
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
@@ -224,14 +245,25 @@ function WanSessionCreateModal({ open, onClose }: { open: boolean; onClose: () =
       setFormError('请选择非 PPPoE 的源接口。');
       return;
     }
-    const secretPattern = /^[a-z][a-z0-9_]{1,63}$/;
-    if (!secretPattern.test(usernameSecret) || !secretPattern.test(passwordSecret)) {
-      setFormError('请选择用户名和密码的 Vault 密钥。');
-      return;
-    }
-    if (usernameSecret === passwordSecret) {
-      setFormError('用户名与密码须使用不同密钥。');
-      return;
+    let resolvedUserSecret = usernameSecret;
+    let resolvedPassSecret = passwordSecret;
+    if (credMode === 'direct') {
+      if (!directUsername.trim() || !directPassword) {
+        setFormError('请填写宽带拨号用户名和密码。');
+        return;
+      }
+      resolvedUserSecret = `${normalizedName}_user`;
+      resolvedPassSecret = `${normalizedName}_pass`;
+    } else {
+      const secretPattern = /^[a-z][a-z0-9_]{1,63}$/;
+      if (!secretPattern.test(usernameSecret) || !secretPattern.test(passwordSecret)) {
+        setFormError('请选择用户名和密码的 Vault 密钥。');
+        return;
+      }
+      if (usernameSecret === passwordSecret) {
+        setFormError('用户名与密码须使用不同密钥。');
+        return;
+      }
     }
     const parseOptional = (raw: string): number | null | 'invalid' => {
       const value = raw.trim();
@@ -251,12 +283,22 @@ function WanSessionCreateModal({ open, onClose }: { open: boolean; onClose: () =
       setFormError('MRU 不得大于 MTU。');
       return;
     }
-    const payload: WanSessionCreateDraft = { name: normalizedName, description: description.trim(), sourceInterface, usernameSecret, passwordSecret };
-    if (mtu !== null) payload.mtu = mtu;
-    if (mru !== null) payload.mru = mru;
     setSaving(true);
     setFormError(null);
     try {
+      if (credMode === 'direct') {
+        await upsertVaultSecret(resolvedUserSecret, directUsername.trim(), `${normalizedName} PPPoE 用户名`);
+        await upsertVaultSecret(resolvedPassSecret, directPassword, `${normalizedName} PPPoE 密码`);
+      }
+      const payload: WanSessionCreateDraft = {
+        name: normalizedName,
+        description: description.trim(),
+        sourceInterface,
+        usernameSecret: resolvedUserSecret,
+        passwordSecret: resolvedPassSecret,
+      };
+      if (mtu !== null) payload.mtu = mtu;
+      if (mru !== null) payload.mru = mru;
       const change = await changes.stage({ type: 'pppoe.session.create', payload });
       toast.info(`“${change.title}”已暂存为禁用会话，请在变更中心应用并确认。`, '已加入变更队列');
       onClose();
@@ -272,13 +314,18 @@ function WanSessionCreateModal({ open, onClose }: { open: boolean; onClose: () =
       open={open}
       onClose={() => { if (!saving) onClose(); }}
       title="新建 PPPoE 会话（禁用状态）"
-      subtitle="仅管理员可用；只保存 Vault 密钥引用，不接收明文凭据。"
+      subtitle="拨号凭据自动加密托管于本地密钥库，不在配置变更或审计中留存明文。"
       icon={<Plus size={20} />}
       closeDisabled={saving}
       footer={(
         <>
           <button type="button" className="btn btn-secondary" onClick={onClose} disabled={saving}>取消</button>
-          <button type="submit" form="wan-create-session-form" className="btn btn-primary" disabled={saving || !vaultAvailable || secretOptions.length < 2}>
+          <button
+            type="submit"
+            form="wan-create-session-form"
+            className="btn btn-primary"
+            disabled={saving || !vaultAvailable || (credMode === 'vault' && secretOptions.length < 2)}
+          >
             {saving ? <Spinner size={15} /> : <Plus size={15} />}
             {saving ? '正在暂存…' : '暂存禁用会话'}
           </button>
@@ -286,9 +333,8 @@ function WanSessionCreateModal({ open, onClose }: { open: boolean; onClose: () =
       )}
     >
       <form id="wan-create-session-form" className="form-stack wan-edit-form" noValidate onSubmit={(event) => void handleSubmit(event)}>
-        {secrets.error && <Notice tone="danger" compact>读取 Vault 密钥列表失败：{secrets.error}</Notice>}
-        {!secrets.loading && secrets.data && !vaultAvailable && <Notice tone="warning" compact>Vault 当前不可用，无法创建会话。</Notice>}
-        {!secrets.loading && vaultAvailable && secretOptions.length < 2 && <Notice tone="warning" compact>密钥库至少需要两项密钥（用户名、密码各一项）。</Notice>}
+        {secrets.error && <Notice tone="danger" compact>读取密钥库状态失败：{secrets.error}</Notice>}
+        {!secrets.loading && secrets.data && !vaultAvailable && <Notice tone="warning" compact>密钥库当前不可用（请先配置 VANTAGE_DATA_KEY）。</Notice>}
         <div className="form-grid form-grid-3">
           <label className="field">
             <span className="field-label">会话接口 <em>*</em></span>
@@ -309,24 +355,66 @@ function WanSessionCreateModal({ open, onClose }: { open: boolean; onClose: () =
             <span className="field-hint">最多 60 个字符。</span>
           </label>
         </div>
-        <div className="form-grid">
-          <label className="field">
-            <span className="field-label"><KeyRound size={13} aria-hidden="true" /> 用户名 Vault 密钥 <em>*</em></span>
-            <select className="select mono" value={usernameSecret} onChange={(event) => setUsernameSecret(event.target.value)} disabled={saving || !vaultAvailable}>
-              <option value="">请选择密钥引用</option>
-              {secretOptions.map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}
-            </select>
-            <span className="field-hint">保存密钥名称，不保存用户名值。</span>
-          </label>
-          <label className="field">
-            <span className="field-label"><KeyRound size={13} aria-hidden="true" /> 密码 Vault 密钥 <em>*</em></span>
-            <select className="select mono" value={passwordSecret} onChange={(event) => setPasswordSecret(event.target.value)} disabled={saving || !vaultAvailable}>
-              <option value="">请选择密钥引用</option>
-              {secretOptions.map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}
-            </select>
-            <span className="field-hint">须与用户名密钥不同。</span>
-          </label>
+
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+          <span className="field-label" style={{ margin: 0 }}>拨号凭据</span>
+          <button
+            type="button"
+            className="btn btn-ghost btn-xs"
+            onClick={() => setCredMode((m) => (m === 'direct' ? 'vault' : 'direct'))}
+            disabled={saving}
+          >
+            <KeyRound size={12} />
+            {credMode === 'direct' ? '改为从密钥库选择' : '改为直接输入账密'}
+          </button>
         </div>
+
+        {credMode === 'direct' ? (
+          <div className="form-grid">
+            <label className="field">
+              <span className="field-label">宽带账号 <em>*</em></span>
+              <input
+                className="input mono"
+                value={directUsername}
+                onChange={(event) => setDirectUsername(event.target.value)}
+                placeholder="输入运营商 PPPoE 账号"
+                autoComplete="off"
+                spellCheck={false}
+                disabled={saving || !vaultAvailable}
+              />
+            </label>
+            <label className="field">
+              <span className="field-label">宽带密码 <em>*</em></span>
+              <input
+                className="input mono"
+                type="password"
+                value={directPassword}
+                onChange={(event) => setDirectPassword(event.target.value)}
+                placeholder="输入 PPPoE 密码"
+                autoComplete="new-password"
+                disabled={saving || !vaultAvailable}
+              />
+            </label>
+          </div>
+        ) : (
+          <div className="form-grid">
+            <label className="field">
+              <span className="field-label"><KeyRound size={13} aria-hidden="true" /> 用户名密钥 <em>*</em></span>
+              <select className="select mono" value={usernameSecret} onChange={(event) => setUsernameSecret(event.target.value)} disabled={saving || !vaultAvailable}>
+                <option value="">请选择密钥引用</option>
+                {secretOptions.map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}
+              </select>
+            </label>
+            <label className="field">
+              <span className="field-label"><KeyRound size={13} aria-hidden="true" /> 密码密钥 <em>*</em></span>
+              <select className="select mono" value={passwordSecret} onChange={(event) => setPasswordSecret(event.target.value)} disabled={saving || !vaultAvailable}>
+                <option value="">请选择密钥引用</option>
+                {secretOptions.map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}
+              </select>
+            </label>
+          </div>
+        )}
+
         <div className="form-grid">
           <label className="field">
             <span className="field-label">MTU <em>可选</em></span>

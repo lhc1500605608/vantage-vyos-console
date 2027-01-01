@@ -4,7 +4,6 @@ import {
   CheckCircle2,
   Copy,
   Download,
-  ExternalLink,
   RefreshCw,
   ShieldCheck,
   Upload,
@@ -229,7 +228,7 @@ export function SystemUpgradeCard({ refreshToken }: { refreshToken: number }) {
         <div className="backup-head-actions">
           <button
             type="button"
-            className="btn btn-sm"
+            className="btn btn-secondary btn-sm"
             onClick={() => void load(true)}
             disabled={checking || Boolean(reconnecting)}
           >
@@ -239,7 +238,7 @@ export function SystemUpgradeCard({ refreshToken }: { refreshToken: number }) {
           {status?.canSelfUpgrade && (
             <button
               type="button"
-              className="btn btn-sm"
+              className="btn btn-secondary btn-sm"
               onClick={() => setUploadModalOpen(true)}
               disabled={Boolean(reconnecting)}
             >
@@ -250,7 +249,7 @@ export function SystemUpgradeCard({ refreshToken }: { refreshToken: number }) {
           {canOnlineClick && status?.latest && (
             <button
               type="button"
-              className="btn btn-sm btn-primary"
+              className="btn btn-primary btn-sm"
               onClick={() => setConfirmOnlineOpen(true)}
               disabled={submitting || Boolean(reconnecting)}
             >
@@ -280,69 +279,53 @@ export function SystemUpgradeCard({ refreshToken }: { refreshToken: number }) {
         )}
 
         {status && (
-          <dl className="backup-facts">
-            <div>
-              <dt>当前版本</dt>
-              <dd className="mono">{status.current.version}</dd>
-              <dd className="backup-fact-note mono">
-                {status.current.commit !== 'unknown' ? status.current.commit : status.current.goVersion} · {status.current.os}/{status.current.arch}
-              </dd>
-            </div>
-            <div>
-              <dt>最新版本</dt>
-              {status.latest ? (
-                <>
-                  <dd className="mono">{status.latest.tag}</dd>
-                  <dd className="backup-fact-note">
-                    {status.updateAvailable
-                      ? `升级包 ${formatMB(status.latest.assetSize)} · ${status.latest.sha256Available ? '含 SHA-256 校验' : '缺少校验和'}`
-                      : '当前已是最新版本'}
-                  </dd>
-                </>
-              ) : (
-                <>
-                  <dd>未获取到 Release</dd>
-                  <dd className="backup-fact-note">{status.checkError || '可点击右上角检查更新或使用离线包'}</dd>
-                </>
-              )}
-            </div>
-            <div>
-              <dt>发布渠道</dt>
-              <dd className="mono">
-                <a
-                  href={`https://github.com/${status.repo}/releases`}
-                  target="_blank"
-                  rel="noreferrer"
-                  style={{ color: 'inherit', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 4 }}
-                >
-                  {status.repo}
-                  <ExternalLink size={12} />
-                </a>
-              </dd>
-              <dd className="backup-fact-note">
-                {status.canSelfUpgrade ? '经 guardd 校验后原子替换并留存回滚快照' : '由外部容器编排或 CLI 管理'}
-              </dd>
-            </div>
-            <div>
-              <dt>{status.deploymentMode === 'docker' ? 'Docker 升级命令' : '命令行升级 / 回滚'}</dt>
-              <dd style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                <code className="mono" style={{ fontSize: 10.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
+          <>
+            <dl className="backup-facts" style={{ gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' }}>
+              <div>
+                <dt>当前版本</dt>
+                <dd className="mono">{status.current.version}</dd>
+                <dd className="backup-fact-note mono">
+                  {status.current.commit !== 'unknown' ? status.current.commit : status.current.goVersion} · {status.current.os}/{status.current.arch}
+                </dd>
+              </div>
+              <div>
+                <dt>最新版本</dt>
+                {status.latest ? (
+                  <>
+                    <dd className="mono">{status.latest.tag}</dd>
+                    <dd className="backup-fact-note">
+                      {status.updateAvailable
+                        ? `升级包 ${formatMB(status.latest.assetSize)} · ${status.latest.sha256Available ? '含 SHA-256 校验' : '缺少校验和'}`
+                        : '当前已是最新版本'}
+                    </dd>
+                  </>
+                ) : (
+                  <>
+                    <dd>未获取到 Release</dd>
+                    <dd className="backup-fact-note">{status.checkError || '可点击右上角检查更新或使用离线包'}</dd>
+                  </>
+                )}
+              </div>
+            </dl>
+            <div className="backup-last-op" style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: 1 }}>
+                <span className="backup-last-op-kind" style={{ whiteSpace: 'nowrap' }}>
+                  {status.deploymentMode === 'docker' ? 'Docker 升级命令' : '命令行升级 / 回滚'}
+                </span>
+                <code className="mono" style={{ fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {status.deploymentMode === 'docker' ? status.dockerUpgradeCmd : status.cliUpgradeCmd}
                 </code>
-                <button
-                  type="button"
-                  className="btn btn-xs"
-                  onClick={() => void copyCommand((status.deploymentMode === 'docker' ? status.dockerUpgradeCmd : status.cliUpgradeCmd) || '')}
-                  title="复制命令"
-                >
-                  <Copy size={12} />
-                </button>
-              </dd>
-              <dd className="backup-fact-note">
-                {status.deploymentMode === 'docker' ? '在宿主机 compose 目录执行' : '异常时可执行 vantage-deploy.sh rollback'}
-              </dd>
+              </div>
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                onClick={() => void copyCommand((status.deploymentMode === 'docker' ? status.dockerUpgradeCmd : status.cliUpgradeCmd) || '')}
+                title="复制命令"
+              >
+                <Copy size={12} /> 复制
+              </button>
             </div>
-          </dl>
+          </>
         )}
 
         {status?.updateAvailable && status.latest?.notes && (

@@ -640,7 +640,7 @@ export function DhcpPage() {
             </div>
           </div>
 
-          <section className="card dns-card">
+          <section className="card dns-card" style={{ marginBottom: 16 }}>
             <div className="card-head">
               <div>
                 <div className="card-title"><Globe2 size={16} />静态 DNS 主机映射</div>

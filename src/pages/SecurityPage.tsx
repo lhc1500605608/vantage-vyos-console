@@ -104,9 +104,14 @@ const ADVICE: Record<string, string[]> = {
   data_exfil: ['与数据所有者确认上传是否经授权、目标存储是否合规。', '必要时隔离终端，保留会话与日志用于取证。', '评估外发数据量、时段与目标地域，判断是否启动应急预案。'],
 };
 
-function isExternalIp(ip: string | null): ip is string {
+function isValidIpv4ForBlock(ip: string | null): ip is string {
   if (!ip || !/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) return false;
-  return !/^(10\.|127\.|0\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|224\.|239\.|255\.)/.test(ip);
+  return !/^(127\.|0\.|224\.|239\.|255\.)/.test(ip);
+}
+
+function isExternalIp(ip: string | null): ip is string {
+  if (!isValidIpv4ForBlock(ip)) return false;
+  return !/^(10\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip);
 }
 
 function severityTone(severity: SecuritySeverity): string {
@@ -535,7 +540,7 @@ export function SecurityPage() {
                     隔离关联终端
                   </button>
                 )}
-                {isExternalIp(selectedEvent.sourceIp) && (
+                {isValidIpv4ForBlock(selectedEvent.sourceIp) ? (
                   <button
                     type="button"
                     className="btn btn-danger"
@@ -544,7 +549,20 @@ export function SecurityPage() {
                     title={blockedIps.has(selectedEvent.sourceIp) ? '该来源已在封禁列表中' : undefined}
                   >
                     {actionBusy === `${selectedEvent.id}-source` ? <Spinner size={15} /> : blockedIps.has(selectedEvent.sourceIp) ? <ShieldCheck size={15} /> : <ShieldBan size={15} />}
-                    {blockedIps.has(selectedEvent.sourceIp) ? '来源已封禁' : '封禁攻击源'}
+                    {blockedIps.has(selectedEvent.sourceIp) ? '来源已封禁' : '快速封禁来源'}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => {
+                      const targetUrl = selectedEvent.sourceIp?.includes(':') ? '/firewall?family=ipv6' : '/firewall';
+                      closeEvent();
+                      navigate(targetUrl);
+                    }}
+                  >
+                    <ShieldAlert size={15} />
+                    查看防火墙策略
                   </button>
                 )}
                 {isExternalIp(selectedEvent.targetIp) && !blockedIps.has(selectedEvent.targetIp) && (

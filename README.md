@@ -7,7 +7,6 @@
 [![Release](https://img.shields.io/github/v/release/lhc1500605608/vantage-vyos-console?include_prereleases&style=flat&color=1f6feb)](https://github.com/lhc1500605608/vantage-vyos-console/releases)
 [![Stars](https://img.shields.io/github/stars/lhc1500605608/vantage-vyos-console?style=flat&logo=github&color=f59e0b)](https://github.com/lhc1500605608/vantage-vyos-console/stargazers)
 [![Last Commit](https://img.shields.io/github/last-commit/lhc1500605608/vantage-vyos-console?style=flat&color=2ea043)](https://github.com/lhc1500605608/vantage-vyos-console/commits/main)
-[![Release CI](https://github.com/lhc1500605608/vantage-vyos-console/actions/workflows/release.yml/badge.svg)](https://github.com/lhc1500605608/vantage-vyos-console/actions/workflows/release.yml)
 [![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red?style=flat)](./LICENSE)
 
 [![Go](https://img.shields.io/badge/Go-1.26-00ADD8?style=flat&logo=go&logoColor=white)](https://go.dev/)

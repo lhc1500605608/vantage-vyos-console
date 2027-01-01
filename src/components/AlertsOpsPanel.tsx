@@ -953,80 +953,53 @@ export function AlertsOpsPanel({
                 )}
               </section>
 
-              <section className="alerts-panel alerts-signal-panel" aria-label="guardd 状态与变更告警信号">
+              <section className="alerts-panel alerts-signal-panel" aria-label="守卫服务状态">
                 <div className="alerts-panel-head">
-                  <h4><ShieldAlert size={14} aria-hidden="true" />guardd 状态与变更信号</h4>
+                  <h4><ShieldAlert size={14} aria-hidden="true" />守卫服务状态</h4>
+                  <Badge tone={guarddInfo?.live ? 'success' : 'danger'} dot>
+                    {guarddInfo?.live ? '在线' : '离线'}
+                  </Badge>
                 </div>
-                <div className="alerts-guardd-head">
-                  <Badge tone={guarddInfo?.tone ?? 'neutral'} dot>{guarddInfo?.badge ?? 'guardd 状态未知'}</Badge>
-                  {status.signals.guarddSource && (
-                    <code className="mono alerts-guardd-source" title="guardd_direct = 直连查询；database_fallback = 变更与审计记录">{status.signals.guarddSource}</code>
-                  )}
-                </div>
-                <p className="alerts-guardd-detail">{guarddInfo?.detail}</p>
 
-                {(status.signals.lastGuardCheckAt !== undefined || status.signals.lastGuardSuccessAt !== undefined) && (
+                {status.signals.lastGuardSuccessAt !== undefined && (
                   <div className="alerts-guardd-times">
-                    <span>最近采样尝试 <strong className="mono">{timeOrDash(status.signals.lastGuardCheckAt)}</strong></span>
-                    <span>最近成功观测 <strong className="mono">{timeOrDash(status.signals.lastGuardSuccessAt)}</strong></span>
+                    <span>最近心跳 <strong className="mono">{timeOrDash(status.signals.lastGuardSuccessAt)}</strong></span>
                   </div>
                 )}
 
                 {observedState ? (
                   <div className="alerts-guard-state" data-guardd-live={guarddInfo?.live ? 'true' : 'false'}>
                     <div className="alerts-guard-state-head">
-                      <span>{guarddInfo?.live ? 'guardd 当前事务状态（直连只读）' : '最近一次观测（非实时）'}</span>
+                      <span>最近配置事务</span>
                       <Badge tone={guardStateTone(observedState.state)} dot>
-                        <span className="mono">{observedState.state || '未知状态'}</span>
+                        <span>
+                          {observedState.state === 'COMMITTED' ? '已确认'
+                            : observedState.state === 'IDLE' ? '空闲'
+                            : observedState.state === 'PENDING_CONFIRM' ? '待确认'
+                            : observedState.state === 'ROLLED_BACK' ? '已回滚'
+                            : observedState.state === 'RESCUE_HOLD' ? '救援保持'
+                            : (observedState.state || '未知')}
+                        </span>
                       </Badge>
                     </div>
                     <dl className="alerts-guard-fields">
-                      <div><dt>活动事务</dt><dd>{observedState.active ? <Badge tone="warning">active</Badge> : <span>无活动事务</span>}</dd></div>
-                      <div><dt>事务 ID</dt><dd className="mono">{observedState.txId || '—'}</dd></div>
+                      <div><dt>活动事务</dt><dd>{observedState.active ? <Badge tone="warning">进行中</Badge> : <span>无活动事务</span>}</dd></div>
                       <div><dt>发起来源</dt><dd className="mono">{observedState.origin || '—'}</dd></div>
-                      <div><dt>重试次数</dt><dd className="mono">{observedState.retries}</dd></div>
-                      <div><dt>观测时间</dt><dd className="mono">{timeOrDash(observedState.observedAt)}</dd></div>
-                      {observedState.confirmMinutes > 0 && <div><dt>确认窗口</dt><dd className="mono">{observedState.confirmMinutes} 分钟</dd></div>}
-                      {observedState.remainingSeconds > 0 && <div><dt>剩余确认时间</dt><dd className="mono">{observedState.remainingSeconds} 秒</dd></div>}
-                      {observedState.deadline !== null && observedState.deadline !== undefined && <div><dt>截止时间</dt><dd className="mono">{formatDateTime(observedState.deadline, true)}</dd></div>}
-                      {observedState.createdAt !== null && observedState.createdAt !== undefined && <div><dt>创建时间</dt><dd className="mono">{formatDateTime(observedState.createdAt, true)}</dd></div>}
-                      {observedState.appliedAt !== null && observedState.appliedAt !== undefined && <div><dt>应用时间</dt><dd className="mono">{formatDateTime(observedState.appliedAt, true)}</dd></div>}
+                      <div><dt>确认窗口</dt><dd className="mono">{observedState.confirmMinutes > 0 ? `${observedState.confirmMinutes} 分钟` : '—'}</dd></div>
+                      <div><dt>更新时间</dt><dd className="mono">{timeOrDash(observedState.appliedAt ?? observedState.observedAt)}</dd></div>
                     </dl>
                     {observedState.operationSummary && (
                       <p className="alerts-guard-line"><span>操作摘要</span>{observedState.operationSummary}</p>
                     )}
-                    {observedState.reason && (
-                      <p className="alerts-guard-line"><span>原因</span>{observedState.reason}</p>
-                    )}
                     {observedState.error && (
-                      <p className="alerts-guard-line is-error"><span>错误</span>{observedState.error}</p>
-                    )}
-                    {!guarddInfo?.live && (
-                      <p className="alerts-guard-stale">
-                        无法直连 guardd，以上为最近一次观测（{timeOrDash(observedState.observedAt)}），并非当前状态。
-                      </p>
+                      <p className="alerts-guard-line is-error"><span>异常</span>{observedState.error}</p>
                     )}
                   </div>
                 ) : (
                   <p className="alerts-guard-nostate">
-                    {guarddInfo?.live ? 'guardd 直连正常，暂无事务状态。' : '暂无 guardd 事务状态。'}
+                    {guarddInfo?.live ? '守卫服务运行正常，当前无待确认事务。' : '守卫服务当前离线。'}
                   </p>
                 )}
-
-                <p className="alerts-signal-note">
-                  {status.signals.note || '变更告警来自变更记录与审计日志，只读。'}
-                </p>
-                <div className="alerts-signal-sources">
-                  <span>{guarddInfo?.live ? '通知来源（guardd 直连 + 变更记录）' : '通知来源（变更记录）'}</span>
-                  {status.signals.sources.length === 0 ? (
-                    <em>未提供</em>
-                  ) : (
-                    status.signals.sources.map((source) => <code key={source} className="mono">{source}</code>)
-                  )}
-                </div>
-                <p className="alerts-signal-foot">
-                  本卡片只读展示配置、条件与投递结果，不修改 guardd 或设备。guardd 回到 IDLE 时不发送恢复告警。
-                </p>
               </section>
             </div>
 

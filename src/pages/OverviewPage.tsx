@@ -57,20 +57,33 @@ const LIVE_SAMPLE_STORAGE_KEY = 'vantage-live-iface-series-v1';
 const MAX_LIVE_SAMPLES = 60;
 const IFACE_PALETTE = ['var(--accent)', 'var(--blue)', 'var(--amber)', 'var(--lime)', 'var(--orange)', 'var(--violet)'];
 
+function portJackKind(iface: InterfaceInfo): 'rj45' | 'sfp' | 'tunnel' | 'virtual' {
+  const n = iface.name.toLowerCase();
+  const d = (iface.description || '').toLowerCase();
+  if (iface.type === 'wireguard' || iface.type === 'tunnel' || iface.type === 'pppoe') return 'tunnel';
+  if (iface.type === 'loopback' || iface.type === 'bridge' || iface.type === 'vlan' || n === 'lo' || n.startsWith('dum') || n.startsWith('pim')) return 'virtual';
+  if ((typeof iface.speedMbps === 'number' && iface.speedMbps >= 10000) || /sfp|fiber|optical|qsfp|光口/.test(n) || /sfp|fiber|optical|qsfp|光口/.test(d)) return 'sfp';
+  return 'rj45';
+}
+
 function portSpeedTag(iface: InterfaceInfo): string {
+  const n = iface.name.toLowerCase();
   if (iface.type === 'wireguard') return 'WG';
   if (iface.type === 'pppoe') return 'PPPoE';
   if (iface.type === 'bridge') return 'BR';
   if (iface.type === 'vlan') return 'VLAN';
-  if (iface.type === 'loopback') return 'LO';
-  if (iface.type === 'tunnel') return 'TUN';
+  if (iface.type === 'loopback' || n === 'lo') return 'LO';
+  if (n.startsWith('dum')) return 'DUM';
+  if (iface.type === 'tunnel' || n.startsWith('pim')) return 'TUN';
+  const kind = portJackKind(iface);
   const speed = iface.speedMbps;
   if (typeof speed === 'number' && Number.isFinite(speed) && speed > 0) {
-    if (speed >= 10000) return `${Math.round(speed / 1000)}G`;
-    if (speed >= 1000) return speed % 1000 === 0 ? `${speed / 1000}G` : `${(speed / 1000).toFixed(1)}G`;
-    return `${speed}M`;
+    const label = speed >= 10000 ? `${Math.round(speed / 1000)}G`
+      : speed >= 1000 ? (speed % 1000 === 0 ? `${speed / 1000}G` : `${(speed / 1000).toFixed(1)}G`)
+      : `${speed}M`;
+    return kind === 'sfp' ? `SFP ${label}` : label;
   }
-  return 'ETH';
+  return kind === 'sfp' ? 'SFP' : 'ETH';
 }
 
 function readStoredLiveSeries(): TrafficPoint[] {
@@ -895,7 +908,7 @@ export function OverviewPage() {
             {bayInterfaces.map((iface) => {
               const isUp = iface.adminUp && iface.operStatus === 'up';
               const isDown = !iface.adminUp || iface.operStatus === 'down';
-              const jackKind = iface.type === 'wireguard' || iface.type === 'tunnel' ? 'tunnel' : 'rj45';
+              const jackKind = portJackKind(iface);
               const rateVal = (isFiniteNumber(iface.rxBps) ? iface.rxBps : 0) + (isFiniteNumber(iface.txBps) ? iface.txBps : 0);
               return (
                 <button

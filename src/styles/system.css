@@ -194,10 +194,11 @@
 }
 
 .system-log-card .table-wrap {
-  margin: 0 20px 16px;
+  width: auto;
+  margin: 14px 20px 16px;
   border: 1px solid var(--line);
   border-radius: var(--radius-control);
-  overflow: hidden;
+  overflow-x: auto;
 }
 
 @media (max-width: 760px) {
