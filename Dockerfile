@@ -26,6 +26,7 @@ RUN CGO_ENABLED=0 go build -trimpath \
 
 # ── Stage 3: Minimal non-root runtime image ─────────────────────────────────
 FROM alpine:3.21
+LABEL org.opencontainers.image.licenses="LicenseRef-MITNC-1.1"
 RUN apk add --no-cache ca-certificates tzdata iputils traceroute bind-tools wget \
  && addgroup -g 999 -S vantage \
  && adduser -u 999 -S -G vantage -h /data -s /sbin/nologin vantage \

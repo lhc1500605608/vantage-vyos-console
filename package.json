@@ -1,7 +1,7 @@
 {
   "name": "vantage-vyos-console",
   "version": "0.3.0",
-  "license": "LicenseRef-MIT-NC",
+  "license": "SEE LICENSE IN LICENSE",
   "private": true,
   "description": "Vantage — a security-focused operations console for VyOS",
   "engines": {

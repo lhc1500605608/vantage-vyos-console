@@ -10,7 +10,7 @@
 [![VyOS](https://img.shields.io/badge/VyOS-2026.x%20%2F%201.5%2B-FF9000?style=flat-square)](https://vyos.io/)
 [![Docker](https://img.shields.io/badge/Docker-GHCR-2496ED?style=flat-square&logo=docker&logoColor=white)](./docker-compose.yml)
 [![Memory](https://img.shields.io/badge/RSS-~55%20MiB-2ea043?style=flat-square)](./docs/GO-NATIVE.md)
-[![License: MIT-NC](https://img.shields.io/badge/License-MIT--NC-e05d44?style=flat-square)](./LICENSE)
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red?style=flat-square)](./LICENSE)
 
 <p>
   <a href="#核心特性">核心特性</a> ·
@@ -189,7 +189,7 @@ VERSION=v0.3.0 ARCH=amd64 sh deploy/build-release.sh
 
 ## 许可证
 
-本项目采用 **MIT Non-Commercial License (MIT-NC)** 开源许可协议，详情请参阅 [LICENSE](./LICENSE)。
+本项目采用 **[MIT + No Capture License (MITNC-1.1)](https://github.com/the-shop/mitnc)**（`SPDX-License-Identifier: LicenseRef-MITNC-1.1`，源码可用协议），完整条款请参阅 [LICENSE](./LICENSE)。
 
-- 允许个人学习、家庭实验室（HomeLab）、科研教学与非营利内部使用、修改及分发；
-- 未经版权方书面授权，禁止用于任何商业用途（包括但不限于商业售卖、付费 SaaS 托管、商业硬件/固件预装集成）。
+- 对非排除方（包括个人、团队、企业与科研机构）完全开放 MIT 风格的免费使用、修改、分发、再许可与商业使用权限；
+- 明确保留文本与数据挖掘（TDM）权利，排除在公共作品上训练通用 AI 模型却实施**非对称研究限制**或**非对称 VIP 门控**的受控实体及其关联集团。
