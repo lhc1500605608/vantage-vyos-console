@@ -415,29 +415,45 @@ func SeedUsers(st *store.Store, cfg *config.Config, migratedFromDemo bool) error
 	now := time.Now().UnixMilli()
 	if cfg.Mode == model.ModeLive {
 		bootstrapPassword := cfg.AdminPassword
+		envDigest := HashToken("vantage:bootstrap-pw:" + bootstrapPassword)
 		return store.Tx(db, func(tx *sql.Tx) error {
 			if migratedFromDemo {
-				if _, err := tx.Exec("DELETE FROM sessions; DELETE FROM user_permissions; DELETE FROM users;"); err != nil {
+				if _, err := tx.Exec("DELETE FROM sessions; DELETE FROM user_permissions; DELETE FROM users; DELETE FROM kv WHERE key = 'auth.bootstrap_password_sha256';"); err != nil {
 					return err
 				}
 			}
 			var id int64
-			var storedHash, role string
+			var role string
 			var enabled int
-			err := tx.QueryRow("SELECT id, password_hash, role, enabled FROM users WHERE username = ?", cfg.AdminUser).Scan(&id, &storedHash, &role, &enabled)
+			err := tx.QueryRow("SELECT id, role, enabled FROM users WHERE username = ?", cfg.AdminUser).Scan(&id, &role, &enabled)
 			if errors.Is(err, sql.ErrNoRows) {
-				_, err = tx.Exec(
+				if _, err := tx.Exec(
 					`INSERT INTO users(username, password_hash, display_name, role, created_at, updated_at, enabled)
 					 VALUES(?, ?, ?, 'admin', ?, ?, 1)`,
 					cfg.AdminUser, HashPassword(bootstrapPassword), "路由器管理员", now, now,
-				)
+				); err != nil {
+					return err
+				}
+				_, err = tx.Exec(`INSERT OR REPLACE INTO kv(key, value) VALUES('auth.bootstrap_password_sha256', ?)`, envDigest)
 				return err
 			}
 			if err != nil {
 				return err
 			}
-			passwordChanged := !VerifyPassword(bootstrapPassword, storedHash)
-			if passwordChanged {
+			var lastEnvDigest string
+			kvErr := tx.QueryRow("SELECT value FROM kv WHERE key = 'auth.bootstrap_password_sha256'").Scan(&lastEnvDigest)
+			if errors.Is(kvErr, sql.ErrNoRows) {
+				// First startup after upgrading to digest tracking: record the current env
+				// value without clobbering a password/MFA the user already changed in the UI.
+				if _, err := tx.Exec(`INSERT OR REPLACE INTO kv(key, value) VALUES('auth.bootstrap_password_sha256', ?)`, envDigest); err != nil {
+					return err
+				}
+				lastEnvDigest = envDigest
+			} else if kvErr != nil {
+				return kvErr
+			}
+			envPasswordRotated := lastEnvDigest != envDigest
+			if envPasswordRotated {
 				if _, err := tx.Exec(
 					`UPDATE users
 					 SET password_hash = ?, display_name = ?, role = 'admin', enabled = 1, updated_at = ?,
@@ -457,6 +473,9 @@ func SeedUsers(st *store.Store, cfg *config.Config, migratedFromDemo bool) error
 					if _, err := tx.Exec(stmt, id); err != nil {
 						return err
 					}
+				}
+				if _, err := tx.Exec(`INSERT OR REPLACE INTO kv(key, value) VALUES('auth.bootstrap_password_sha256', ?)`, envDigest); err != nil {
+					return err
 				}
 				if err := RevokeUserSessions(tx, id); err != nil {
 					return err
