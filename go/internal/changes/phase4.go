@@ -498,7 +498,7 @@ func prepareNatPortForwardWizard(ctx *PrepareContext, payload json.RawMessage, n
 		proto := d.Protocol
 		dstIP := d.InternalAddress
 		dstPort := strconv.Itoa(d.InternalPort)
-		fwDesc := truncateRunes(fmt.Sprintf("DNAT #%d 放行 · %s", dnatID, d.Description), 60)
+		fwDesc := truncateRunes(fmt.Sprintf("[VP:dnat:%d] %s", dnatID, d.Description), 60)
 		wizPayload.FirewallRule = &ActionFirewallRule{
 			Chain: ChainForward,
 			FirewallRule: FirewallRule{
@@ -545,13 +545,17 @@ func prepareNatPortForwardWizard(ctx *PrepareContext, payload json.RawMessage, n
 			}
 			wanAddr = &w
 		}
-		// Allocate next DNAT ID after dnatID
+		// Allocate next DNAT ID after dnatID and a collision-safe SNAT ID.
 		tempNats := append(append([]NatRule{}, ctx.NatRules...), natRule)
 		hairpinDnatID, hErr := nextNatID(tempNats, ctx.Reserved.natIDs())
 		if hErr != nil {
 			return nil, hErr
 		}
-		hairpinDesc := truncateRunes(fmt.Sprintf("Hairpin · %s", d.Description), 60)
+		hairpinSnatID, sErr := nextSourceNatRuleID(ctx.SourceNatRules, 9000)
+		if sErr != nil {
+			return nil, sErr
+		}
+		hairpinDesc := truncateRunes(fmt.Sprintf("[VP:dnat:%d] Hairpin · %s", dnatID, d.Description), 60)
 		wizPayload.HairpinDnat = &HairpinDnatSpec{
 			RuleID:          hairpinDnatID,
 			LanInterface:    lanIface,
@@ -563,7 +567,7 @@ func prepareNatPortForwardWizard(ctx *PrepareContext, payload json.RawMessage, n
 			Description:     hairpinDesc,
 		}
 		wizPayload.HairpinSnat = &HairpinSnatSpec{
-			RuleID:          9000 + (dnatID % 900),
+			RuleID:          hairpinSnatID,
 			LanInterface:    lanIface,
 			LanCidr:         normLanCidr,
 			InternalAddress: d.InternalAddress,
@@ -571,7 +575,7 @@ func prepareNatPortForwardWizard(ctx *PrepareContext, payload json.RawMessage, n
 			Protocol:        d.Protocol,
 			Description:     hairpinDesc,
 		}
-		extras = append(extras, "Hairpin 内网回流")
+		extras = append(extras, fmt.Sprintf("Hairpin 回流 #%d/#%d", hairpinDnatID, hairpinSnatID))
 	}
 
 	summary := fmt.Sprintf("%s :%d/%s → %s:%d", d.InboundInterface, d.ExternalPort, strings.ToUpper(d.Protocol), d.InternalAddress, d.InternalPort)
@@ -726,4 +730,48 @@ func phase4DiffLines(ops []VyosOp) []string {
 		lines = append(lines, line)
 	}
 	return lines
+}
+
+// nextSourceNatRuleID allocates a collision-free VyOS source NAT rule ID
+// starting at base (e.g. 9000) without ever overwriting an existing SNAT rule.
+func nextSourceNatRuleID(existing []SourceNatRule, base int) (int, error) {
+	used := make(map[int]bool, len(existing))
+	for _, r := range existing {
+		used[r.ID] = true
+	}
+	for id := base; id <= 999990; id += 10 {
+		if !used[id] {
+			return id, nil
+		}
+	}
+	for id := base; id <= 999999; id++ {
+		if !used[id] {
+			return id, nil
+		}
+	}
+	return 0, Errorf(409, "RULE_ID_EXHAUSTED", "没有可用的源 NAT 规则编号用于 Hairpin NAT。")
+}
+
+// findDnatCompanions discovers all companion rules owned by parentDnatID via
+// the unforgeable `[VP:dnat:<id>] ` description prefix.
+func findDnatCompanions(ctx *PrepareContext, parentDnatID int) (fwIDs, dnatIDs, snatIDs []int) {
+	prefix := fmt.Sprintf("[VP:dnat:%d] ", parentDnatID)
+	if fwd := ctx.Firewall[ChainForward]; fwd != nil {
+		for _, r := range fwd.Rules {
+			if strings.HasPrefix(r.Description, prefix) {
+				fwIDs = append(fwIDs, r.ID)
+			}
+		}
+	}
+	for _, r := range ctx.NatRules {
+		if r.ID != parentDnatID && strings.HasPrefix(r.Description, prefix) {
+			dnatIDs = append(dnatIDs, r.ID)
+		}
+	}
+	for _, r := range ctx.SourceNatRules {
+		if strings.HasPrefix(r.Description, prefix) {
+			snatIDs = append(snatIDs, r.ID)
+		}
+	}
+	return fwIDs, dnatIDs, snatIDs
 }

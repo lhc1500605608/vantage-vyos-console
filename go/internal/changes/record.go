@@ -150,12 +150,18 @@ type NatRulePayload struct {
 }
 
 type NatRuleTogglePayload struct {
-	ID      int  `json:"id"`
-	Enabled bool `json:"enabled"`
+	ID                   int   `json:"id"`
+	Enabled              bool  `json:"enabled"`
+	CompanionFirewallIDs []int `json:"companionFirewallIds,omitempty"`
+	CompanionDnatIDs     []int `json:"companionDnatIds,omitempty"`
+	CompanionSnatIDs     []int `json:"companionSnatIds,omitempty"`
 }
 
 type NatRuleDeletePayload struct {
-	ID int `json:"id"`
+	ID                   int   `json:"id"`
+	CompanionFirewallIDs []int `json:"companionFirewallIds,omitempty"`
+	CompanionDnatIDs     []int `json:"companionDnatIds,omitempty"`
+	CompanionSnatIDs     []int `json:"companionSnatIds,omitempty"`
 }
 
 type RoutePayload struct {

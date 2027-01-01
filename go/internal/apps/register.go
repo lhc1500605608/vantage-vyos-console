@@ -406,7 +406,28 @@ func (m *Module) handleContainerLogsStream(w http.ResponseWriter, r *http.Reques
 	w.WriteHeader(http.StatusOK)
 	flusher.Flush()
 
-	var writeMu sync.Mutex
+	streamCtx, cancelStream := context.WithCancel(r.Context())
+	defer cancelStream()
+
+	var (
+		writeMu   sync.Mutex
+		lastCheck = time.Now()
+	)
+	checkAuth := func(force bool) bool {
+		if m.srv == nil {
+			return true
+		}
+		if !force && time.Since(lastCheck) < 2*time.Second {
+			return true
+		}
+		lastCheck = time.Now()
+		if !m.srv.VerifyRequestAuthStillValid(r) {
+			cancelStream()
+			return false
+		}
+		return true
+	}
+
 	sendLine := func(line string) error {
 		encoded, err := json.Marshal(line)
 		if err != nil {
@@ -414,6 +435,9 @@ func (m *Module) handleContainerLogsStream(w http.ResponseWriter, r *http.Reques
 		}
 		writeMu.Lock()
 		defer writeMu.Unlock()
+		if !checkAuth(false) {
+			return context.Canceled
+		}
 		if _, err := fmt.Fprintf(w, "data: %s\n\n", encoded); err != nil {
 			return err
 		}
@@ -423,25 +447,33 @@ func (m *Module) handleContainerLogsStream(w http.ResponseWriter, r *http.Reques
 
 	keepaliveDone := make(chan struct{})
 	go func() {
-		ticker := time.NewTicker(20 * time.Second)
+		ticker := time.NewTicker(5 * time.Second)
 		defer ticker.Stop()
+		ticks := 0
 		for {
 			select {
-			case <-r.Context().Done():
+			case <-streamCtx.Done():
 				return
 			case <-keepaliveDone:
 				return
 			case <-ticker.C:
+				ticks++
 				writeMu.Lock()
-				_, _ = w.Write([]byte(": keepalive\n\n"))
-				flusher.Flush()
+				valid := checkAuth(true)
+				if valid && ticks%4 == 0 {
+					_, _ = w.Write([]byte(": keepalive\n\n"))
+					flusher.Flush()
+				}
 				writeMu.Unlock()
+				if !valid {
+					return
+				}
 			}
 		}
 	}()
 	defer close(keepaliveDone)
 
-	_ = m.Center.StreamLogs(r.Context(), containerRef, tail, sendLine)
+	_ = m.Center.StreamLogs(streamCtx, containerRef, tail, sendLine)
 	return nil
 }
 

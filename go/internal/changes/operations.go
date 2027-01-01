@@ -590,17 +590,39 @@ func OperationsForAction(action Action, dialect OperationDialect) ([]VyosOp, err
 		if err := action.Decode(&p); err != nil {
 			return nil, err
 		}
-		path := []string{"nat", "destination", "rule", strconv.Itoa(p.ID), "disable"}
-		if p.Enabled {
-			return []VyosOp{deleteOp(path)}, nil
+		toggleOp := func(path []string) VyosOp {
+			if p.Enabled {
+				return deleteOp(path)
+			}
+			return setOp(path)
 		}
-		return []VyosOp{setOp(path)}, nil
+		ops := []VyosOp{toggleOp([]string{"nat", "destination", "rule", strconv.Itoa(p.ID), "disable"})}
+		for _, id := range p.CompanionDnatIDs {
+			ops = append(ops, toggleOp([]string{"nat", "destination", "rule", strconv.Itoa(id), "disable"}))
+		}
+		for _, id := range p.CompanionSnatIDs {
+			ops = append(ops, toggleOp([]string{"nat", "source", "rule", strconv.Itoa(id), "disable"}))
+		}
+		for _, id := range p.CompanionFirewallIDs {
+			ops = append(ops, toggleOp([]string{"firewall", "ipv4", ChainForward, "filter", "rule", strconv.Itoa(id), "disable"}))
+		}
+		return ops, nil
 	case ActNatRuleDelete:
 		var p NatRuleDeletePayload
 		if err := action.Decode(&p); err != nil {
 			return nil, err
 		}
-		return []VyosOp{deleteOp([]string{"nat", "destination", "rule", strconv.Itoa(p.ID)})}, nil
+		ops := []VyosOp{deleteOp([]string{"nat", "destination", "rule", strconv.Itoa(p.ID)})}
+		for _, id := range p.CompanionDnatIDs {
+			ops = append(ops, deleteOp([]string{"nat", "destination", "rule", strconv.Itoa(id)}))
+		}
+		for _, id := range p.CompanionSnatIDs {
+			ops = append(ops, deleteOp([]string{"nat", "source", "rule", strconv.Itoa(id)}))
+		}
+		for _, id := range p.CompanionFirewallIDs {
+			ops = append(ops, deleteOp([]string{"firewall", "ipv4", ChainForward, "filter", "rule", strconv.Itoa(id)}))
+		}
+		return ops, nil
 	case ActRouteAdd:
 		var p RoutePayload
 		if err := action.Decode(&p); err != nil {

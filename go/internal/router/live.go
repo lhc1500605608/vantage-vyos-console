@@ -685,6 +685,7 @@ func (s *LiveService) PrepareChange(ctx context.Context, input json.RawMessage) 
 		Firewall:        chains,
 		FirewallAliases: parseFirewallAliases(config),
 		NatRules:        natRules,
+		SourceNatRules:  parseSourceNatRules(config),
 		Routes:          parseRoutes(config),
 		Clients:         clients,
 		DHCP: changes.PrepareDHCP{

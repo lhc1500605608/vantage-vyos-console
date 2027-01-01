@@ -400,7 +400,8 @@ func TestAPIKeyRBACScopeRestrictionsAndContextMarker(t *testing.T) {
 		t.Fatalf("cookie session must not carry an API key context: %s", cookieWho.Body)
 	}
 
-	// Role boundary: operator passes admin/operator routes, viewer does not.
+	// Role boundary (V1 hardening): scoped non-admin API keys never inherit implicit
+	// role-level operator write endpoints; only admin full-access keys pass RequireRole.
 	noCSRF := func(token string) func(*http.Request) {
 		return func(r *http.Request) {
 			r.Header.Set("X-API-Key", token)
@@ -408,7 +409,7 @@ func TestAPIKeyRBACScopeRestrictionsAndContextMarker(t *testing.T) {
 			r.Header.Del("Content-Type")
 		}
 	}
-	expectStatus(t, e.do(e.newClient(), http.MethodPost, "/api/apikeytest/operator", nil, noCSRF(operatorToken)), http.StatusOK)
+	expectError(t, e.do(e.newClient(), http.MethodPost, "/api/apikeytest/operator", nil, noCSRF(operatorToken)), 403, "FORBIDDEN")
 	expectStatus(t, e.do(e.newClient(), http.MethodPost, "/api/apikeytest/operator", nil, noCSRF(adminToken)), http.StatusOK)
 	expectError(t, e.do(e.newClient(), http.MethodPost, "/api/apikeytest/operator", nil, noCSRF(viewerToken)), 403, "FORBIDDEN")
 

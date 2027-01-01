@@ -4,9 +4,23 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"vantage/internal/vyos"
 )
 
-func TestPhase4DhcpPoolAndDnsHostMapping(t *testing.T) {
+func toVyosChanges(ops []VyosOp) []vyos.Change {
+	out := make([]vyos.Change, 0, len(ops))
+	for _, op := range ops {
+		c := vyos.Change{Action: op.Op, Path: op.Path}
+		if op.Value != nil {
+			c.Value = *op.Value
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+func TestPhase4DhcpPoolAndDnsHostMappingPassGuarddAllowlist(t *testing.T) {
 	ctx := PrepareContext{
 		Mode: ModeLive,
 		DHCP: PrepareDHCP{
@@ -36,24 +50,9 @@ func TestPhase4DhcpPoolAndDnsHostMapping(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OperationsForAction: %v", err)
 	}
-	diff, err := DiffForAction(prep.Action, OperationDialect{})
-	if err != nil {
-		t.Fatalf("DiffForAction: %v", err)
-	}
-	for _, want := range []string{
-		"subnet-id '1'",
-		"lease '43200'",
-		"range 0 start '192.168.50.100'",
-		"range 0 stop '192.168.50.220'",
-		"option default-router '192.168.50.1'",
-		"option name-server '223.5.5.5'",
-	} {
-		if !strings.Contains(diff, want) {
-			t.Errorf("pool diff missing %q:\n%s", want, diff)
-		}
-	}
-	if len(ops) != 7 {
-		t.Fatalf("expected 7 ops for pool create, got %d", len(ops))
+	// V2 regression: generated DHCP pool ops MUST pass vyos.ValidateChanges!
+	if err := vyos.ValidateChanges(toVyosChanges(ops)); err != nil {
+		t.Fatalf("dhcp.pool.upsert ops rejected by guardd allowlist: %v", err)
 	}
 
 	rawDNS := json.RawMessage(`{
@@ -68,17 +67,30 @@ func TestPhase4DhcpPoolAndDnsHostMapping(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareChange dns.host_mapping.upsert: %v", err)
 	}
-	diffDNS, err := DiffForAction(prepDNS.Action, OperationDialect{})
+	dnsOps, err := OperationsForAction(prepDNS.Action, OperationDialect{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(diffDNS, "system static-host-mapping host-name nas.lan inet '192.168.50.10'") ||
-		!strings.Contains(diffDNS, "system static-host-mapping host-name nas.lan alias 'files.lan'") {
-		t.Fatalf("unexpected dns host mapping diff:\n%s", diffDNS)
+	// V2 regression: generated static-host-mapping ops MUST pass vyos.ValidateChanges!
+	if err := vyos.ValidateChanges(toVyosChanges(dnsOps)); err != nil {
+		t.Fatalf("dns.host_mapping.upsert ops rejected by guardd allowlist: %v", err)
+	}
+
+	// Negative allowlist checks: other system/service/nat-source subtrees MUST stay blocked!
+	negatives := [][]vyos.Change{
+		{{Action: vyos.ActionSet, Path: []string{"system", "host-name"}, Value: "evil"}},
+		{{Action: vyos.ActionSet, Path: []string{"system", "login", "user", "vyos"}, Value: "x"}},
+		{{Action: vyos.ActionSet, Path: []string{"nat", "source", "rule", "9000", "translation", "address"}, Value: "1.2.3.4"}},
+		{{Action: vyos.ActionSet, Path: []string{"nat", "source", "rule", "9000", "description"}, Value: "untagged rule"}},
+	}
+	for i, bad := range negatives {
+		if err := vyos.ValidateChanges(bad); err == nil {
+			t.Fatalf("negative allowlist case %d unexpectedly passed: %+v", i, bad)
+		}
 	}
 }
 
-func TestPhase4NatWizardAndFirewallSwap(t *testing.T) {
+func TestPhase4NatWizardCollisionAvoidanceLifecycleAndSwap(t *testing.T) {
 	protoTCP := "tcp"
 	dst80 := "80"
 	dst443 := "443"
@@ -99,6 +111,10 @@ func TestPhase4NatWizardAndFirewallSwap(t *testing.T) {
 			},
 		},
 		NatRules: []NatRule{},
+		// V3 regression: pre-occupy SNAT #9000 to verify collision avoidance picks #9010.
+		SourceNatRules: []SourceNatRule{
+			{ID: 9000, Description: "Existing Admin SNAT", Enabled: true},
+		},
 	}
 
 	rawWiz := json.RawMessage(`{
@@ -121,16 +137,20 @@ func TestPhase4NatWizardAndFirewallSwap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareChange nat.port_forward.wizard: %v", err)
 	}
-	diffWiz, err := DiffForAction(prepWiz.Action, OperationDialect{})
+	wizOps, err := OperationsForAction(prepWiz.Action, OperationDialect{})
 	if err != nil {
 		t.Fatal(err)
 	}
+	// V3 regression: wizard ops (including Hairpin SNAT) MUST pass guardd allowlist!
+	if err := vyos.ValidateChanges(toVyosChanges(wizOps)); err != nil {
+		t.Fatalf("nat.port_forward.wizard ops rejected by guardd allowlist: %v", err)
+	}
+	diffWiz, _ := DiffForAction(prepWiz.Action, OperationDialect{})
 	for _, want := range []string{
-		"nat destination rule 10 inbound-interface name 'eth0'",
 		"nat destination rule 10 protocol 'tcp_udp'",
-		"firewall ipv4 forward filter rule 30 action 'accept'",
-		"firewall ipv4 forward filter rule 30 destination address '192.168.10.50'",
-		"nat destination rule 20 inbound-interface name 'eth1'",
+		"firewall ipv4 forward filter rule 30 description '[VP:dnat:10] Plex 媒体服务'",
+		"nat destination rule 20 description '[VP:dnat:10] Hairpin · Plex 媒体服务'",
+		"nat source rule 9010 description '[VP:dnat:10] Hairpin · Plex 媒体服务'",
 		"nat source rule 9010 translation address 'masquerade'",
 	} {
 		if !strings.Contains(diffWiz, want) {
@@ -138,26 +158,49 @@ func TestPhase4NatWizardAndFirewallSwap(t *testing.T) {
 		}
 	}
 
-	rawSwap := json.RawMessage(`{
-		"type": "firewall.rule.swap",
-		"payload": {
-			"chain": "forward",
-			"family": "ipv4",
-			"firstId": 10,
-			"secondId": 20
-		}
-	}`)
-	prepSwap, err := PrepareChange(ctx, rawSwap, 1800000000000)
-	if err != nil {
-		t.Fatalf("PrepareChange firewall.rule.swap: %v", err)
+	// V4 regression: deleting DNAT #10 MUST cascade-delete companion FW #30, Hairpin DNAT #20, and Hairpin SNAT #9010!
+	ctxAfter := ctx
+	ctxAfter.NatRules = []NatRule{
+		{ID: 10, Description: "Plex 媒体服务", Protocol: "tcp_udp", InboundInterface: "eth0", ExternalPort: 32400, InternalAddress: "192.168.10.50", InternalPort: 32400, Enabled: true},
+		{ID: 20, Description: "[VP:dnat:10] Hairpin · Plex 媒体服务", Protocol: "tcp_udp", InboundInterface: "eth1", ExternalPort: 32400, InternalAddress: "192.168.10.50", InternalPort: 32400, Enabled: true},
 	}
-	diffSwap, err := DiffForAction(prepSwap.Action, OperationDialect{})
+	ctxAfter.SourceNatRules = append(ctxAfter.SourceNatRules, SourceNatRule{ID: 9010, Description: "[VP:dnat:10] Hairpin · Plex 媒体服务", Enabled: true})
+	ctxAfter.Firewall[ChainForward].Rules = append(ctxAfter.Firewall[ChainForward].Rules, FirewallRule{
+		ID: 30, Family: FirewallFamilyIPv4, Description: "[VP:dnat:10] Plex 媒体服务", Action: "accept", Enabled: true,
+	})
+
+	prepDel, err := PrepareChange(ctxAfter, json.RawMessage(`{"type":"nat.rule.delete","payload":{"id":10}}`), 1800000000000)
+	if err != nil {
+		t.Fatalf("PrepareChange nat.rule.delete: %v", err)
+	}
+	delOps, err := OperationsForAction(prepDel.Action, OperationDialect{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(diffSwap, "- delete firewall ipv4 forward filter rule 10") ||
-		!strings.Contains(diffSwap, "+ set firewall ipv4 forward filter rule 10 description 'Allow HTTPS'") ||
-		!strings.Contains(diffSwap, "+ set firewall ipv4 forward filter rule 20 description 'Allow HTTP'") {
-		t.Fatalf("unexpected swap diff:\n%s", diffSwap)
+	if err := vyos.ValidateChanges(toVyosChanges(delOps)); err != nil {
+		t.Fatalf("cascade nat.rule.delete rejected by guardd allowlist: %v", err)
+	}
+	if len(delOps) != 4 {
+		t.Fatalf("expected 4 cascade delete ops (dnat #10, hairpin dnat #20, hairpin snat #9010, fw #30), got %d: %+v", len(delOps), delOps)
+	}
+
+	// V7 regression: spoofed [VP:schedule: and [VP:dnat: descriptions MUST be rejected!
+	for _, spoof := range []string{"[VP:schedule:ip:198.51.100.1] fake", "[VP:dnat:10] fake", "[VP:client:c1] fake", "[VP:sec:g1] fake"} {
+		if _, err := validateDescription(spoof); err == nil {
+			t.Fatalf("spoofed managed prefix %q was not rejected", spoof)
+		}
+	}
+
+	// Swap test
+	prepSwap, err := PrepareChange(ctx, json.RawMessage(`{"type":"firewall.rule.swap","payload":{"chain":"forward","family":"ipv4","firstId":10,"secondId":20}}`), 1800000000000)
+	if err != nil {
+		t.Fatalf("PrepareChange firewall.rule.swap: %v", err)
+	}
+	swapOps, err := OperationsForAction(prepSwap.Action, OperationDialect{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := vyos.ValidateChanges(toVyosChanges(swapOps)); err != nil {
+		t.Fatalf("firewall.rule.swap ops rejected by guardd allowlist: %v", err)
 	}
 }

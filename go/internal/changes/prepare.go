@@ -20,6 +20,7 @@ type PrepareContext struct {
 	Firewall        FirewallSet
 	FirewallAliases []FirewallAlias
 	NatRules        []NatRule
+	SourceNatRules  []SourceNatRule
 	Routes          []StaticRoute
 	Clients         []ClientDevice
 	DHCP            PrepareDHCP
@@ -136,7 +137,7 @@ func validateDescription(raw string) (string, error) {
 		return "", validationError("名称不能包含控制字符")
 	}
 	if reservedDescPrefix.MatchString(value) {
-		return "", validationError("名称不能以 [VP:sec: 或 [VP:client: 开头（该前缀保留给系统托管规则）")
+		return "", validationError("名称不能以 [VP:sec:、[VP:client:、[VP:schedule: 或 [VP:dnat: 开头（保留给系统托管规则）")
 	}
 	return value, nil
 }
@@ -1548,12 +1549,23 @@ func prepareTypedChange(ctx *PrepareContext, typ string, payload json.RawMessage
 			}
 			return nil, Errorf(409, "NO_CHANGE", "端口转发规则 #%d 已处于%s状态。", d.ID, state)
 		}
-		action := NewAction(ActNatRuleToggle, NatRuleTogglePayload{ID: d.ID, Enabled: d.Enabled})
+		fwIDs, dnatIDs, snatIDs := findDnatCompanions(ctx, d.ID)
+		action := NewAction(ActNatRuleToggle, NatRuleTogglePayload{
+			ID:                   d.ID,
+			Enabled:              d.Enabled,
+			CompanionFirewallIDs: fwIDs,
+			CompanionDnatIDs:     dnatIDs,
+			CompanionSnatIDs:     snatIDs,
+		})
 		verb := "禁用"
 		if d.Enabled {
 			verb = "启用"
 		}
-		return finish(action, fmt.Sprintf("%s端口转发 #%d", verb, d.ID), rule.Description, "medium")
+		summary := rule.Description
+		if total := len(fwIDs) + len(dnatIDs) + len(snatIDs); total > 0 {
+			summary = fmt.Sprintf("%s（同步%s %d 条联动规则）", rule.Description, verb, total)
+		}
+		return finish(action, fmt.Sprintf("%s端口转发 #%d", verb, d.ID), summary, "medium")
 
 	case ActNatRuleDelete:
 		if err := requireKeys(payload, "id"); err != nil {
@@ -1579,8 +1591,18 @@ func prepareTypedChange(ctx *PrepareContext, typ string, payload json.RawMessage
 		if rule == nil {
 			return nil, Errorf(404, "NOT_FOUND", "未找到端口转发规则 #%d。", d.ID)
 		}
-		action := NewAction(ActNatRuleDelete, NatRuleDeletePayload{ID: d.ID})
-		return finish(action, fmt.Sprintf("删除端口转发 #%d", d.ID), rule.Description, "medium")
+		fwIDs, dnatIDs, snatIDs := findDnatCompanions(ctx, d.ID)
+		action := NewAction(ActNatRuleDelete, NatRuleDeletePayload{
+			ID:                   d.ID,
+			CompanionFirewallIDs: fwIDs,
+			CompanionDnatIDs:     dnatIDs,
+			CompanionSnatIDs:     snatIDs,
+		})
+		summary := rule.Description
+		if total := len(fwIDs) + len(dnatIDs) + len(snatIDs); total > 0 {
+			summary = fmt.Sprintf("%s（同步清理 %d 条联动放行/回流规则）", rule.Description, total)
+		}
+		return finish(action, fmt.Sprintf("删除端口转发 #%d", d.ID), summary, "medium")
 
 	case ActRouteAdd:
 		d, err := decodeStrict[routeDraft](payload)

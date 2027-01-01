@@ -367,7 +367,7 @@ func (s *Server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 
 // logSecurityEvent writes bounded failure audit rows (at most five per source per minute).
 func (s *Server) logSecurityEvent(r *http.Request, action, target, detail string) {
-	if err := s.securityLogGate.Consume(ClientIP(r)); err != nil {
+	if err := s.securityLogGate.Consume(action + ":" + ClientIP(r)); err != nil {
 		return
 	}
 	user := UserFromRequest(r)
@@ -404,6 +404,8 @@ func RequireAuth(next http.Handler) http.Handler {
 }
 
 // RequireRole allows only the listed roles (admins must be listed explicitly, matching requireRole).
+// Scoped (non-admin) API keys never pass role-only gates implicitly: they may only access
+// endpoints gated by RequirePermission (or read-only GETs) matching their explicit grants.
 func RequireRole(roles ...model.Role) func(http.Handler) http.Handler {
 	allowed := map[model.Role]bool{}
 	for _, role := range roles {
@@ -414,6 +416,12 @@ func RequireRole(roles ...model.Role) func(http.Handler) http.Handler {
 			user := UserFromRequest(r)
 			if user == nil {
 				WriteError(w, model.NewAppError(401, "UNAUTHENTICATED", "请先登录控制台。"))
+				return
+			}
+			if APIKeyFromRequest(r) != nil && user.Role != model.RoleAdmin {
+				const message = "当前自定义权限 API 密钥无权访问该角色级接口。"
+				serverFromRequest(r).deny(r, message)
+				WriteError(w, model.NewAppError(403, "FORBIDDEN", message))
 				return
 			}
 			if !allowed[user.Role] {
@@ -638,6 +646,33 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // headerWritten is best-effort; WriteError on an already-started response is harmless in net/http.
 func headerWritten(http.ResponseWriter) bool { return false }
+
+// VerifyRequestAuthStillValid re-checks whether the cookie session or API key
+// that authenticated r is still active (not revoked, expired, or disabled).
+// Long-lived SSE streams call this periodically and before emitting events so
+// revoking a session or API key terminates the stream promptly.
+func (s *Server) VerifyRequestAuthStillValid(r *http.Request) bool {
+	if s == nil || r == nil {
+		return false
+	}
+	if APIKeyFromRequest(r) != nil {
+		if s.APIKeys == nil {
+			return false
+		}
+		creds, ok := apiKeyCredentialsFromRequest(r)
+		if !ok || creds.malformed || creds.token == "" {
+			return false
+		}
+		_, err := s.APIKeys.Authenticate(creds.token, time.Now().UnixMilli())
+		return err == nil
+	}
+	token := sessionTokenFromRequest(r)
+	if len(token) < 20 || s.Auth == nil {
+		return false
+	}
+	user, err := s.Auth.ResolveSession(token)
+	return err == nil && user != nil
+}
 
 // ParseUserIDParam mirrors app.ts userIdParam: only positive canonical integers up to 16 digits.
 func parseUserIDParam(raw string) (int64, error) {

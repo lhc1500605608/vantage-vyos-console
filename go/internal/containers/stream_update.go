@@ -211,7 +211,8 @@ func (b *LiveBackend) UpdateContainer(ctx context.Context, reference string) (Do
 		}
 	}
 
-	// 4. Stop (if running) and remove old container (volumes preserved: v=0).
+	// 4. Stop (if running) and RENAME old container instead of deleting it so
+	// we can roll back losslessly if recreating or starting the new container fails.
 	if wasRunning {
 		stopRes, stopErr := b.send(ctx, http.MethodPost, "/containers/"+encoded+"/stop?t=10", apiOptions{allow: []int{204, 304}})
 		if stopErr != nil {
@@ -221,37 +222,71 @@ func (b *LiveBackend) UpdateContainer(ctx context.Context, reference string) (Do
 			return DockerContainer{}, b.failure(stopRes, apiContext{label: "停止旧容器"})
 		}
 	}
-	delRes, delErr := b.send(ctx, http.MethodDelete, "/containers/"+encoded+"?v=0&force=1", apiOptions{allow: []int{204}})
-	if delErr != nil {
-		return DockerContainer{}, delErr
-	}
-	if delRes.status >= 400 {
-		return DockerContainer{}, b.failure(delRes, apiContext{label: "移除旧容器"})
+	backupName := ""
+	if name != "" {
+		backupName = fmt.Sprintf("%s-vantage-rollback-%d", name, time.Now().UnixNano())
+		renRes, renErr := b.send(ctx, http.MethodPost, "/containers/"+encoded+"/rename?name="+url.QueryEscape(backupName), apiOptions{allow: []int{204}})
+		if renErr != nil || renRes.status >= 400 {
+			// Restore running state if rename failed before anything was lost.
+			if wasRunning {
+				rbCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				_, _ = b.Start(rbCtx, reference)
+				cancel()
+			}
+			if renErr != nil {
+				return DockerContainer{}, renErr
+			}
+			return DockerContainer{}, b.failure(renRes, apiContext{label: "备份重命名旧容器"})
+		}
 	}
 
-	// 5. Recreate and start.
+	rollbackOld := func(newID string) {
+		rbCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if newID != "" {
+			if encNew, err := encodeSegment(newID); err == nil {
+				_, _ = b.send(rbCtx, http.MethodDelete, "/containers/"+encNew+"?v=0&force=1", apiOptions{allow: []int{204, 404}})
+			}
+		}
+		if backupName != "" && name != "" {
+			_, _ = b.send(rbCtx, http.MethodPost, "/containers/"+encoded+"/rename?name="+url.QueryEscape(name), apiOptions{allow: []int{204}})
+		}
+		if wasRunning {
+			_, _ = b.Start(rbCtx, reference)
+		}
+	}
+
+	// 5. Recreate and start the new container; roll back to the preserved old
+	// container on any create/start error.
 	createPath := "/containers/create"
 	if name != "" {
 		createPath += "?name=" + url.QueryEscape(name)
 	}
 	createRes, createErr := b.send(ctx, http.MethodPost, createPath, apiOptions{jsonBody: createBody, hasJSON: true, allow: []int{201}})
 	if createErr != nil {
-		return DockerContainer{}, createErr
+		rollbackOld("")
+		return DockerContainer{}, fmt.Errorf("重建容器失败，已自动回滚原容器：%w", createErr)
 	}
 	if createRes.status < 200 || createRes.status >= 300 {
-		return DockerContainer{}, b.failure(createRes, apiContext{label: "重建容器"})
+		rollbackOld("")
+		return DockerContainer{}, b.failure(createRes, apiContext{label: "重建容器（已自动回滚原容器）"})
 	}
 	var created struct {
 		ID string `json:"Id"`
 	}
 	if err := json.Unmarshal(createRes.body, &created); err != nil || created.ID == "" {
-		return DockerContainer{}, unavailable("容器重建后未返回新容器 ID。")
+		rollbackOld("")
+		return DockerContainer{}, unavailable("容器重建后未返回新容器 ID，已自动回滚原容器。")
 	}
 	if wasRunning {
 		if _, err := b.Start(ctx, created.ID); err != nil {
-			return DockerContainer{}, err
+			rollbackOld(created.ID)
+			return DockerContainer{}, fmt.Errorf("新容器启动失败，已自动恢复原容器：%w", err)
 		}
 	}
+
+	// 6. New container is live; remove the renamed old backup container (volumes preserved: v=0).
+	_, _ = b.send(ctx, http.MethodDelete, "/containers/"+encoded+"?v=0&force=1", apiOptions{allow: []int{204, 404}})
 	return b.inspectContainer(ctx, created.ID)
 }
 

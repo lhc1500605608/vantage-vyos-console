@@ -174,7 +174,7 @@ var (
 	wgIfacePattern      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
 	aliasNamePattern    = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]{0,39}$`)
 	dhcpHostnamePattern = regexp.MustCompile(`^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,30}[a-zA-Z0-9])?$`)
-	reservedDescPrefix  = regexp.MustCompile(`(?i)^\[VP:(?:sec|client):`)
+	reservedDescPrefix  = regexp.MustCompile(`(?i)^\[VP:(?:sec|client|schedule|dnat):`)
 )
 
 // ValidateWireGuardKey reports whether text is a base64-encoded, non-zero 32-byte key.
