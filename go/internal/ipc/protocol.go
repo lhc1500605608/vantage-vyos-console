@@ -39,6 +39,25 @@ type Request struct {
 	// accepted only by backup-run. It travels solely over the peer-credentialed
 	// Unix socket, is never persisted by guardd, and is discarded after the run.
 	BackupWebDAV *backup.WebDAVConfig `json:"backupWebdav,omitempty"`
+	// SelfUpgrade is accepted only by the restricted `self-upgrade` operation.
+	SelfUpgrade *SelfUpgradeRequest `json:"selfUpgrade,omitempty"`
+}
+
+// SelfUpgradeRequest carries the staged bundle metadata for a verified
+// guardd-executed atomic self-upgrade.
+type SelfUpgradeRequest struct {
+	BundleName     string `json:"bundleName"`
+	ExpectedSHA256 string `json:"expectedSha256"`
+	TargetVersion  string `json:"targetVersion,omitempty"`
+}
+
+// SelfUpgradeResult summarizes the outcome of a guardd self-upgrade operation.
+type SelfUpgradeResult struct {
+	AppliedVersion   string `json:"appliedVersion"`
+	PreviousVersion  string `json:"previousVersion,omitempty"`
+	RollbackSnapshot string `json:"rollbackSnapshot,omitempty"`
+	RestartScheduled bool   `json:"restartScheduled"`
+	Message          string `json:"message"`
 }
 
 type RestartInfo struct {
@@ -105,6 +124,8 @@ type Response struct {
 	// Read-only privileged host observations (conntrack, kernel firewall logs,
 	// multi-source DHCP leases) returned by `host-obs` on the API socket.
 	HostObs *hostfacts.PrivilegedSnapshot `json:"hostObs,omitempty"`
+	// Result of a verified `self-upgrade` operation on the API socket.
+	SelfUpgrade *SelfUpgradeResult `json:"selfUpgrade,omitempty"`
 }
 
 func ErrorResponse(code, message string) Response {

@@ -14,6 +14,7 @@ import (
 	"vantage/internal/hostfacts"
 	"vantage/internal/ipc"
 	"vantage/internal/rescue"
+	"vantage/internal/upgrade"
 )
 
 // guardStatusPathPattern matches absolute Unix or Windows paths in free-form
@@ -144,7 +145,7 @@ func opContext(parent context.Context, op string) (context.Context, context.Canc
 		timeout = 15 * time.Second
 	case "diff", "adopt-baseline":
 		timeout = 60 * time.Second
-	case "apply", "confirm", "rollback", "restore-lkg", "rescue-allow-mgmt", "rescue-close":
+	case "apply", "confirm", "rollback", "restore-lkg", "rescue-allow-mgmt", "rescue-close", "self-upgrade":
 		timeout = 180 * time.Second
 	case "restart-service":
 		timeout = 30 * time.Second
@@ -264,10 +265,19 @@ func (s *service) handleAPI(ctx context.Context, _ ipc.Peer, req ipc.Request) ip
 		}
 		return s.apiStatusResponse()
 	case "host-obs":
-		if len(req.Changes) > 0 || req.Summary != "" || req.TxID != "" || req.Snapshot != "" || req.Service != "" {
+		if len(req.Changes) > 0 || req.Summary != "" || req.TxID != "" || req.Snapshot != "" || req.Service != "" || req.SelfUpgrade != nil {
 			return ipc.ErrorResponse("INVALID_REQUEST", "host-obs is read-only and accepts no parameters")
 		}
 		return ipc.Response{OK: true, HostObs: s.hostObsSnapshot(ctx)}
+	case "self-upgrade":
+		if len(req.Changes) > 0 || req.Summary != "" || req.TxID != "" || req.Snapshot != "" || req.Service != "" {
+			return ipc.ErrorResponse("INVALID_REQUEST", "self-upgrade only accepts selfUpgrade payload")
+		}
+		res, err := upgrade.ApplyFromGuardd(ctx, upgrade.DefaultGuardOptions(), req.SelfUpgrade)
+		if err != nil {
+			return ipc.ErrorResponse("UPGRADE_FAILED", err.Error())
+		}
+		return ipc.Response{OK: true, SelfUpgrade: res, Message: res.Message}
 	case "apply":
 		journal, err := s.engine.Apply(ctx, req.Summary, req.Changes)
 		if err != nil {

@@ -1,0 +1,12 @@
+.git
+.github
+.tmp*
+node_modules
+dist
+data
+*.sqlite*
+*.log
+e2e
+docs
+deploy/go/*.env
+!deploy/go/*.env.example

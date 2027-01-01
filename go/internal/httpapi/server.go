@@ -507,10 +507,14 @@ func isCSRFExempt(path string) bool {
 	return path == "/api/ingest/flows" || strings.HasPrefix(path, "/api/auth/oidc/")
 }
 
-// allowsMultipartUpload permits only the admin appearance image upload to use
-// multipart/form-data; its CSRF origin/header checks still run beforehand.
+// allowsMultipartUpload permits only admin appearance image upload and admin
+// offline upgrade bundle upload to use multipart/form-data; CSRF origin/header
+// checks still run beforehand.
 func allowsMultipartUpload(r *http.Request, mediaType string) bool {
-	return r.Method == http.MethodPost && r.URL.Path == "/api/appearance/assets" && mediaType == "multipart/form-data"
+	if r.Method != http.MethodPost || mediaType != "multipart/form-data" {
+		return false
+	}
+	return r.URL.Path == "/api/appearance/assets" || r.URL.Path == "/api/system/upgrade/upload"
 }
 
 // allowsMFAEnrollmentExempt reports which self-service routes remain reachable while an account

@@ -17,10 +17,9 @@ import (
 
 	"vantage/internal/guard"
 	"vantage/internal/ipc"
+	"vantage/internal/version"
 	"vantage/internal/vyos"
 )
-
-const version = "1.0.0-phase1"
 
 func run(args []string, stderr io.Writer) int {
 	cfg := guard.DefaultConfig()
@@ -56,7 +55,7 @@ func run(args []string, stderr io.Writer) int {
 		return 2
 	}
 	if *showVersion {
-		fmt.Fprintf(os.Stdout, "vantage-guardd %s\n", version)
+		fmt.Fprintln(os.Stdout, version.String("vantage-guardd"))
 		return 0
 	}
 	if fs.NArg() != 0 {
@@ -216,7 +215,7 @@ func run(args []string, stderr io.Writer) int {
 	} else {
 		logf("event=backup_service state=disabled code=%s", backupSvc.Code())
 	}
-	svc := &service{engine: engine, backups: backupSvc, started: started, version: version, pid: os.Getpid()}
+	svc := &service{engine: engine, backups: backupSvc, started: started, version: version.Version, pid: os.Getpid()}
 	adminServer := &ipc.Server{AllowedUIDs: adminUIDs, PeerOf: ipc.PeerCredentials, Handler: svc.handleAdmin}
 	apiServer := &ipc.Server{AllowedUIDs: apiUIDs, PeerOf: ipc.PeerCredentials, Handler: svc.handleAPI}
 	serveErrors := make(chan error, 2)
@@ -288,7 +287,7 @@ func run(args []string, stderr io.Writer) int {
 	if err := notifier.Ready(fmt.Sprintf("Vantage guardd ready state=%s tx=%s", engine.Journal().State, engine.Journal().TxID)); err != nil {
 		logf("event=sd_notify_ready_error error=%q", err.Error())
 	}
-	logf("event=started version=%s pid=%d state=%s admin=%s api=%s probation=%s confirm_minutes=%d", version, os.Getpid(), engine.Journal().State, cfg.AdminSocket, cfg.APISocket, cfg.Probation, cfg.ConfirmMinutes)
+	logf("event=started version=%s pid=%d state=%s admin=%s api=%s probation=%s confirm_minutes=%d", version.Version, os.Getpid(), engine.Journal().State, cfg.AdminSocket, cfg.APISocket, cfg.Probation, cfg.ConfirmMinutes)
 
 	exitCode := 0
 	select {

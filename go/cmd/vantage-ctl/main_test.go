@@ -5,6 +5,8 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	"vantage/internal/version"
 )
 
 func TestParseCLIAllowsFlagsBeforeAfterAndEquals(t *testing.T) {
@@ -32,7 +34,7 @@ func TestCLIVersionHelpAndConfirmationGuards(t *testing.T) {
 	if code := run(ctx, []string{"--version"}, &out, &errOut); code != 0 {
 		t.Fatalf("--version code=%d stderr=%s", code, errOut.String())
 	}
-	if strings.TrimSpace(out.String()) != "vantage-ctl "+version {
+	if strings.TrimSpace(out.String()) != version.String("vantage-ctl") {
 		t.Fatalf("unexpected version text: %q", out.String())
 	}
 	out.Reset()

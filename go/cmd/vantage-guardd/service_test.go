@@ -14,6 +14,7 @@ import (
 	"vantage/internal/guard"
 	"vantage/internal/ipc"
 	"vantage/internal/rescue"
+	"vantage/internal/version"
 	"vantage/internal/vyos"
 )
 
@@ -91,7 +92,7 @@ func newTestService(t *testing.T, backend *svcBackend) (*service, *guard.Engine,
 	if err := engine.Initialize(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	return &service{engine: engine, started: time.Now(), version: version, pid: 4321}, engine, store, cfg
+	return &service{engine: engine, started: time.Now(), version: version.Version, pid: 4321}, engine, store, cfg
 }
 
 type svcProbe struct{}
@@ -383,7 +384,7 @@ func TestAdminHandlerStatusAllowlistAndInvalidService(t *testing.T) {
 	backend := &svcBackend{current: "fp-pre"}
 	svc, _, _, _ := newTestService(t, backend)
 	status := svc.handleAdmin(ctx, ipc.Peer{UID: 0}, ipc.Request{Op: "status"})
-	if !status.OK || status.Status == nil || status.Daemon == nil || status.Daemon.PID != 4321 || status.Daemon.Version != version {
+	if !status.OK || status.Status == nil || status.Daemon == nil || status.Daemon.PID != 4321 || status.Daemon.Version != version.Version {
 		t.Fatalf("admin status failed: %+v", status)
 	}
 	if status.Status.State != guard.StateIdle || status.Status.Baseline == nil {

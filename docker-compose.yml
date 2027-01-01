@@ -1,0 +1,42 @@
+services:
+  vantage:
+    image: ghcr.io/lhc1500605608/vantage-vyos-console:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: vantage-vyos-console
+    restart: unless-stopped
+    ports:
+      - "${VANTAGE_PORT:-8787}:8787"
+    environment:
+      # ── Mode: "live" (real VyOS HTTPS API) or "demo" (preview sandbox) ────
+      VYOS_MODE: ${VYOS_MODE:-demo}
+      VYOS_API_URL: ${VYOS_API_URL:-}
+      VYOS_API_KEY: ${VYOS_API_KEY:-}
+      VYOS_TLS_INSECURE: ${VYOS_TLS_INSECURE:-false}
+      VYOS_VERSION: ${VYOS_VERSION:-VyOS 2026.x}
+      ROUTER_SITE: ${ROUTER_SITE:-VyOS Router}
+      # ── Console bootstrap & security ──────────────────────────────────────
+      DASHBOARD_ADMIN_USER: ${DASHBOARD_ADMIN_USER:-admin}
+      DASHBOARD_ADMIN_PASSWORD: ${DASHBOARD_ADMIN_PASSWORD:-}
+      # Generate with: openssl rand -hex 32
+      VANTAGE_DATA_KEY: ${VANTAGE_DATA_KEY:-}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      TRUST_PROXY: ${TRUST_PROXY:-false}
+      # ── Container / Guardd integration (disabled by default in container) ─
+      VANTAGE_GUARD_SOCKET: ${VANTAGE_GUARD_SOCKET:-off}
+      PODMAN_HOST: ${PODMAN_HOST:-disabled}
+      TZ: ${TZ:-Asia/Shanghai}
+    volumes:
+      - vantage-data:/data
+      # Optional: mount host guardd API socket when running directly on VyOS:
+      # - /run/vantage/guardd-api.sock:/run/vantage/guardd-api.sock
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8787/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  vantage-data:

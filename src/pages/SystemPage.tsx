@@ -40,6 +40,7 @@ import { SegmentedMeter } from '../components/charts';
 import { AlertsOpsPanel } from '../components/AlertsOpsPanel';
 import { BackupCliCard } from '../components/BackupCliCard';
 import { BackupManagerPanel } from '../components/BackupManagerPanel';
+import { SystemUpgradeCard } from '../components/SystemUpgradeCard';
 import type { AuditLogEntry, SystemData } from '../../shared/types';
 import '../styles/secondary.css';
 
@@ -67,6 +68,8 @@ const ACTION_LABELS: Record<string, string> = {
   'security.event.resolved': '更新安全事件',
   'audit.settings.updated': '更新审计策略',
   'flows.exported': '导出审计数据',
+  'system.upgrade.apply': '在线版本升级',
+  'system.upgrade.upload': '离线包升级',
 };
 
 const SERVICE_ICONS: Record<string, LucideIcon> = {
@@ -341,6 +344,10 @@ export function SystemPage() {
           ) : (
             <BackupCliCard />
           ))}
+
+          {isAdmin && meta?.features && (
+            <SystemUpgradeCard refreshToken={adminRefreshToken} />
+          )}
 
           <section className="card system-log-card">
             <div className="system-log-head">

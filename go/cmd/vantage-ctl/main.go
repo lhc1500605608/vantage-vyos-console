@@ -13,9 +13,8 @@ import (
 	"vantage/internal/guard"
 	"vantage/internal/ipc"
 	"vantage/internal/rescue"
+	"vantage/internal/version"
 )
-
-const version = "1.0.0-phase1"
 
 type cliOptions struct {
 	direct         bool
@@ -229,7 +228,7 @@ func buildConfig(opts cliOptions) (guard.Config, error) {
 
 func usageText() string {
 	return strings.Join([]string{
-		"vantage-ctl " + version + " - pure-ASCII emergency console for Vantage guardd",
+		"vantage-ctl " + version.Version + " - pure-ASCII emergency console for Vantage guardd",
 		"",
 		"USAGE",
 		"  vantage-ctl [--direct] [--no-color] [--socket PATH] [--state-dir DIR] [TUI]",
@@ -528,7 +527,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if opts.version {
-		fmt.Fprintf(stdout, "vantage-ctl %s\n", version)
+		fmt.Fprintln(stdout, version.String("vantage-ctl"))
 		return 0
 	}
 	if opts.help {

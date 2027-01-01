@@ -50,6 +50,9 @@ func validateStaticHostMappingWrite(change Change) error {
 }
 
 func allowedDHCPServerPath(path []string) bool {
+	if len(path) == 2 && path[0] == "service" && path[1] == "dhcp-server" {
+		return true
+	}
 	if len(path) < 4 || path[0] != "service" || path[1] != "dhcp-server" || path[2] != "shared-network-name" {
 		return false
 	}
@@ -92,6 +95,12 @@ func allowedDHCPServerPath(path []string) bool {
 
 func validateDHCPServerWrite(change Change) error {
 	path := change.Path
+	if len(path) == 2 && path[0] == "service" && path[1] == "dhcp-server" {
+		if change.Action != ActionDelete || change.Value != "" {
+			return errors.New("service dhcp-server root only permits valueless delete")
+		}
+		return nil
+	}
 	// Legacy static-mapping writes keep their existing path contract.
 	if len(path) >= 7 && path[6] == "static-mapping" {
 		return nil

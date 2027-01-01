@@ -23,6 +23,7 @@ type DhcpPoolUpsertPayload struct {
 type DhcpPoolDeletePayload struct {
 	Pool                DhcpPool `json:"pool"`
 	DeleteSharedNetwork bool     `json:"deleteSharedNetwork"`
+	DeleteDhcpService   bool     `json:"deleteDhcpService,omitempty"`
 }
 
 type DnsHostMappingUpsertPayload struct {
@@ -271,6 +272,7 @@ func prepareDhcpPoolDelete(ctx *PrepareContext, payload json.RawMessage) (*Prepa
 	action := NewAction(ActDhcpPoolDelete, DhcpPoolDeletePayload{
 		Pool:                *target,
 		DeleteSharedNetwork: sameNetCount <= 1,
+		DeleteDhcpService:   len(ctx.DHCP.Pools) <= 1,
 	})
 	return finish(
 		action,
@@ -619,6 +621,9 @@ func dhcpPoolUpsertOps(p DhcpPoolUpsertPayload) []VyosOp {
 }
 
 func dhcpPoolDeleteOps(p DhcpPoolDeletePayload) []VyosOp {
+	if p.DeleteDhcpService {
+		return []VyosOp{deleteOp([]string{"service", "dhcp-server"})}
+	}
 	if p.DeleteSharedNetwork {
 		return []VyosOp{deleteOp([]string{"service", "dhcp-server", "shared-network-name", p.Pool.NetworkName})}
 	}
@@ -753,12 +758,14 @@ func nextSourceNatRuleID(existing []SourceNatRule, base int) (int, error) {
 }
 
 // findDnatCompanions discovers all companion rules owned by parentDnatID via
-// the unforgeable `[VP:dnat:<id>] ` description prefix.
+// the unforgeable `[VP:dnat:<id>] ` description prefix, plus the pre-hardening
+// legacy forward rule prefix `DNAT #<id> 放行 · ` so upgrades never orphan rules.
 func findDnatCompanions(ctx *PrepareContext, parentDnatID int) (fwIDs, dnatIDs, snatIDs []int) {
 	prefix := fmt.Sprintf("[VP:dnat:%d] ", parentDnatID)
+	legacyFwdPrefix := fmt.Sprintf("DNAT #%d 放行 · ", parentDnatID)
 	if fwd := ctx.Firewall[ChainForward]; fwd != nil {
 		for _, r := range fwd.Rules {
-			if strings.HasPrefix(r.Description, prefix) {
+			if strings.HasPrefix(r.Description, prefix) || strings.HasPrefix(r.Description, legacyFwdPrefix) {
 				fwIDs = append(fwIDs, r.ID)
 			}
 		}

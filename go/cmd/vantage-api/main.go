@@ -25,18 +25,15 @@ import (
 	"vantage/internal/router"
 	"vantage/internal/settings"
 	"vantage/internal/store"
+	"vantage/internal/upgrade"
+	"vantage/internal/version"
 )
 
 func main() {
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
 	if *showVersion {
-		cfg, _ := config.Load()
-		version := "0.1.0"
-		if cfg.Version != "" {
-			version = cfg.Version
-		}
-		fmt.Printf("vantage-api %s\n", version)
+		fmt.Println(version.String("vantage-api"))
 		return
 	}
 	cfg, err := config.Load()
@@ -64,6 +61,9 @@ func main() {
 	}
 	if err := settings.Register(srv); err != nil {
 		log.Fatalf("[vantage] system settings registration failed: %v", err)
+	}
+	if err := upgrade.Register(srv); err != nil {
+		log.Fatalf("[vantage] upgrade module registration failed: %v", err)
 	}
 	// Admin-only encrypted backup management: guardd owns the passphrase and
 	// backup files; the API reaches it only through the restricted API socket.
