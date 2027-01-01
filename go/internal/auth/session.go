@@ -299,6 +299,109 @@ func (s *Service) DestroySession(token string) error {
 	return err
 }
 
+// ActiveSession is the user-visible summary of one active login session.
+// ID is a non-secret 16-hex prefix of token_hash scoped to the owning user.
+type ActiveSession struct {
+	ID         string `json:"id"`
+	CreatedAt  int64  `json:"createdAt"`
+	ExpiresAt  int64  `json:"expiresAt"`
+	LastSeenAt int64  `json:"lastSeenAt"`
+	IP         string `json:"ip"`
+	UserAgent  string `json:"userAgent"`
+	Current    bool   `json:"current"`
+}
+
+func isHex16(s string) bool {
+	if len(s) != 16 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+// ListUserSessions returns all non-expired active sessions belonging to userID.
+func (s *Service) ListUserSessions(userID int64, currentToken string) ([]ActiveSession, error) {
+	now := time.Now().UnixMilli()
+	_, _ = s.DB.Exec("DELETE FROM sessions WHERE user_id = ? AND expires_at < ?", userID, now)
+	if idle := int64(s.IdleMinutes()) * 60_000; idle > 0 {
+		_, _ = s.DB.Exec("DELETE FROM sessions WHERE user_id = ? AND last_seen_at > 0 AND ? - last_seen_at > ?", userID, now, idle)
+	}
+	currentHash := ""
+	if len(currentToken) >= 20 {
+		currentHash = HashToken(currentToken)
+	}
+	rows, err := s.DB.Query(
+		`SELECT token_hash, created_at, expires_at, COALESCE(last_seen_at, created_at), COALESCE(ip, ''), COALESCE(user_agent, '')
+		 FROM sessions WHERE user_id = ? ORDER BY COALESCE(last_seen_at, created_at) DESC, created_at DESC`,
+		userID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	currentList := []ActiveSession{}
+	others := []ActiveSession{}
+	for rows.Next() {
+		var hash, ip, ua string
+		var createdAt, expiresAt, lastSeenAt int64
+		if err := rows.Scan(&hash, &createdAt, &expiresAt, &lastSeenAt, &ip, &ua); err != nil {
+			return nil, err
+		}
+		if len(hash) < 16 {
+			continue
+		}
+		item := ActiveSession{
+			ID:         hash[:16],
+			CreatedAt:  createdAt,
+			ExpiresAt:  expiresAt,
+			LastSeenAt: lastSeenAt,
+			IP:         ip,
+			UserAgent:  ua,
+			Current:    currentHash != "" && hash == currentHash,
+		}
+		if item.Current {
+			currentList = append(currentList, item)
+		} else {
+			others = append(others, item)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return append(currentList, others...), nil
+}
+
+// RevokeSessionByID revokes one session belonging to userID by its 16-hex ID prefix.
+func (s *Service) RevokeSessionByID(userID int64, sessionID string) (bool, error) {
+	if !isHex16(sessionID) {
+		return false, model.NewAppError(400, "VALIDATION_ERROR", "会话标识无效。")
+	}
+	res, err := s.DB.Exec("DELETE FROM sessions WHERE user_id = ? AND substr(token_hash, 1, 16) = ?", userID, sessionID)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// RevokeOtherSessions revokes every session belonging to userID except currentToken.
+func (s *Service) RevokeOtherSessions(userID int64, currentToken string) (int64, error) {
+	if len(currentToken) < 20 {
+		return 0, model.NewAppError(400, "VALIDATION_ERROR", "当前会话无效。")
+	}
+	res, err := s.DB.Exec("DELETE FROM sessions WHERE user_id = ? AND token_hash != ?", userID, HashToken(currentToken))
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
 // SeedUsers mirrors server/auth.ts seedUsers. migratedFromDemo is true only on a demo->live transition.
 func SeedUsers(st *store.Store, cfg *config.Config, migratedFromDemo bool) error {
 	db := st.DB()

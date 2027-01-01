@@ -11,13 +11,53 @@ type sessionPolicyInput struct {
 	IdleMinutes *int `json:"idleMinutes"`
 }
 
-// registerSessionRoutes mounts the activity heartbeat and the admin-only inactivity policy.
+// registerSessionRoutes mounts the activity heartbeat, active session management,
+// and the admin-only inactivity policy.
 func (s *Server) registerSessionRoutes() {
 	adminOnly := func(h http.HandlerFunc) http.Handler {
 		return RequireRole(model.RoleAdmin)(h)
 	}
 	s.mux.HandleFunc("POST /api/auth/activity", s.handle(s.sessionActivity))
+	s.mux.HandleFunc("GET /api/auth/sessions", s.handle(s.sessionList))
+	s.mux.HandleFunc("DELETE /api/auth/sessions/{id}", s.handle(s.sessionRevoke))
+	s.mux.HandleFunc("POST /api/auth/sessions/revoke-others", s.handle(s.sessionRevokeOthers))
 	s.mux.Handle("PUT /api/auth/session-policy", adminOnly(s.handle(s.sessionPolicyUpdate)))
+}
+
+func (s *Server) sessionList(w http.ResponseWriter, r *http.Request) error {
+	user := UserFromRequest(r)
+	items, err := s.Auth.ListUserSessions(user.ID, sessionTokenFromRequest(r))
+	if err != nil {
+		return err
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{"sessions": items})
+	return nil
+}
+
+func (s *Server) sessionRevoke(w http.ResponseWriter, r *http.Request) error {
+	user := UserFromRequest(r)
+	id := r.PathValue("id")
+	removed, err := s.Auth.RevokeSessionByID(user.ID, id)
+	if err != nil {
+		return err
+	}
+	if !removed {
+		return model.NewAppError(404, "NOT_FOUND", "未找到对应的活跃会话。")
+	}
+	s.Audit(r, "auth.session.revoked", user.Username, fmt.Sprintf("下线会话 %s", id))
+	WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+	return nil
+}
+
+func (s *Server) sessionRevokeOthers(w http.ResponseWriter, r *http.Request) error {
+	user := UserFromRequest(r)
+	removed, err := s.Auth.RevokeOtherSessions(user.ID, sessionTokenFromRequest(r))
+	if err != nil {
+		return err
+	}
+	s.Audit(r, "auth.sessions.revoked_others", user.Username, fmt.Sprintf("踢出其他 %d 台设备会话", removed))
+	WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "removed": removed})
+	return nil
 }
 
 // sessionActivity is sent by the browser only after real user input (mouse, keyboard, touch).

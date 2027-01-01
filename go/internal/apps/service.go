@@ -757,6 +757,32 @@ func (c *AppCenter) Logs(ctx context.Context, reference string, tail int) (conta
 	return c.backend.Logs(ctx, reference, tail)
 }
 
+// StreamLogs streams live container stdout/stderr lines via the backend's LogStreamer capability.
+func (c *AppCenter) StreamLogs(ctx context.Context, reference string, tail int, onLine func(string) error) error {
+	if !containerRefRe.MatchString(reference) {
+		return model.NewAppError(400, "VALIDATION_ERROR", "容器引用无效。")
+	}
+	streamer, ok := c.backend.(containers.LogStreamer)
+	if !ok {
+		return model.NewAppError(501, "STREAM_UNSUPPORTED", "当前容器后端不支持实时日志流。")
+	}
+	return streamer.StreamLogs(ctx, reference, tail, onLine)
+}
+
+// UpdateContainer pulls the latest image for reference and recreates it with preserved config/volumes.
+func (c *AppCenter) UpdateContainer(ctx context.Context, reference string) (containers.DockerContainer, error) {
+	if !containerRefRe.MatchString(reference) {
+		return containers.DockerContainer{}, model.NewAppError(400, "VALIDATION_ERROR", "容器引用无效。")
+	}
+	updater, ok := c.backend.(containers.ContainerUpdater)
+	if !ok {
+		return containers.DockerContainer{}, model.NewAppError(501, "UPDATE_UNSUPPORTED", "当前容器后端不支持一键镜像更新重建。")
+	}
+	c.opMu.Lock()
+	defer c.opMu.Unlock()
+	return updater.UpdateContainer(ctx, reference)
+}
+
 // ContainerAction runs start/stop/restart directly against any container reference.
 func (c *AppCenter) ContainerAction(ctx context.Context, reference, action string) (containers.DockerContainer, error) {
 	if !containerRefRe.MatchString(reference) {

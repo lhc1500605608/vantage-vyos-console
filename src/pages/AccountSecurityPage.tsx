@@ -25,6 +25,7 @@ import { useDocumentTitle } from '../components/AppShell';
 import { RecoveryCodesPanel } from '../components/RecoveryCodesPanel';
 import { PasskeyPanel } from '../components/PasskeyPanel';
 import { ApiKeysPanel } from '../components/ApiKeysPanel';
+import { ActiveSessionsPanel } from '../components/ActiveSessionsPanel';
 import { AvatarBadge, AvatarPicker, type AvatarChange } from '../components/AvatarPicker';
 import { QRCodeSVG } from 'qrcode.react';
 import { formatCountdown, formatDateTime, roleLabel } from '../lib/format';
@@ -819,6 +820,8 @@ export function AccountSecurityPage() {
                 onRecoveryCodesIssued={issueRecoveryCodes}
                 onIdentityChanged={syncIdentity}
               />
+
+              <ActiveSessionsPanel />
 
               <ApiKeysPanel />
 

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"vantage/internal/auth"
 	"vantage/internal/backup"
@@ -34,10 +35,13 @@ type StatusResponse struct {
 
 // Module wires the admin-only backup endpoints to the guardd backup client.
 type Module struct {
-	client *Client
-	ctx    context.Context
-	cancel context.CancelFunc
-	webdav *backupconfig.Service
+	client    *Client
+	ctx       context.Context
+	cancel    context.CancelFunc
+	webdav    *backupconfig.Service
+	db        *sql.DB
+	schedMu   sync.Mutex
+	schedOnce sync.Once
 }
 
 // NewModule builds a backup module bound to guardd's API socket. An empty
@@ -63,6 +67,8 @@ func NewModuleWithConfig(socket string, db *sql.DB, rawDataKey string) (*Module,
 	}
 	module := NewModule(socket)
 	module.webdav = configSvc
+	module.db = db
+	module.startScheduler()
 	return module, nil
 }
 
@@ -103,6 +109,8 @@ func (m *Module) Register(srv *httpapi.Server) error {
 	mux.Handle("PUT /api/backups/webdav", admin(m.handleWebDAVPut(srv)))
 	mux.Handle("DELETE /api/backups/webdav", admin(m.handleWebDAVDelete(srv)))
 	mux.Handle("POST /api/backups/webdav/probe-cert", admin(m.handleWebDAVProbeCert(srv)))
+	mux.Handle("GET /api/backups/schedule", admin(m.handleScheduleGet()))
+	mux.Handle("PUT /api/backups/schedule", admin(m.handleSchedulePut(srv)))
 	return nil
 }
 

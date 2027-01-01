@@ -263,6 +263,11 @@ export function ContainersPage() {
   const [logsData, setLogsData] = useState<ContainerLogs | null>(null);
   const [logsLoading, setLogsLoading] = useState(false);
   const [logsError, setLogsError] = useState<string | null>(null);
+  const [logsLive, setLogsLive] = useState(false);
+  const [updatingId, setUpdatingId] = useState<string | null>(null);
+  const [updateTarget, setUpdateTarget] = useState<DockerContainer | null>(null);
+  const logsPreRef = useRef<HTMLPreElement | null>(null);
+  const logsSourceRef = useRef<EventSource | null>(null);
   const logsSeq = useRef(0);
 
   const engine = data?.engine;
@@ -511,13 +516,67 @@ export function ContainersPage() {
     }
   };
 
+  const stopLogsStream = () => {
+    if (logsSourceRef.current) {
+      logsSourceRef.current.close();
+      logsSourceRef.current = null;
+    }
+    setLogsLive(false);
+  };
+
+  const startLogsStream = (container: DockerContainer) => {
+    stopLogsStream();
+    setLogsLive(true);
+    setLogsError(null);
+    const es = new EventSource(`/api/containers/${encodeURIComponent(container.id)}/logs/stream?tail=100`, { withCredentials: true });
+    logsSourceRef.current = es;
+    setLogsData((prev) => prev ?? { containerId: container.id, name: container.name, lines: [], tail: 100, truncated: false, simulated: false });
+    es.onmessage = (ev) => {
+      try {
+        const line = JSON.parse(ev.data) as string;
+        setLogsData((prev) => {
+          const base = prev ?? { containerId: container.id, name: container.name, lines: [], tail: 100, truncated: false, simulated: false };
+          const nextLines = [...base.lines, line];
+          if (nextLines.length > 600) nextLines.splice(0, nextLines.length - 600);
+          return { ...base, lines: nextLines };
+        });
+        window.requestAnimationFrame(() => {
+          if (logsPreRef.current) logsPreRef.current.scrollTop = logsPreRef.current.scrollHeight;
+        });
+      } catch {
+        // Ignore malformed SSE event.
+      }
+    };
+    es.onerror = () => {
+      stopLogsStream();
+    };
+  };
+
+  const handleUpdateContainer = async () => {
+    if (!updateTarget) return;
+    const target = updateTarget;
+    setUpdatingId(target.id);
+    try {
+      await api(`/containers/${encodeURIComponent(target.id)}/update`, { method: 'POST', body: {} });
+      toast.success(`已拉取最新镜像并重建容器 ${target.name}（存储卷与配置已保留）。`, '镜像更新完成');
+      setUpdateTarget(null);
+      refetch();
+    } catch (err) {
+      toast.error(errorMessage(err), '镜像更新失败');
+    } finally {
+      setUpdatingId(null);
+    }
+  };
+
   const openLogs = (container: DockerContainer) => {
     if (!containerCapabilities(container).logs || !engineReady) return;
+    stopLogsStream();
     setLogsTarget(container);
     void fetchLogs(container, true);
   };
 
   const closeLogs = () => {
+    stopLogsStream();
     logsSeq.current += 1;
     setLogsTarget(null);
     setLogsData(null);
@@ -890,16 +949,28 @@ export function ContainersPage() {
                                 </>
                               )}
                               {caps.remove && (
-                                <button
-                                  type="button"
-                                  className="icon-btn danger-hover"
-                                  aria-label={`删除容器 ${container.name}`}
-                                  title={!engineReady ? '引擎不可用，无法删除' : busy ? '正在操作…' : '删除容器'}
-                                  disabled={!engineReady || Boolean(busy)}
-                                  onClick={() => openConfirm({ kind: 'container', container })}
-                                >
-                                  <Trash2 size={15} />
-                                </button>
+                                <>
+                                  <button
+                                    type="button"
+                                    className="icon-btn"
+                                    aria-label={`更新镜像并重建 ${container.name}`}
+                                    title={!engineReady ? '引擎不可用' : updatingId === container.id ? '正在更新镜像…' : '拉取最新镜像并保留卷重建'}
+                                    disabled={!engineReady || Boolean(busy) || updatingId !== null}
+                                    onClick={() => setUpdateTarget(container)}
+                                  >
+                                    {updatingId === container.id ? <Spinner size={14} /> : <Download size={15} />}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="icon-btn danger-hover"
+                                    aria-label={`删除容器 ${container.name}`}
+                                    title={!engineReady ? '引擎不可用，无法删除' : busy ? '正在操作…' : '删除容器'}
+                                    disabled={!engineReady || Boolean(busy)}
+                                    onClick={() => openConfirm({ kind: 'container', container })}
+                                  >
+                                    <Trash2 size={15} />
+                                  </button>
+                                </>
                               )}
                             </div>
                           )}
@@ -1216,11 +1287,23 @@ export function ContainersPage() {
             size="lg"
             footer={
               <>
-                <span className="ctr-modal-footnote">日志仅作纯文本显示，不会执行。</span>
+                <span className="ctr-modal-footnote">{logsLive ? 'SSE 实时日志追踪中…' : '日志仅作纯文本显示，不会执行。'}</span>
+                <button
+                  type="button"
+                  className={cx('btn', logsLive ? 'btn-primary' : 'btn-secondary')}
+                  onClick={() => {
+                    if (!logsTarget) return;
+                    if (logsLive) stopLogsStream();
+                    else startLogsStream(logsTarget);
+                  }}
+                >
+                  {logsLive ? <Square size={14} /> : <Play size={14} />}
+                  {logsLive ? '暂停实时追踪' : '实时追踪 (SSE)'}
+                </button>
                 <button
                   type="button"
                   className="btn btn-secondary"
-                  onClick={() => { if (logsTarget) void fetchLogs(logsTarget, false); }}
+                  onClick={() => { stopLogsStream(); if (logsTarget) void fetchLogs(logsTarget, false); }}
                   disabled={logsLoading}
                 >
                   <RefreshCw size={15} className={logsLoading ? 'spin' : undefined} />
@@ -1265,15 +1348,29 @@ export function ContainersPage() {
                   </Notice>
                 )}
                 {logsData ? (
-                  <pre className={cx('ctr-logs-pre mono', logsLoading && 'is-refreshing')} aria-label="容器日志内容" tabIndex={0}>
+                  <pre ref={logsPreRef} className={cx('ctr-logs-pre mono', logsLoading && 'is-refreshing')} aria-label="容器日志内容" tabIndex={0}>
                     {logsData.lines.length > 0 ? logsData.lines.join('\n') : '（暂无日志输出）'}
                   </pre>
                 ) : (!logsError && !logsLoading) ? (
-                  <pre className="ctr-logs-pre mono" aria-label="容器日志内容" tabIndex={0}>（暂无日志输出）</pre>
+                  <pre ref={logsPreRef} className="ctr-logs-pre mono" aria-label="容器日志内容" tabIndex={0}>（暂无日志输出）</pre>
                 ) : null}
               </div>
             )}
           </Modal>
+
+          <ConfirmDialog
+            open={Boolean(updateTarget)}
+            title="拉取最新镜像并重建容器？"
+            description={
+              updateTarget ? (
+                <>将先拉取 <strong className="mono">{updateTarget.image}</strong> 的最新镜像，再保留原端口、环境变量与命名卷原地重建容器 <strong>{updateTarget.name}</strong>。重建期间服务会有短暂中断。</>
+              ) : undefined
+            }
+            confirmLabel="拉取并重建"
+            busy={Boolean(updatingId)}
+            onClose={() => { if (!updatingId) setUpdateTarget(null); }}
+            onConfirm={() => void handleUpdateContainer()}
+          />
 
           {confirmTarget && (() => {
             const copy = confirmCopy(confirmTarget);
@@ -1393,6 +1490,20 @@ export function ContainersPage() {
             </form>
           </Modal>
 
+          <ConfirmDialog
+            open={Boolean(updateTarget)}
+            title="拉取最新镜像并重建容器？"
+            description={
+              updateTarget ? (
+                <>将先拉取 <strong className="mono">{updateTarget.image}</strong> 的最新镜像，再保留原端口、环境变量与命名卷原地重建容器 <strong>{updateTarget.name}</strong>。重建期间服务会有短暂中断。</>
+              ) : undefined
+            }
+            confirmLabel="拉取并重建"
+            busy={Boolean(updatingId)}
+            onClose={() => { if (!updatingId) setUpdateTarget(null); }}
+            onConfirm={() => void handleUpdateContainer()}
+          />
+
           <Modal
             open={volumeOpen}
             onClose={closeVolumeModal}
@@ -1430,6 +1541,20 @@ export function ContainersPage() {
               {volumeError && <Notice tone="danger" compact>{volumeError}</Notice>}
             </form>
           </Modal>
+
+          <ConfirmDialog
+            open={Boolean(updateTarget)}
+            title="拉取最新镜像并重建容器？"
+            description={
+              updateTarget ? (
+                <>将先拉取 <strong className="mono">{updateTarget.image}</strong> 的最新镜像，再保留原端口、环境变量与命名卷原地重建容器 <strong>{updateTarget.name}</strong>。重建期间服务会有短暂中断。</>
+              ) : undefined
+            }
+            confirmLabel="拉取并重建"
+            busy={Boolean(updatingId)}
+            onClose={() => { if (!updatingId) setUpdateTarget(null); }}
+            onConfirm={() => void handleUpdateContainer()}
+          />
         </>
       )}
 

@@ -12,7 +12,7 @@ import {
 import { api, ApiRequestError, downloadBackupCiphertext, errorMessage } from '../api';
 import { useToast } from '../context/ToastContext';
 import { formatBytes, formatCount } from '../lib/format';
-import { Badge, EmptyState, LoadingState, Notice, Spinner } from './ui';
+import { Badge, EmptyState, LoadingState, Notice, Spinner, Switch } from './ui';
 import { BackupWebDAVDialog } from './BackupWebDAVDialog';
 import type {
   BackupEntry,
@@ -250,6 +250,9 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
   const [verifyResult, setVerifyResult] = useState<BackupVerifyResult | null>(null);
   const [webdavConfig, setWebdavConfig] = useState<BackupWebDAVConfigView | null>(null);
   const [webdavDialogOpen, setWebdavDialogOpen] = useState(false);
+  const [schedule, setSchedule] = useState<{ enabled: boolean; intervalHours: number; lastRunAt?: number; lastStatus?: string; lastDetail?: string; nextRunAt?: number } | null>(null);
+  const [schedDraft, setSchedDraft] = useState<{ enabled: boolean; intervalHours: number }>({ enabled: false, intervalHours: 24 });
+  const [savingSched, setSavingSched] = useState(false);
   // Synchronous guard so a double click cannot submit two backup, verify or download requests before React re-renders.
   const actionInFlight = useRef(false);
 
@@ -286,7 +289,31 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
     } catch {
       // Older backends may not expose WebDAV config endpoints.
     }
+    try {
+      const sched = await api<{ enabled: boolean; intervalHours: number; lastRunAt?: number; lastStatus?: string; lastDetail?: string; nextRunAt?: number }>('/backups/schedule');
+      setSchedule(sched);
+      setSchedDraft({ enabled: sched.enabled, intervalHours: sched.intervalHours || 24 });
+    } catch {
+      // Optional schedule endpoint.
+    }
   }, []);
+
+  const handleSaveSchedule = async () => {
+    setSavingSched(true);
+    try {
+      const updated = await api<{ enabled: boolean; intervalHours: number; lastRunAt?: number; lastStatus?: string; lastDetail?: string; nextRunAt?: number }>('/backups/schedule', {
+        method: 'PUT',
+        body: schedDraft,
+      });
+      setSchedule(updated);
+      setSchedDraft({ enabled: updated.enabled, intervalHours: updated.intervalHours });
+      toast.success(updated.enabled ? `已开启定时自动备份（每 ${updated.intervalHours} 小时）。` : '已关闭定时自动备份。', '备份计划已更新');
+    } catch (err) {
+      toast.error(errorMessage(err), '保存备份计划失败');
+    } finally {
+      setSavingSched(false);
+    }
+  };
 
   useEffect(() => {
     void fetchWebDAVConfig();
@@ -599,6 +626,53 @@ export function BackupManagerPanel({ refreshToken = 0 }: { refreshToken?: number
                 <p className="backup-last-op-detail">尚无备份或校验记录。</p>
               )}
             </div>
+
+            {schedule && (
+              <div className="backup-last-op" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <h4 style={{ margin: 0, display: 'inline-flex', alignItems: 'center', gap: 6 }}><Clock3 size={13} aria-hidden="true" />定时自动备份</h4>
+                    <Badge tone={schedule.enabled ? 'success' : 'neutral'} dot>{schedule.enabled ? `每 ${schedule.intervalHours} 小时` : '已关闭'}</Badge>
+                  </div>
+                  <p className="backup-last-op-detail" style={{ margin: 0 }}>
+                    {schedule.enabled && schedule.nextRunAt
+                      ? `下次自动归档：${formatLocalTime(schedule.nextRunAt)}${schedule.lastDetail ? ` · 上次：${schedule.lastDetail}` : ''}`
+                      : schedule.lastDetail || '开启后将按周期自动触发加密归档，并按 WebDAV 配置自动上传。'}
+                  </p>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                  <Switch
+                    checked={schedDraft.enabled}
+                    onChange={(enabled) => setSchedDraft((prev) => ({ ...prev, enabled }))}
+                    disabled={savingSched}
+                    label="启用定时自动备份"
+                  />
+                  <select
+                    className="select"
+                    style={{ width: 'auto', minWidth: 110 }}
+                    value={schedDraft.intervalHours}
+                    onChange={(e) => setSchedDraft((prev) => ({ ...prev, intervalHours: Number(e.target.value) }))}
+                    disabled={savingSched || !schedDraft.enabled}
+                    aria-label="定时备份周期"
+                  >
+                    <option value={6}>每 6 小时</option>
+                    <option value={12}>每 12 小时</option>
+                    <option value={24}>每天（24h）</option>
+                    <option value={72}>每 3 天</option>
+                    <option value={168}>每周（7天）</option>
+                  </select>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => void handleSaveSchedule()}
+                    disabled={savingSched || (schedDraft.enabled === schedule.enabled && schedDraft.intervalHours === schedule.intervalHours)}
+                  >
+                    {savingSched ? <Spinner size={13} /> : null}
+                    保存计划
+                  </button>
+                </div>
+              </div>
+            )}
 
             <div className="backup-actions">
               <button

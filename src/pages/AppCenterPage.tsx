@@ -265,7 +265,7 @@ export function AppCenterPage() {
   const installingRef = useRef(false);
 
   const engine = data?.engine;
-  const publicHost = data?.publicHost ?? null;
+  const publicHost = data?.publicHost || (typeof window !== 'undefined' && window.location.hostname ? window.location.hostname : null);
   const consoleHostname = typeof window === 'undefined' ? null : window.location.hostname;
   const loopbackFallback = isLoopbackHost(consoleHostname);
   const bindIp = bindPreset === 'custom' ? bindCustom.trim() : bindPreset;

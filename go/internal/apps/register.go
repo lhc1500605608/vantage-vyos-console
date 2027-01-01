@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"vantage/internal/auth"
@@ -227,6 +228,8 @@ func (m *Module) Mount(srv *httpapi.Server) {
 	mux.Handle("GET /api/containers", m.endpoint(m.handleContainers))
 	mux.Handle("GET /api/containers/insights", m.endpoint(m.handleContainerInsights))
 	mux.Handle("GET /api/containers/{id}/logs", m.endpoint(m.handleContainerLogs))
+	mux.Handle("GET /api/containers/{id}/logs/stream", m.endpoint(m.handleContainerLogsStream))
+	mux.Handle("POST /api/containers/{id}/update", m.endpoint(m.handleUpdateContainer))
 	for _, action := range []string{"start", "stop", "restart"} {
 		mux.Handle("POST /api/containers/{id}/"+action, m.endpoint(m.containerActionHandler(action)))
 	}
@@ -356,6 +359,110 @@ func (m *Module) handleContainerLogs(w http.ResponseWriter, r *http.Request) err
 		return err
 	}
 	httpapi.WriteJSON(w, http.StatusOK, logs)
+	return nil
+}
+
+func (m *Module) handleContainerLogsStream(w http.ResponseWriter, r *http.Request) error {
+	user, err := requireUser(r)
+	if err != nil {
+		return err
+	}
+	tail := 100
+	if rawTail := r.URL.Query().Get("tail"); rawTail != "" {
+		if parsed, convErr := strconv.Atoi(rawTail); convErr == nil && parsed >= 1 && parsed <= 500 {
+			tail = parsed
+		}
+	}
+	reference := r.PathValue("id")
+	raw, err := m.Center.GetContainers(r.Context())
+	if err != nil {
+		return err
+	}
+	target := containers.FindContainer(raw.Containers, reference)
+	if !containers.CanUseContainer(user, target, containers.CapabilityLogs) {
+		return forbidden("当前账号没有查看该容器日志的权限。")
+	}
+	containerRef := reference
+	if target != nil {
+		containerRef = target.ID
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		return model.NewAppError(500, "STREAM_UNSUPPORTED", "当前响应通道不支持流式推送。")
+	}
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	flusher.Flush()
+
+	var writeMu sync.Mutex
+	sendLine := func(line string) error {
+		encoded, err := json.Marshal(line)
+		if err != nil {
+			return nil
+		}
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		if _, err := fmt.Fprintf(w, "data: %s\n\n", encoded); err != nil {
+			return err
+		}
+		flusher.Flush()
+		return nil
+	}
+
+	keepaliveDone := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(20 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-keepaliveDone:
+				return
+			case <-ticker.C:
+				writeMu.Lock()
+				_, _ = w.Write([]byte(": keepalive\n\n"))
+				flusher.Flush()
+				writeMu.Unlock()
+			}
+		}
+	}()
+	defer close(keepaliveDone)
+
+	_ = m.Center.StreamLogs(r.Context(), containerRef, tail, sendLine)
+	return nil
+}
+
+func (m *Module) handleUpdateContainer(w http.ResponseWriter, r *http.Request) error {
+	user, err := requireUser(r)
+	if err != nil {
+		return err
+	}
+	reference := r.PathValue("id")
+	raw, err := m.Center.GetContainers(r.Context())
+	if err != nil {
+		return err
+	}
+	target := containers.FindContainer(raw.Containers, reference)
+	if !containers.CanUseContainer(user, target, containers.CapabilityDelete) {
+		return forbidden("当前账号没有更新并重建该容器的权限。")
+	}
+	containerRef := reference
+	targetName := reference
+	if target != nil {
+		containerRef = target.ID
+		targetName = target.Name
+	}
+	updated, err := m.Center.UpdateContainer(r.Context(), containerRef)
+	if err != nil {
+		m.srv.AuditResult(r, "containers.update", targetName, "更新镜像并重建容器失败："+err.Error(), "failure")
+		return err
+	}
+	m.srv.Audit(r, "containers.update", updated.Name, fmt.Sprintf("拉取最新镜像 %s 并重建容器完成", updated.Image))
+	httpapi.WriteJSON(w, http.StatusOK, map[string]any{"container": updated})
 	return nil
 }
 
