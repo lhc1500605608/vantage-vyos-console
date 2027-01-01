@@ -457,7 +457,7 @@
 
 .notify-popover {
   position: absolute;
-  top: calc(100% + 10px);
+  top: calc(100% + 16px);
   right: 0;
   z-index: 70;
   width: 376px;

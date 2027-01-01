@@ -6,23 +6,16 @@
 
 [![Release](https://img.shields.io/github/v/release/lhc1500605608/vantage-vyos-console?include_prereleases&style=flat&color=1f6feb)](https://github.com/lhc1500605608/vantage-vyos-console/releases)
 [![Stars](https://img.shields.io/github/stars/lhc1500605608/vantage-vyos-console?style=flat&logo=github&color=f59e0b)](https://github.com/lhc1500605608/vantage-vyos-console/stargazers)
-[![Forks](https://img.shields.io/github/forks/lhc1500605608/vantage-vyos-console?style=flat&logo=git&color=6366f1)](https://github.com/lhc1500605608/vantage-vyos-console/network/members)
-[![Issues](https://img.shields.io/github/issues/lhc1500605608/vantage-vyos-console?style=flat&color=F48D73)](https://github.com/lhc1500605608/vantage-vyos-console/issues)
 [![Last Commit](https://img.shields.io/github/last-commit/lhc1500605608/vantage-vyos-console?style=flat&color=2ea043)](https://github.com/lhc1500605608/vantage-vyos-console/commits/main)
-[![Visitors](https://api.visitorbadge.io/api/visitors?path=https%3A%2F%2Fgithub.com%2Flhc1500605608%2Fvantage-vyos-console&label=Visitors&countColor=%230e8a16&style=flat)](https://github.com/lhc1500605608/vantage-vyos-console)
+[![Release CI](https://github.com/lhc1500605608/vantage-vyos-console/actions/workflows/release.yml/badge.svg)](https://github.com/lhc1500605608/vantage-vyos-console/actions/workflows/release.yml)
 [![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red?style=flat)](./LICENSE)
 
 [![Go](https://img.shields.io/badge/Go-1.26-00ADD8?style=flat&logo=go&logoColor=white)](https://go.dev/)
 [![React](https://img.shields.io/badge/React-19-61DAFB?style=flat&logo=react&logoColor=111827)](https://react.dev/)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178C6?style=flat&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
-[![SQLite](https://img.shields.io/badge/SQLite-Embedded-003B57?style=flat&logo=sqlite&logoColor=white)](https://www.sqlite.org/)
 [![VyOS](https://img.shields.io/badge/VyOS-2026.x%20%2F%201.5%2B-FF9000?style=flat&logo=linux&logoColor=white)](https://vyos.io/)
 [![Podman / Docker](https://img.shields.io/badge/Podman%20%2F%20Docker-Ready-892CA0?style=flat&logo=podman&logoColor=white)](./docker-compose.yml)
-[![Memory](https://img.shields.io/badge/RSS-~55%20MiB-2ea043?style=flat)](./docs/GO-NATIVE.md)
-
 [![Antigravity](https://img.shields.io/badge/Built%20with-Antigravity-4285F4?style=flat&logo=googlegemini&logoColor=white)](https://antigravity.google/)
 [![DeepSeek Harness](https://img.shields.io/badge/Co--built%20with-DeepSeek%20Harness-4D6BFE?style=flat&logo=deepseek&logoColor=white)](https://www.deepseek.com/)
-[![Release CI](https://github.com/lhc1500605608/vantage-vyos-console/actions/workflows/release.yml/badge.svg)](https://github.com/lhc1500605608/vantage-vyos-console/actions/workflows/release.yml)
 
 <p>
   <a href="#核心特性">核心特性</a> ·
@@ -30,7 +23,7 @@
   <a href="#快速部署与升级">快速部署与升级</a> ·
   <a href="#变更安全与纵深防御">安全设计</a> ·
   <a href="#界面预览">界面预览</a> ·
-  <a href="#本地开发与测试">开发指南</a> ·
+  <a href="https://github.com/lhc1500605608/vantage-vyos-console/wiki">项目 Wiki</a> ·
   <a href="#许可证">许可证</a>
 </p>
 
@@ -66,19 +59,19 @@
 
 ```mermaid
 flowchart LR
-    Browser["浏览器 / 移动端 WebUI"] -->|HTTPS / HTTP| API["vantage-api (非特权 uid=999)\nREST API · SPA · SQLite"]
-    API -->|HTTPS API Key| VyOS["VyOS HTTP API"]
-    API -->|Unix Socket (受限 OP)| Guardd["vantage-guardd (root)\ncommit-confirm · 失联回滚\n加密备份 · 原子自升级 · 只读观测"]
-    API -.->|可选 Unix Socket| Podman["Rootless Podman\n容器 · Compose · 应用商店"]
-    SSH["SSH / 串口管理员"] --> CTL["vantage-ctl\n纯 ASCII 应急 TUI / CLI"]
-    CTL -->|Admin Unix Socket| Guardd
+    Browser["浏览器 / 移动端 WebUI"] -->|"HTTPS / HTTP"| API["vantage-api · 非特权 uid=999<br/>REST API · SPA · SQLite"]
+    API -->|"HTTPS API Key"| VyOS["VyOS HTTP API"]
+    API -->|"Unix Socket · 受限 OP"| Guardd["vantage-guardd · root<br/>commit-confirm · 失联回滚<br/>加密备份 · 原子自升级 · 只读观测"]
+    API -.->|"可选 Unix Socket"| Podman["Rootless Podman<br/>容器 · Compose · 应用商店"]
+    SSH["SSH / 串口管理员"] --> CTL["vantage-ctl<br/>纯 ASCII 应急 TUI / CLI"]
+    CTL -->|"Admin Unix Socket"| Guardd
 ```
 
 ---
 
 ## 快速部署与升级
 
-> 完整参数、环境变量与排错指引请见 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)。
+> 更多详细部署参数、备份恢复、API 与安全架构文档请查阅 **[项目 Wiki](https://github.com/lhc1500605608/vantage-vyos-console/wiki)**。
 
 ### 1. VyOS 一键命令行安装 / 升级 / 回滚（推荐）
 
@@ -160,56 +153,6 @@ docker compose pull && docker compose up -d
     </td>
   </tr>
 </table>
-
----
-
-## 本地开发与测试
-
-环境要求：**Go ≥ 1.26**、**Node.js ≥ 22.13**。
-
-```sh
-# 1. 安装前端依赖并启动 Vite 开发服务器（http://127.0.0.1:5173）
-npm ci
-npm run dev
-
-# 2. 启动本地 Go API（默认 demo 演示模式，监听 http://127.0.0.1:8787）
-cd go && go run ./cmd/vantage-api
-
-# 3. 运行全量测试与生产构建
-cd go && go test ./internal/... ./cmd/...
-npm run typecheck && npm run build
-
-# 4. 本地打包 VyOS 发行包（含 SHA256SUMS）
-VERSION=v0.3.0 ARCH=amd64 sh deploy/build-release.sh
-```
-
-> 演示模式默认账号：`admin / admin`（管理员）、`operator / ops-demo`（操作员）、`viewer / view-demo`（只读访客）。请勿将默认口令的演示模式暴露到公网。
-
----
-
-## 文档索引
-
-| 文档 | 内容 |
-| --- | --- |
-| [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | VyOS CLI 一键部署、Docker Compose、WebUI 升级与 Release 构建手册 |
-| [docs/GO-NATIVE.md](docs/GO-NATIVE.md) | Go 原生三件套架构、`vantage-guardd` 与 `vantage-ctl` 应急 TUI 详解 |
-| [docs/ENCRYPTED-BACKUP.md](docs/ENCRYPTED-BACKUP.md) | 加密配置备份、SQLite 灾备归档、WebDAV 同步与离线恢复指南 |
-| [docs/PHASE2-SECURITY.md](docs/PHASE2-SECURITY.md) / [PHASE3](docs/PHASE3-SECURITY.md) | RBAC、TOTP / Passkeys、Secrets Vault、OIDC 与主密钥轮换安全设计 |
-| [docs/API.md](docs/API.md) | REST API 接口参考 |
-
----
-
-## Star History
-
-<div align="center">
-  <a href="https://star-history.com/#lhc1500605608/vantage-vyos-console&Date">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=lhc1500605608/vantage-vyos-console&type=Date&theme=dark" />
-      <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=lhc1500605608/vantage-vyos-console&type=Date" />
-      <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=lhc1500605608/vantage-vyos-console&type=Date" width="80%" />
-    </picture>
-  </a>
-</div>
 
 ---
 

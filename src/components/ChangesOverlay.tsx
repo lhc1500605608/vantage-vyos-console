@@ -417,11 +417,10 @@ export function ChangesOverlay() {
           <Drawer
             open={drawerOpen}
             onClose={handleDrawerClose}
-            variant="sheet"
             title="变更中心"
             subtitle="更改先暂存，应用后限时确认保留"
             icon={<History size={18} />}
-            width={660}
+            width={520}
             headerExtra={
               <div className="changes-sheet-toolbar">
                 <Segmented

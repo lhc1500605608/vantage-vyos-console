@@ -1028,10 +1028,7 @@ html[data-panel-glass='true'] .card,
 html[data-panel-glass='true'] .stat-card,
 html[data-panel-glass='true'] .metric-tile,
 html[data-panel-glass='true'] .overview-guide,
-html[data-panel-glass='true'] .notify-popover,
 html[data-panel-glass='true'] .palette,
-html[data-panel-glass='true'] .modal,
-html[data-panel-glass='true'] .drawer,
 html[data-panel-glass='true'] .toast,
 html[data-panel-glass='true'] .fw-summary,
 html[data-panel-glass='true'] .ctr-engine-strip,
@@ -1104,7 +1101,8 @@ html[data-panel-glass='true'] .diag-fields > div,
 html[data-panel-glass='true'] .diag-wol-result,
 html[data-panel-glass='true'] .alerts-facts,
 html[data-panel-glass='true'] .alerts-fact,
-html[data-panel-glass='true'] .alerts-config,
+html[data-panel-glass='true'] .alerts-config-item,
+html[data-panel-glass='true'] .alerts-channel-form,
 html[data-panel-glass='true'] .alerts-channel-item,
 html[data-panel-glass='true'] .alerts-form,
 html[data-panel-glass='true'] .alerts-panel,
@@ -1290,11 +1288,13 @@ html[data-panel-glass='true'] .topbar {
 }
 
 html[data-panel-glass='true'] .appearance-dialog,
+html[data-panel-glass='true'] .modal,
 html[data-panel-glass='true'] .notify-popover,
 html[data-panel-glass='true'] .drawer {
-  background: color-mix(in srgb, var(--surface) var(--appearance-overlay-opacity, 88%), transparent);
-  -webkit-backdrop-filter: blur(var(--appearance-overlay-blur, 14px)) saturate(1.15);
-  backdrop-filter: blur(var(--appearance-overlay-blur, 14px)) saturate(1.15);
+  background: color-mix(in srgb, var(--surface) 88%, transparent) !important;
+  -webkit-backdrop-filter: blur(22px) saturate(1.25);
+  backdrop-filter: blur(22px) saturate(1.25);
+  border-color: color-mix(in srgb, var(--line-strong) 82%, transparent) !important;
   box-shadow: var(--shadow-float);
 }
 
