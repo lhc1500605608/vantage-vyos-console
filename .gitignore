@@ -14,3 +14,17 @@ data/
 e2e/artifacts/
 .agent-teams/
 .DS_Store
+
+# Internal engineering reports, test evidence and working notes stay local.
+/docs/local/
+# Defensive patterns so generated verification reports cannot be published by accident.
+/docs/WAVE*.md
+/docs/PRODUCTION-*.md
+/docs/HARDWARE-TEST*.md
+/docs/KALI-*.md
+/docs/SECURITY-PENTEST*.md
+/docs/*-ASSESSMENT.md
+/docs/*-TODO.md
+/docs/*-REMEDIATION.md
+/docs/*-REVIEW.md
+/docs/*-BENCHMARK.md

@@ -80,7 +80,7 @@ const state = await (await fetch('/api/changes', { credentials: 'same-origin' })
 
 终端分组与备注保存在 `client_metadata` 表（不依赖终端发现表，离线后保留）：group ≤ 32 字符、note ≤ 200 字符，均去除首尾空白且不允许控制字符；空 group 与 note 删除该行。写操作沿用其他写请求的 `X-Vantage-Client: web` / 同源校验，审计动作 `client.metadata.update` 只记录终端标识和操作类型，不记录内容。`bulk` 最多 500 个终端，同一事务更新，返回变更条目与数量。
 
-批量静态分配作为单个 `dhcp.reservation.import` 变更动作加入现有变更队列，载荷 `{networkName,subnet,csv}`；应用前重新校验全部行，任意冲突整批拒绝。终端限速/时段、批量导入及在线历史的实测、边界见 [WAVE10-CLIENT-GOVERNANCE.md](WAVE10-CLIENT-GOVERNANCE.md)。
+批量静态分配作为单个 `dhcp.reservation.import` 变更动作加入现有变更队列，载荷 `{networkName,subnet,csv}`；应用前重新校验全部行，任意冲突整批拒绝。
 
 ### 1.1 TOTP MFA 自助、Secrets Vault 与受保护 Apply
 

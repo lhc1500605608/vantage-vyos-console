@@ -2,7 +2,7 @@
 
 > 后续状态：恢复码、Passkeys/WebAuthn、强制 MFA、OIDC、外部密钥来源与轮换、严格 UI 已在 [PHASE3-SECURITY.md](PHASE3-SECURITY.md) 实现。本文保留第二阶段当时的模型与验收记录；下文“尚未提供 MFA 强制策略/恢复码/Passkey/OIDC”等边界以第三阶段文档为准。
 
-日期：2026-12-27。本阶段接续 [AUDIT-REMEDIATION.md](AUDIT-REMEDIATION.md)，实现交接档路线图中的独立 Compose 密钥库、TOTP 双因素认证，以及 rootless Podman / 反向代理部署模板。仍不包含任何生产环境操作或真实凭据。
+日期：2026-12-27。本阶段实现独立 Compose 密钥库、TOTP 双因素认证，以及 rootless Podman / 反向代理部署模板。仍不包含任何生产环境操作或真实凭据。
 
 ## 1. Compose Secrets Vault
 
