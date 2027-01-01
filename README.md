@@ -4,24 +4,24 @@
 
 **面向 VyOS 的现代中文网络运维控制台与配置安全守卫**
 
-[![Release](https://img.shields.io/github/v/release/lhc1500605608/vantage-vyos-console?include_prereleases&style=flat-square&color=1f6feb)](https://github.com/lhc1500605608/vantage-vyos-console/releases)
-[![Stars](https://img.shields.io/github/stars/lhc1500605608/vantage-vyos-console?style=flat-square&logo=github&color=f59e0b)](https://github.com/lhc1500605608/vantage-vyos-console/stargazers)
-[![Forks](https://img.shields.io/github/forks/lhc1500605608/vantage-vyos-console?style=flat-square&logo=git&color=6366f1)](https://github.com/lhc1500605608/vantage-vyos-console/network/members)
-[![Issues](https://img.shields.io/github/issues/lhc1500605608/vantage-vyos-console?style=flat-square&color=F48D73)](https://github.com/lhc1500605608/vantage-vyos-console/issues)
-[![Last Commit](https://img.shields.io/github/last-commit/lhc1500605608/vantage-vyos-console?style=flat-square&color=2ea043)](https://github.com/lhc1500605608/vantage-vyos-console/commits/main)
-[![Visitors](https://api.visitorbadge.io/api/visitors?path=https%3A%2F%2Fgithub.com%2Flhc1500605608%2Fvantage-vyos-console&label=Visitors&countColor=%230e8a16&style=flat-square)](https://github.com/lhc1500605608/vantage-vyos-console)
-[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red?style=flat-square)](./LICENSE)
+[![Release](https://img.shields.io/github/v/release/lhc1500605608/vantage-vyos-console?include_prereleases&style=flat&color=1f6feb)](https://github.com/lhc1500605608/vantage-vyos-console/releases)
+[![Stars](https://img.shields.io/github/stars/lhc1500605608/vantage-vyos-console?style=flat&logo=github&color=f59e0b)](https://github.com/lhc1500605608/vantage-vyos-console/stargazers)
+[![Forks](https://img.shields.io/github/forks/lhc1500605608/vantage-vyos-console?style=flat&logo=git&color=6366f1)](https://github.com/lhc1500605608/vantage-vyos-console/network/members)
+[![Issues](https://img.shields.io/github/issues/lhc1500605608/vantage-vyos-console?style=flat&color=F48D73)](https://github.com/lhc1500605608/vantage-vyos-console/issues)
+[![Last Commit](https://img.shields.io/github/last-commit/lhc1500605608/vantage-vyos-console?style=flat&color=2ea043)](https://github.com/lhc1500605608/vantage-vyos-console/commits/main)
+[![Visitors](https://api.visitorbadge.io/api/visitors?path=https%3A%2F%2Fgithub.com%2Flhc1500605608%2Fvantage-vyos-console&label=Visitors&countColor=%230e8a16&style=flat)](https://github.com/lhc1500605608/vantage-vyos-console)
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red?style=flat)](./LICENSE)
 
-[![Go](https://img.shields.io/badge/Go-1.26-00ADD8?style=flat-square&logo=go&logoColor=white)](https://go.dev/)
-[![React](https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=111827)](https://react.dev/)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
-[![SQLite](https://img.shields.io/badge/SQLite-Embedded-003B57?style=flat-square&logo=sqlite&logoColor=white)](https://www.sqlite.org/)
-[![VyOS](https://img.shields.io/badge/VyOS-2026.x%20%2F%201.5%2B-FF9000?style=flat-square&logo=linux&logoColor=white)](https://vyos.io/)
-[![Podman / Docker](https://img.shields.io/badge/Podman%20%2F%20Docker-Ready-892CA0?style=flat-square&logo=podman&logoColor=white)](./docker-compose.yml)
-[![Memory](https://img.shields.io/badge/RSS-~55%20MiB-2ea043?style=flat-square)](./docs/GO-NATIVE.md)
+[![Go](https://img.shields.io/badge/Go-1.26-00ADD8?style=flat&logo=go&logoColor=white)](https://go.dev/)
+[![React](https://img.shields.io/badge/React-19-61DAFB?style=flat&logo=react&logoColor=111827)](https://react.dev/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178C6?style=flat&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![SQLite](https://img.shields.io/badge/SQLite-Embedded-003B57?style=flat&logo=sqlite&logoColor=white)](https://www.sqlite.org/)
+[![VyOS](https://img.shields.io/badge/VyOS-2026.x%20%2F%201.5%2B-FF9000?style=flat&logo=linux&logoColor=white)](https://vyos.io/)
+[![Podman / Docker](https://img.shields.io/badge/Podman%20%2F%20Docker-Ready-892CA0?style=flat&logo=podman&logoColor=white)](./docker-compose.yml)
+[![Memory](https://img.shields.io/badge/RSS-~55%20MiB-2ea043?style=flat)](./docs/GO-NATIVE.md)
 
-[![Antigravity](https://img.shields.io/badge/Built%20with-Antigravity-4285F4?style=flat-square&logo=googlegemini&logoColor=white)](https://antigravity.google/)
-[![DeepSeek Harness](https://img.shields.io/badge/Co--built%20with-DeepSeek%20Harness-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://www.deepseek.com/)
+[![Antigravity](https://img.shields.io/badge/Built%20with-Antigravity-4285F4?style=flat&logo=googlegemini&logoColor=white)](https://antigravity.google/)
+[![DeepSeek Harness](https://img.shields.io/badge/Co--built%20with-DeepSeek%20Harness-4D6BFE?style=flat&logo=deepseek&logoColor=white)](https://www.deepseek.com/)
 [![Release CI](https://github.com/lhc1500605608/vantage-vyos-console/actions/workflows/release.yml/badge.svg)](https://github.com/lhc1500605608/vantage-vyos-console/actions/workflows/release.yml)
 
 <p>
