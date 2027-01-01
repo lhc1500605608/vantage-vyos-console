@@ -84,6 +84,7 @@ func Register(srv *httpapi.Server) error {
 	mux.Handle("GET /api/system/upgrade/status", admin(http.HandlerFunc(m.handleStatus)))
 	mux.Handle("POST /api/system/upgrade/apply", admin(http.HandlerFunc(m.handleApplyGitHub)))
 	mux.Handle("POST /api/system/upgrade/upload", admin(http.HandlerFunc(m.handleApplyUpload)))
+	mux.Handle("GET /api/system/logs", admin(http.HandlerFunc(m.handleSystemLogs)))
 	return nil
 }
 

@@ -155,11 +155,15 @@ restore_snapshot() {
 
 bootstrap_env_if_missing() {
   stage="$1"
+  FRESH_INSTALL_PASS=""
+  FRESH_INSTALL_HOST=""
   if [ ! -f "$BASE/env/api.env" ]; then
     data_key=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
-    admin_pass=$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    admin_pass="${VANTAGE_INIT_PASSWORD:-Vantage@2026!}"
     mgmt_ip=$(ip -4 -o addr show scope global 2>/dev/null | awk '{split($4,a,"/"); print a[1]; exit}')
     [ -n "$mgmt_ip" ] || mgmt_ip="0.0.0.0"
+    FRESH_INSTALL_PASS="$admin_pass"
+    FRESH_INSTALL_HOST="$mgmt_ip"
     cat > "$BASE/env/api.env" <<EOF
 VYOS_MODE=live
 VYOS_API_URL=https://127.0.0.1
@@ -180,7 +184,6 @@ PLUGIN_DIR=/config/vantage/plugins
 EOF
     chown root:vantage-api "$BASE/env/api.env"
     chmod 0640 "$BASE/env/api.env"
-    warn "Generated starter $BASE/env/api.env (admin password: ${admin_pass}). Please set VYOS_API_KEY and restart vantage-api."
   fi
   if [ ! -f "$BASE/env/guardd.env" ]; then
     mgmt_iface=$(ip -4 -o addr show scope global 2>/dev/null | awk '{print $2; exit}')
@@ -287,6 +290,21 @@ apply_stage() {
 
   if wait_healthy; then
     log "Success! Running $("$BASE/bin/vantage-api" --version)"
+    if [ -n "${FRESH_INSTALL_PASS:-}" ]; then
+      cat <<EOF
+
+==============================================================
+  Vantage 初始安装完成！
+  访问地址:   http://${FRESH_INSTALL_HOST:-127.0.0.1}
+  默认账号:   admin
+  默认密码:   ${FRESH_INSTALL_PASS}
+  配置文件:   /config/vantage/env/api.env
+  提示: 请先填入 VYOS_API_KEY 后执行 systemctl restart vantage-api，
+        并在首次登录后前往「账户安全」立即修改默认密码。
+==============================================================
+
+EOF
+    fi
     return 0
   fi
 

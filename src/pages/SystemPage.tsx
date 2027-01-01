@@ -40,6 +40,7 @@ import { SegmentedMeter } from '../components/charts';
 import { AlertsOpsPanel } from '../components/AlertsOpsPanel';
 import { BackupCliCard } from '../components/BackupCliCard';
 import { BackupManagerPanel } from '../components/BackupManagerPanel';
+import { SystemLogsPanel } from '../components/SystemLogsPanel';
 import { SystemUpgradeCard } from '../components/SystemUpgradeCard';
 import type { AuditLogEntry, SystemData } from '../../shared/types';
 import '../styles/secondary.css';
@@ -102,7 +103,7 @@ export function SystemPage() {
   const isAdmin = isAdminRole(user?.role);
   const changes = useChanges();
   const toast = useToast();
-  const [tab, setTab] = useState<'audit' | 'config'>('audit');
+  const [tab, setTab] = useState<'audit' | 'syslogs' | 'config'>('audit');
   const [auditPage, setAuditPage] = useState(1);
   // Bumped by the page-level Refresh button so the admin-only alert and backup panels reload with the rest of the page.
   const [adminRefreshToken, setAdminRefreshToken] = useState(0);
@@ -352,9 +353,20 @@ export function SystemPage() {
           <section className="card system-log-card">
             <div className="system-log-head">
               <div>
-                <div className="card-title">{tab === 'audit' ? <FileText size={16} /> : <Terminal size={16} />}{tab === 'audit' ? '操作审计日志' : '运行配置快照'}</div>
+                <div className="card-title">
+                  {tab === 'audit' ? <FileText size={16} /> : tab === 'syslogs' ? <SquareTerminal size={16} /> : <Terminal size={16} />}
+                  {tab === 'audit' ? '操作审计日志' : tab === 'syslogs' ? '系统运行日志' : '运行配置快照'}
+                </div>
                 <div className="card-sub">
-                  {!isAdmin ? '仅管理员可查看操作审计与运行配置' : tab === 'audit' ? '登录、变更、处置与导出记录' : mode === 'demo' ? '只读预览' : '只读脱敏快照'}
+                  {!isAdmin
+                    ? '仅管理员可查看操作审计、系统日志与运行配置'
+                    : tab === 'audit'
+                      ? '登录、变更、处置与导出记录'
+                      : tab === 'syslogs'
+                        ? '实时查看控制台、守卫服务、VyOS 与内核防火墙日志（敏感凭据自动脱敏）'
+                        : mode === 'demo'
+                          ? '只读预览'
+                          : '只读脱敏快照'}
                 </div>
               </div>
               {isAdmin && (
@@ -364,6 +376,7 @@ export function SystemPage() {
                   onChange={setTab}
                   options={[
                     { value: 'audit', label: '操作审计', icon: History },
+                    { value: 'syslogs', label: '系统日志', icon: SquareTerminal },
                     { value: 'config', label: '运行配置', icon: Terminal },
                   ]}
                 />
@@ -434,6 +447,10 @@ export function SystemPage() {
               </>
             )}
 
+            {isAdmin && tab === 'syslogs' && (
+              <SystemLogsPanel refreshToken={adminRefreshToken} />
+            )}
+
             {isAdmin && tab === 'config' && (
               <div className="config-panel">
                 {config.loading && !config.data && <LoadingState label="正在读取 VyOS 运行配置…" rows={7} />}
@@ -479,7 +496,7 @@ export function SystemPage() {
 
           <div className="system-footer-meta">
             <span><ShieldCheck size={14} /> 当前会话：{user?.displayName}（{user ? roleLabel(user.role) : ''}）</span>
-            <span>Vantage Console v0.1.0</span>
+            <span>Vantage Console v0.3.0</span>
             <span>所有时间以浏览器本地时区显示</span>
           </div>
         </>

@@ -11,7 +11,7 @@ Vantage 支持 **VyOS 原生部署（含 `vantage-guardd` 配置守卫与 WebUI 
 curl -fsSL https://raw.githubusercontent.com/lhc1500605608/vantage-vyos-console/main/deploy/go/vantage-deploy.sh -o /tmp/vantage-deploy.sh
 sudo sh /tmp/vantage-deploy.sh install --version latest
 ```
-> 首次安装若检测到 `/config/vantage/env/api.env` 不存在，会自动生成随机 `VANTAGE_DATA_KEY` 与初始管理员密码，请编辑填入 `VYOS_API_KEY` 后执行 `sudo systemctl restart vantage-api`。
+> 首次安装若检测到 `/config/vantage/env/api.env` 不存在，会自动生成随机 `VANTAGE_DATA_KEY` 并使用初始管理员账号 **`admin` / `Vantage@2026!`**（可通过 `VANTAGE_INIT_PASSWORD=...` 覆盖）。请编辑填入 `VYOS_API_KEY` 后执行 `sudo systemctl restart vantage-api`，并在首次登录后前往「账户安全」修改默认密码。
 
 ### 命令行一键在线升级（含自动快照、SHA-256 校验与健康检查失败自动回滚）
 ```sh

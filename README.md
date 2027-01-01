@@ -87,6 +87,8 @@ sudo sh /config/vantage/vantage-deploy.sh status
 sudo sh /config/vantage/vantage-deploy.sh rollback
 ```
 
+> **全新安装默认凭据**：`admin` / `Vantage@2026!`（可通过 `VANTAGE_INIT_PASSWORD=...` 覆盖），首次登录后请立即在「账户安全」中修改密码。
+
 ### 2. Docker / Podman Compose 部署
 
 ```sh

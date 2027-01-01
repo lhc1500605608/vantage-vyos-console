@@ -41,6 +41,8 @@ type Request struct {
 	BackupWebDAV *backup.WebDAVConfig `json:"backupWebdav,omitempty"`
 	// SelfUpgrade is accepted only by the restricted `self-upgrade` operation.
 	SelfUpgrade *SelfUpgradeRequest `json:"selfUpgrade,omitempty"`
+	// SystemLogs is accepted only by the read-only `system-logs` operation.
+	SystemLogs *hostfacts.SystemLogQuery `json:"systemLogs,omitempty"`
 }
 
 // SelfUpgradeRequest carries the staged bundle metadata for a verified
@@ -126,6 +128,8 @@ type Response struct {
 	HostObs *hostfacts.PrivilegedSnapshot `json:"hostObs,omitempty"`
 	// Result of a verified `self-upgrade` operation on the API socket.
 	SelfUpgrade *SelfUpgradeResult `json:"selfUpgrade,omitempty"`
+	// Read-only bounded system journal logs returned by `system-logs`.
+	SystemLogs *hostfacts.SystemLogResult `json:"systemLogs,omitempty"`
 }
 
 func ErrorResponse(code, message string) Response {

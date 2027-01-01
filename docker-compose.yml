@@ -18,7 +18,7 @@ services:
       ROUTER_SITE: ${ROUTER_SITE:-VyOS Router}
       # ── Console bootstrap & security ──────────────────────────────────────
       DASHBOARD_ADMIN_USER: ${DASHBOARD_ADMIN_USER:-admin}
-      DASHBOARD_ADMIN_PASSWORD: ${DASHBOARD_ADMIN_PASSWORD:-}
+      DASHBOARD_ADMIN_PASSWORD: ${DASHBOARD_ADMIN_PASSWORD:-Vantage@2026!}
       # Generate with: openssl rand -hex 32
       VANTAGE_DATA_KEY: ${VANTAGE_DATA_KEY:-}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}

@@ -141,7 +141,7 @@ func journalResponse(journal guard.Journal, message string) ipc.Response {
 func opContext(parent context.Context, op string) (context.Context, context.CancelFunc) {
 	timeout := 30 * time.Second
 	switch op {
-	case "status", "journal", "snapshots", "host-obs":
+	case "status", "journal", "snapshots", "host-obs", "system-logs":
 		timeout = 15 * time.Second
 	case "diff", "adopt-baseline":
 		timeout = 60 * time.Second
@@ -265,10 +265,20 @@ func (s *service) handleAPI(ctx context.Context, _ ipc.Peer, req ipc.Request) ip
 		}
 		return s.apiStatusResponse()
 	case "host-obs":
-		if len(req.Changes) > 0 || req.Summary != "" || req.TxID != "" || req.Snapshot != "" || req.Service != "" || req.SelfUpgrade != nil {
+		if len(req.Changes) > 0 || req.Summary != "" || req.TxID != "" || req.Snapshot != "" || req.Service != "" || req.SelfUpgrade != nil || req.SystemLogs != nil {
 			return ipc.ErrorResponse("INVALID_REQUEST", "host-obs is read-only and accepts no parameters")
 		}
 		return ipc.Response{OK: true, HostObs: s.hostObsSnapshot(ctx)}
+	case "system-logs":
+		if len(req.Changes) > 0 || req.Summary != "" || req.TxID != "" || req.Snapshot != "" || req.Service != "" || req.SelfUpgrade != nil {
+			return ipc.ErrorResponse("INVALID_REQUEST", "system-logs only accepts systemLogs query parameters")
+		}
+		var q hostfacts.SystemLogQuery
+		if req.SystemLogs != nil {
+			q = *req.SystemLogs
+		}
+		res := hostfacts.ReadSystemLogs(ctx, q)
+		return ipc.Response{OK: true, SystemLogs: &res}
 	case "self-upgrade":
 		if len(req.Changes) > 0 || req.Summary != "" || req.TxID != "" || req.Snapshot != "" || req.Service != "" {
 			return ipc.ErrorResponse("INVALID_REQUEST", "self-upgrade only accepts selfUpgrade payload")
