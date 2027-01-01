@@ -12,6 +12,7 @@ import (
 var allowedServiceUnits = map[string]string{
 	"vantage-guardd": "vantage-guardd.service",
 	"vantage-api":    "vantage-api.service",
+	"vantage-podman": "vantage-podman.service",
 	"vyos-http-api":  "vyos-http-api.service",
 }
 

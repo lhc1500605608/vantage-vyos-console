@@ -92,6 +92,7 @@ export function SettingsPage() {
   const [initialized, setInitialized] = useState(false);
   const [saving, setSaving] = useState(false);
   const [acking, setAcking] = useState(false);
+  const [restartingPodman, setRestartingPodman] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   const [theme, setTheme] = useState<Theme>(currentTheme);
@@ -259,6 +260,19 @@ export function SettingsPage() {
     }
   };
 
+  const handleRestartPodman = async () => {
+    setRestartingPodman(true);
+    try {
+      const saved = await api<SystemSettings>('/settings/system/podman/restart', { method: 'POST', body: {} });
+      setData(saved);
+      toast.success('Podman 服务已重启，镜像源与代理配置已生效。');
+    } catch (err) {
+      toast.error(errorMessage(err), '重启 Podman 失败');
+    } finally {
+      setRestartingPodman(false);
+    }
+  };
+
   return (
     <div className="page settings-page">
       <PageHeader
@@ -281,15 +295,26 @@ export function SettingsPage() {
               title="Podman 服务待重启"
               action={
                 canEdit ? (
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => void handleAckRestart()}
-                    disabled={acking}
-                  >
-                    {acking ? <Spinner size={14} /> : null}
-                    {acking ? '正在确认…' : '已完成重启'}
-                  </button>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => void handleRestartPodman()}
+                      disabled={restartingPodman || acking}
+                    >
+                      {restartingPodman ? <Spinner size={14} /> : null}
+                      {restartingPodman ? '正在重启…' : '立即重启 Podman'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => void handleAckRestart()}
+                      disabled={acking || restartingPodman}
+                    >
+                      {acking ? <Spinner size={14} /> : null}
+                      {acking ? '正在确认…' : '已手动重启'}
+                    </button>
+                  </div>
                 ) : undefined
               }
             >

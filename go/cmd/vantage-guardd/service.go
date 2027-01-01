@@ -147,7 +147,7 @@ func opContext(parent context.Context, op string) (context.Context, context.Canc
 		timeout = 60 * time.Second
 	case "apply", "confirm", "rollback", "restore-lkg", "rescue-allow-mgmt", "rescue-close", "self-upgrade":
 		timeout = 180 * time.Second
-	case "restart-service":
+	case "restart-service", "restart-podman":
 		timeout = 30 * time.Second
 	}
 	return context.WithTimeout(parent, timeout)
@@ -279,6 +279,19 @@ func (s *service) handleAPI(ctx context.Context, _ ipc.Peer, req ipc.Request) ip
 		}
 		res := hostfacts.ReadSystemLogs(ctx, q)
 		return ipc.Response{OK: true, SystemLogs: &res}
+	case "restart-podman":
+		if len(req.Changes) > 0 || req.Summary != "" || req.TxID != "" || req.Snapshot != "" || req.Service != "" || req.SelfUpgrade != nil || req.SystemLogs != nil {
+			return ipc.ErrorResponse("INVALID_REQUEST", "restart-podman accepts no parameters")
+		}
+		unit, err := rescue.RestartServiceNow(ctx, "vantage-podman")
+		if err != nil {
+			return ipc.ErrorResponse("RESTART_FAILED", err.Error())
+		}
+		return ipc.Response{
+			OK:      true,
+			Message: unit + " restarted",
+			Restart: &ipc.RestartInfo{Service: "vantage-podman", Unit: unit},
+		}
 	case "self-upgrade":
 		if len(req.Changes) > 0 || req.Summary != "" || req.TxID != "" || req.Snapshot != "" || req.Service != "" {
 			return ipc.ErrorResponse("INVALID_REQUEST", "self-upgrade only accepts selfUpgrade payload")
